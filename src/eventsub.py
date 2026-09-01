@@ -42,14 +42,16 @@ class EventSubClient:
 
     async def run(self, url: str = DEFAULT_URL) -> None:
         """Petlja koja se sama povezuje ponovo pri prekidu veze."""
+        base_url = url
+        current_url = url
         backoff = 1
         while True:
             try:
-                next_url = await self._session(url)
+                next_url = await self._session(current_url)
                 backoff = 1
                 if next_url:
                     # session_reconnect: Twitch nam je dao novu adresu.
-                    url = next_url
+                    current_url = next_url
                     continue
                 log.warning("Veza zatvorena, ponovno povezivanje...")
             except websockets.ConnectionClosed:
@@ -59,7 +61,7 @@ class EventSubClient:
 
             await asyncio.sleep(backoff)
             backoff = min(backoff * 2, 60)
-            url = DEFAULT_URL
+            current_url = base_url
 
     async def _session(self, url: str) -> str | None:
         """Jedna websocket sesija. Vraca novu adresu ako je trazen reconnect."""

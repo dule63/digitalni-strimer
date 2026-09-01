@@ -61,9 +61,37 @@ def record_message(event: dict) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+async def run_mock(config) -> None:
+    """Mock rezim: lokalni EventSub server iz Twitch CLI-ja.
+
+    Nema tokena, nema pretplate - dogadjaje ubacujes rucno komandom
+    'twitch event trigger channel.chat.message --transport=websocket'.
+    """
+    log.info("MOCK rezim - lokalni server, bez Twitch kredencijala.")
+    log.info("Server: %s", config.eventsub_url)
+
+    async def on_welcome(session_id: str) -> None:
+        log.info("Sesija %s otvorena.", session_id)
+        log.info(
+            "U drugom terminalu pokreni:\n"
+            "  twitch event trigger channel.chat.message --transport=websocket\n"
+        )
+
+    async def on_notification(sub_type: str, event: dict) -> None:
+        if sub_type == "channel.chat.message":
+            record_message(event)
+
+    client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
+    await client.run(config.eventsub_url)
+
+
 async def main() -> None:
     setup_logging()
     config = load_config()
+
+    if config.mock:
+        await run_mock(config)
+        return
 
     async with httpx.AsyncClient(timeout=10) as http:
         token_info = await validate_token(http, config.bot_token)
@@ -109,7 +137,7 @@ async def main() -> None:
                 record_message(event)
 
         client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
-        await client.run()
+        await client.run(config.eventsub_url)
 
 
 if __name__ == "__main__":

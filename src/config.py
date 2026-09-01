@@ -9,6 +9,9 @@ from dotenv import load_dotenv
 REPO_ROOT = Path(__file__).resolve().parent.parent
 LOG_DIR = REPO_ROOT / "logs"
 
+PROD_EVENTSUB_URL = "wss://eventsub.wss.twitch.tv/ws?keepalive_timeout_seconds=30"
+MOCK_EVENTSUB_URL = "ws://localhost:8080/ws"
+
 load_dotenv(REPO_ROOT / ".env")
 
 
@@ -26,11 +29,27 @@ def _required(name: str) -> str:
     return value
 
 
+def _flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "da", "yes")
+
+
 class Config:
     def __init__(self) -> None:
-        self.client_id = _required("TWITCH_CLIENT_ID")
-        self.bot_token = _required("TWITCH_BOT_TOKEN")
-        self.channel = _required("TWITCH_CHANNEL").lstrip("#").lower()
+        # Mock rezim: lokalni EventSub server iz Twitch CLI-ja.
+        # Ne trazi ni token ni Client ID - sve radi offline.
+        self.mock = _flag("TWITCH_MOCK")
+
+        default_url = MOCK_EVENTSUB_URL if self.mock else PROD_EVENTSUB_URL
+        self.eventsub_url = os.getenv("TWITCH_EVENTSUB_URL", "").strip() or default_url
+
+        if self.mock:
+            self.client_id = ""
+            self.bot_token = ""
+            self.channel = "mock"
+        else:
+            self.client_id = _required("TWITCH_CLIENT_ID")
+            self.bot_token = _required("TWITCH_BOT_TOKEN")
+            self.channel = _required("TWITCH_CHANNEL").lstrip("#").lower()
 
 
 def load_config() -> Config:
@@ -38,4 +57,9 @@ def load_config() -> Config:
         return Config()
     except ConfigError as exc:
         print(f"Greska u podesavanjima: {exc}", file=sys.stderr)
+        print(
+            "\nSavet: ako jos nemas Twitch kredencijale, stavi TWITCH_MOCK=1 u .env "
+            "i radi protiv lokalnog servera. Vidi docs/nedelja-1.md.",
+            file=sys.stderr,
+        )
         raise SystemExit(1)

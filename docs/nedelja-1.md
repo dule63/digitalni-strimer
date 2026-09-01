@@ -5,6 +5,49 @@ Bez AI-a, bez glasa, bez avatara.
 
 ---
 
+## Mock režim — radi bez Twitch naloga
+
+**Ako te blokira 2FA, izgubljen nalog ili bilo šta oko kredencijala, preskoči korake
+1–4 i kreni odavde.** Ceo kod prve nedelje možeš da napišeš i istestiraš offline.
+
+Twitch CLI ima ugrađen lokalni EventSub server koji ne traži nikakav token:
+
+```bash
+winget install Twitch.TwitchCLI
+```
+
+U prvom terminalu pokreni server:
+
+```bash
+twitch event websocket start-server
+```
+
+U `.env` stavi samo jedan red:
+
+```
+TWITCH_MOCK=1
+```
+
+U drugom terminalu pokreni bota:
+
+```bash
+py src/main.py
+```
+
+U trećem terminalu ubaci lažnu chat poruku:
+
+```bash
+twitch event trigger channel.chat.message --transport=websocket
+```
+
+Poruka se pojavi u konzoli bota i upiše u `logs/`. Sve što razvijaš u mock režimu
+radi identično kad kasnije priključiš pravi Twitch — menjaš samo `.env`.
+
+Jedina razlika: mock server ne pravi stvarnu pretplatu, pa se taj deo koda
+(`create_subscription`) prvi put izvršava tek sa pravim kredencijalima.
+
+---
+
 ## Korak 1 — napravi poseban Twitch nalog za bota
 
 Na twitch.tv se odjavi (ili otvori privatni prozor) i registruj nov nalog, npr.
