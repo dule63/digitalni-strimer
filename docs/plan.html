@@ -1,0 +1,790 @@
+<!doctype html>
+<html lang="sr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Digitalni Strimer</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@600;700;800&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600;8..60,700&family=JetBrains+Mono:wght@400;500;600&display=swap">
+<style>
+  :root{
+    --bg: #eef1f0;
+    --surface: #ffffff;
+    --surface-2: #e3e8e6;
+    --border: #c7cfcb;
+    --ink: #171b19;
+    --ink-dim: #4d5652;
+    --ink-faint: #7c8884;
+    --accent: #a3701f;
+    --accent-ink: #ffffff;
+    --accent-soft: #f1e2c8;
+    --good: #3f7a5c;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg: #12151a;
+      --surface: #191e24;
+      --surface-2: #212830;
+      --border: #313b45;
+      --ink: #e7eaed;
+      --ink-dim: #a4aeb8;
+      --ink-faint: #6d7885;
+      --accent: #d9a84e;
+      --accent-ink: #14110a;
+      --accent-soft: #2c2413;
+      --good: #6bbf94;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg: #12151a;
+    --surface: #191e24;
+    --surface-2: #212830;
+    --border: #313b45;
+    --ink: #e7eaed;
+    --ink-dim: #a4aeb8;
+    --ink-faint: #6d7885;
+    --accent: #d9a84e;
+    --accent-ink: #14110a;
+    --accent-soft: #2c2413;
+    --good: #6bbf94;
+  }
+
+  *{ box-sizing: border-box; }
+  body{
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Source Serif 4", Georgia, "Noto Serif", serif;
+    font-size: 17px;
+    line-height: 1.6;
+    -webkit-font-smoothing: antialiased;
+  }
+  h1,h2,h3{
+    font-family: "Big Shoulders Display", "Arial Narrow", sans-serif;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    text-wrap: balance;
+    color: var(--ink);
+    margin: 0;
+  }
+  .mono{ font-family: "JetBrains Mono", ui-monospace, Consolas, monospace; }
+  a{ color: var(--accent); }
+  strong{ color: var(--ink); }
+
+  .page{ max-width: 920px; margin: 0 auto; padding: 0 24px 96px; }
+
+  /* ---- top bar / nav ---- */
+  .topbar{
+    position: sticky; top: 0; z-index: 20;
+    background: color-mix(in srgb, var(--bg) 88%, transparent);
+    backdrop-filter: blur(8px);
+    border-bottom: 1px solid var(--border);
+  }
+  .topbar-inner{
+    max-width: 920px; margin: 0 auto; padding: 12px 24px;
+    display: flex; align-items: center; gap: 18px; overflow-x: auto;
+  }
+  .topbar-mark{
+    font-family: "Big Shoulders Display", sans-serif; font-weight: 800; font-size: 15px;
+    letter-spacing: 0.06em; text-transform: uppercase; color: var(--accent);
+    white-space: nowrap; display: flex; align-items: center; gap: 7px; flex: none;
+  }
+  .topbar-mark .dot{
+    width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+    box-shadow: 0 0 0 3px var(--accent-soft); flex: none;
+  }
+  .topbar-links{ display: flex; gap: 2px; font-size: 12.5px; white-space: nowrap; }
+  .topbar-links a{ color: var(--ink-dim); text-decoration: none; padding: 6px 9px; border-radius: 6px; }
+  .topbar-links a:hover{ color: var(--ink); background: var(--surface-2); }
+
+  /* ---- hero ---- */
+  .hero{ padding: 56px 0 36px; border-bottom: 1px solid var(--border); }
+  .eyebrow{
+    font-family: "JetBrains Mono", monospace; font-size: 12.5px; letter-spacing: 0.12em;
+    text-transform: uppercase; color: var(--accent); margin: 0 0 14px;
+  }
+  .hero h1{ font-size: clamp(34px, 6vw, 52px); line-height: 1.02; max-width: 14ch; }
+  .hero-lede{ margin-top: 18px; max-width: 64ch; font-size: 19px; color: var(--ink-dim); }
+  .meta-row{ margin-top: 28px; display: flex; flex-wrap: wrap; gap: 10px 28px; }
+  .meta-item{ display: flex; flex-direction: column; gap: 3px; }
+  .meta-item .k{ font-family: "JetBrains Mono", monospace; font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink-faint); }
+  .meta-item .v{ font-size: 14.5px; color: var(--ink); font-weight: 500; }
+
+  /* ---- generic section ---- */
+  section{ padding: 52px 0; border-bottom: 1px solid var(--border); }
+  section:last-child{ border-bottom: none; }
+  .section-head{ margin-bottom: 26px; }
+  .section-num{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: var(--ink-faint); }
+  section h2{ font-size: clamp(24px, 3.4vw, 30px); margin-top: 6px; }
+  .section-dek{ color: var(--ink-dim); max-width: 62ch; margin-top: 8px; font-size: 16px; }
+  .subhead{ font-size: 17px; margin: 34px 0 12px; color: var(--ink); }
+  .subhead:first-child{ margin-top: 0; }
+  p.body-text{ color: var(--ink-dim); max-width: 66ch; font-size: 15.5px; margin: 10px 0; }
+  p.body-text strong{ color: var(--ink); }
+
+  /* ---- flow diagram ---- */
+  .flow{
+    display: flex; flex-wrap: wrap; align-items: center; gap: 0;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 20px;
+  }
+  .flow-step{
+    font-family: "JetBrains Mono", monospace; font-size: 13px; padding: 9px 13px;
+    border-radius: 7px; background: var(--surface-2); color: var(--ink); white-space: nowrap;
+  }
+  .flow-arrow{ color: var(--ink-faint); padding: 0 10px; font-size: 14px; }
+
+  /* ---- callout ---- */
+  .callout{
+    background: var(--accent-soft); border-left: 3px solid var(--accent);
+    border-radius: 8px; padding: 18px 22px; margin: 22px 0;
+  }
+  .callout .callout-label{
+    font-family: "JetBrains Mono", monospace; font-size: 11px; letter-spacing: 0.08em;
+    text-transform: uppercase; color: var(--accent); font-weight: 600;
+  }
+  .callout p{ margin: 8px 0 0; color: var(--ink); font-size: 15px; max-width: 62ch; }
+  .callout p + p{ margin-top: 8px; }
+
+  /* ---- profile card (Neuro-sama itd.) ---- */
+  .profile-card{
+    background: var(--surface); border: 1px solid var(--border); border-radius: 12px;
+    padding: 24px 26px; display: grid; gap: 18px; margin: 20px 0;
+  }
+  .profile-head{ display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px; }
+  .profile-head h3{ font-size: 23px; }
+  .profile-head .badge{ font-family: "JetBrains Mono", monospace; font-size: 11px; color: var(--ink-faint); }
+  .stat-grid{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 14px 20px; }
+  .stat-grid .stat .k{ font-family: "JetBrains Mono", monospace; font-size: 10.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--ink-faint); }
+  .stat-grid .stat .v{ font-size: 14.5px; color: var(--ink); margin-top: 3px; font-weight: 500; line-height: 1.4; }
+  .profile-note{ font-size: 14.5px; color: var(--ink-dim); border-top: 1px solid var(--border); padding-top: 16px; }
+
+  /* ---- phase cards ---- */
+  .phase{ display: grid; grid-template-columns: 64px 1fr; gap: 20px; padding: 26px 0; border-top: 1px solid var(--border); }
+  .phase:first-of-type{ border-top: none; padding-top: 0; }
+  .phase-num{ font-family: "Big Shoulders Display", sans-serif; font-weight: 800; font-size: 40px; color: var(--accent); line-height: 1; }
+  .phase-body h3{ font-size: 20px; }
+  .phase-goal{ color: var(--ink-dim); margin-top: 6px; font-size: 15.5px; max-width: 58ch; }
+  .phase-tag{
+    display: inline-block; font-family: "JetBrains Mono", monospace; font-size: 11px; letter-spacing: 0.06em;
+    text-transform: uppercase; color: var(--accent); background: var(--accent-soft); padding: 3px 9px;
+    border-radius: 5px; margin-bottom: 8px;
+  }
+  .phase-list{ margin: 14px 0 0; padding: 0; list-style: none; display: grid; gap: 8px; }
+  .phase-list li{ font-size: 14.5px; color: var(--ink); padding-left: 18px; position: relative; }
+  .phase-list li::before{ content: "–"; position: absolute; left: 0; color: var(--ink-faint); }
+  .phase-note{ margin-top: 12px; font-size: 13.5px; color: var(--ink-faint); font-style: italic; }
+
+  /* ---- table ---- */
+  .table-wrap{ overflow-x: auto; border: 1px solid var(--border); border-radius: 10px; margin: 16px 0; }
+  table{ width: 100%; border-collapse: collapse; font-size: 14px; min-width: 560px; background: var(--surface); }
+  th{
+    text-align: left; font-family: "JetBrains Mono", monospace; font-size: 11px; letter-spacing: 0.05em;
+    text-transform: uppercase; color: var(--ink-faint); padding: 12px 15px; border-bottom: 1px solid var(--border);
+    background: var(--surface-2);
+  }
+  td{ padding: 12px 15px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  tr:last-child td{ border-bottom: none; }
+  td.cat{ font-weight: 600; white-space: nowrap; color: var(--ink); }
+  td.tool{ font-family: "JetBrains Mono", monospace; font-size: 12.5px; color: var(--accent); }
+  td.note{ color: var(--ink-dim); }
+  td.week{ font-family: "JetBrains Mono", monospace; white-space: nowrap; color: var(--ink-faint); font-size: 13px; }
+  td.num{ font-family: "JetBrains Mono", monospace; font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+  /* ---- checklist ---- */
+  .checklist{ display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+  .checklist li{
+    display: flex; gap: 12px; padding: 14px 16px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 9px; font-size: 15px;
+  }
+  .checklist .box{ flex: none; width: 16px; height: 16px; margin-top: 3px; border: 1.5px solid var(--ink-faint); border-radius: 4px; }
+  .checklist b{ color: var(--ink); }
+  .checklist span{ color: var(--ink-dim); }
+
+  /* ---- risk list ---- */
+  .risks{ display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+  .risks li{ padding-left: 16px; border-left: 2px solid var(--accent); font-size: 15px; color: var(--ink-dim); }
+  .risks b{ color: var(--ink); font-weight: 600; }
+
+  /* ---- sources ---- */
+  .src-group{ margin: 18px 0; }
+  .src-group h4{
+    font-family: "JetBrains Mono", monospace; font-size: 11.5px; letter-spacing: 0.06em; text-transform: uppercase;
+    color: var(--ink-faint); margin: 0 0 10px; font-weight: 600;
+  }
+  .src-list{ display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; font-size: 13.5px; }
+  .src-list li{ display: flex; }
+  .src-list a{ text-decoration: none; }
+  .src-list a:hover{ text-decoration: underline; }
+
+  footer{ padding: 40px 0 0; color: var(--ink-faint); font-size: 13px; font-family: "JetBrains Mono", monospace; }
+
+  @media (max-width: 600px){
+    .phase{ grid-template-columns: 1fr; }
+    .phase-num{ font-size: 28px; }
+    .stat-grid{ grid-template-columns: 1fr 1fr; }
+  }
+</style>
+
+</head>
+<body>
+
+<div class="topbar">
+  <div class="topbar-inner">
+    <div class="topbar-mark"><span class="dot"></span>DIGITALNI STRIMER</div>
+    <nav class="topbar-links">
+      <a href="#kako-radi">Sistem</a>
+      <a href="#uzori">Uzori</a>
+      <a href="#faze">Faze</a>
+      <a href="#twitch">Twitch</a>
+      <a href="#stek">Stek</a>
+      <a href="#igranje">Igranje</a>
+      <a href="#istrazi">Otvoreno</a>
+      <a href="#troskovi">Troškovi</a>
+      <a href="#raspored">Raspored</a>
+      <a href="#rizici">Rizici</a>
+      <a href="#izvori">Izvori</a>
+    </nav>
+  </div>
+</div>
+
+<div class="page">
+
+  <div class="hero">
+    <p class="eyebrow">Detaljan plan razvoja · AI Twitch strimer</p>
+    <h1>Digitalni Strimer</h1>
+    <p class="hero-lede">
+      Virtuelni lik koji ide uživo na Twitch-u, čita chat i odgovara glasom, gradi ličnost kroz vreme,
+      a tek na kraju uči da komentariše i igra igru. Ovo je prošireno istraživanje — sa konkretnim brojevima,
+      pravim primerima postojećih AI strimera i tačno onim što treba znati pre prve linije koda.
+    </p>
+    <div class="meta-row">
+      <div class="meta-item"><span class="k">Obim</span><span class="v">Solo / hobi projekat</span></div>
+      <div class="meta-item"><span class="k">MVP procena</span><span class="v">~6–8 nedelja</span></div>
+      <div class="meta-item"><span class="k">Glavni uzor</span><span class="v">Neuro-sama (Vedal)</span></div>
+      <div class="meta-item"><span class="k">Istraženo</span><span class="v">Avgust 2026 — cene i limiti se menjaju</span></div>
+    </div>
+  </div>
+
+  <section id="kako-radi">
+    <div class="section-head">
+      <p class="section-num">01</p>
+      <h2>Kako sistem radi u osnovi</h2>
+      <p class="section-dek">Petlja koja se ponavlja iz sekunde u sekundu dok si uživo — i realan budžet vremena za svaki korak.</p>
+    </div>
+    <div class="flow">
+      <span class="flow-step">Twitch chat</span><span class="flow-arrow">→</span>
+      <span class="flow-step">filter / selekcija poruke</span><span class="flow-arrow">→</span>
+      <span class="flow-step">LLM (persona)</span><span class="flow-arrow">→</span>
+      <span class="flow-step">TTS glas</span><span class="flow-arrow">→</span>
+      <span class="flow-step">avatar / lip sync</span><span class="flow-arrow">→</span>
+      <span class="flow-step">OBS</span><span class="flow-arrow">→</span>
+      <span class="flow-step">gledaoci</span>
+    </div>
+
+    <p class="subhead">Budžet latencije — koliko sme da traje svaki korak</p>
+    <p class="body-text">
+      Istraživanja na real-time glasovnim asistentima pokazuju da se kašnjenje ispod ~1 sekunde oseća „prirodno",
+      a sve preko toga počinje da se oseća kao pauza. Za chat-bota to znači: ako čekaš da LLM završi CEO odgovor
+      pre nego što pošalješ tekst u TTS, lako upadaš u 3–5+ sekundi. Rešenje koje koriste ozbiljne implementacije
+      je <strong>streamovanje teksta u TTS rečenicu-po-rečenicu</strong>, čim je prva rečenica gotova — ne čekaš ceo odgovor.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Korak u lancu</th><th>Realan budžet</th><th>Napomena</th></tr></thead>
+        <tbody>
+          <tr><td class="cat">Mreža (chat event → server)</td><td class="num">~50 ms</td><td class="note">Twitch EventSub isporuka poruke (websocket/webhook)</td></tr>
+          <tr><td class="cat">LLM — vreme do prvog tokena</td><td class="num">~250–500 ms</td><td class="note">Zavisi od modela i dužine konteksta koji šalješ</td></tr>
+          <tr><td class="cat">LLM — puna rečenica</td><td class="num">+300–800 ms</td><td class="note">Streamuj tekst u TTS čim prva rečenica bude gotova</td></tr>
+          <tr><td class="cat">TTS — prvi audio frejm</td><td class="num">~100–300 ms</td><td class="note">ElevenLabs Flash cilja ~75 ms; realna merenja pokazuju 250–300 ms</td></tr>
+          <tr><td class="cat">Avatar / lip-sync</td><td class="num">&lt;50 ms</td><td class="note">VTube Studio traži osvežavanje parametra bar jednom u sekundi ili se „gubi"</td></tr>
+          <tr><td class="cat"><strong>Ukupno (streaming pristup)</strong></td><td class="num"><strong>~1–2 s</strong></td><td class="note">Blok-po-blok pristup (čekaj ceo odgovor pa tek onda TTS) lako naraste na 3–5 s+</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="uzori">
+    <div class="section-head">
+      <p class="section-num">02</p>
+      <h2>Šta drugi već rade</h2>
+      <p class="section-dek">Pre nego što pišeš kod — ovo je već istraženo. Jedan zatvoren, komercijalno ogroman primer i pet otvorenih projekata čiji kod možeš čitati.</p>
+    </div>
+
+    <p class="subhead">Neuro-sama — referentni primer cele kategorije</p>
+    <div class="profile-card">
+      <div class="profile-head">
+        <h3>Neuro-sama</h3>
+        <span class="badge mono">Kreator: Vedal · zatvorenog koda</span>
+      </div>
+      <div class="stat-grid">
+        <div class="stat"><div class="k">Poreklo</div><div class="v">Krenula 2018. kao bot koji igra osu!; dobila glas i avatar 19. dec 2022.</div></div>
+        <div class="stat"><div class="k">Arhitektura</div><div class="v">Dva odvojena AI sistema — jedan „igra", jedan „priča"</div></div>
+        <div class="stat"><div class="k">Jezik/model</div><div class="v">Gaming AI u Python-u, VTuber AI u C#-u; LLM ~2B parametara (q2_k kvantizacija, rani 2025)</div></div>
+        <div class="stat"><div class="k">Avatar</div><div class="v">Live2D + Unity, dizajn ilustratorke Anny</div></div>
+        <div class="stat"><div class="k">Moderacija</div><div class="v">„Filter AI" — nedozvoljen sadržaj se ne skriva ćutke, prikaže se reč „Filtered"</div></div>
+        <div class="stat"><div class="k">Igre</div><div class="v">osu!, Minecraft (uklj. Hardcore permadeath), Slay the Spire, GeoGuessr</div></div>
+        <div class="stat"><div class="k">Sestra</div><div class="v">„Evil Neuro" — debitovala 25. mart 2023, poseban model, glas i ličnost</div></div>
+        <div class="stat"><div class="k">Doseg</div><div class="v">Treći najpretplaćeniji Twitch kanal ikad tokom subathon-a, jan 2026 (343.215 pretplatnika)</div></div>
+      </div>
+      <p class="profile-note">
+        Vedal se povremeno pojavljuje uživo pored nje (kao kornjača-avatar) i debaguje kod na striму — deo šarma je transparentnost da je ovo aktivan razvojni projekat, ne gotov proizvod.
+      </p>
+    </div>
+
+    <div class="callout">
+      <p class="callout-label">Najvažnija arhitektonska lekcija</p>
+      <p>
+        Neuro-sama <strong>nije jedan model koji radi sve</strong>. „Mozak koji ćaska" i „mozak koji igra" su dva odvojena sistema,
+        napisana u različitim jezicima, koji razmenjuju samo ograničen skup podataka. To znači da chat-persona ne mora da čeka
+        ili da bude usporena time što se u pozadini igra igra, i obrnuto — igra ne mora da čeka na kreativan odgovor u chatu.
+      </p>
+      <p>
+        Za tvoj projekat: gradi <strong>fazu 1 (persona + chat)</strong> kao potpuno samostalan sistem koji radi bez ijedne linije
+        koda za igranje. Kad kasnije dodaš igranje (faza 4), spoji ih kroz tanak interfejs (npr. igrački modul šalje „trenutno stanje"
+        chat-modulu, chat-modul povremeno šalje „komentariši ovo"), a ne kao jedan monolitni prompt koji pokušava i da ćaska i da igra.
+      </p>
+    </div>
+
+    <p class="subhead">Otvoreni (open-source) projekti — kod koji možeš čitati i forkovati</p>
+    <p class="body-text">Nijedan od njih nije „gotov Neuro-sama klon za Twitch" — svaki pokriva deo slagalice. Vredi ih čitati radi arhitekturnih odluka, ne nužno koristiti 1:1.</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Projekat</th><th>Fokus</th><th>LLM / TTS</th><th>Avatar</th><th>Chat integracija</th></tr></thead>
+        <tbody>
+          <tr>
+            <td class="cat">Open-LLM-VTuber</td>
+            <td class="note">Glasovni AI companion, radi potpuno offline</td>
+            <td class="note">Ollama, OpenAI-kompatibilno, Gemini, Claude, Mistral… / sherpa-onnx, Coqui, GPT-SoVITS, Edge TTS, Azure…</td>
+            <td class="note">Live2D</td>
+            <td class="note">Bilibili live ugrađen; Twitch nije nativan</td>
+          </tr>
+          <tr>
+            <td class="cat">z-waif</td>
+            <td class="note">Potpuno lokalan AI „waifu" companion</td>
+            <td class="note">Oobabooga (lokalni LLM) / RVC + Whisper</td>
+            <td class="note">VTube Studio</td>
+            <td class="note">Minecraft (Baritone/Wurst modovi), Discord</td>
+          </tr>
+          <tr>
+            <td class="cat">AITuber OnAir</td>
+            <td class="note">TypeScript monorepo / „SDK" pristup</td>
+            <td class="note">Multi-provider LLM / multi-engine TTS</td>
+            <td class="note">PNG, VRM ili Live2D</td>
+            <td class="note">WebSocket chat klijent, „kizuna" relationship sistem</td>
+          </tr>
+          <tr>
+            <td class="cat">AI-VTUBER-Twitch-Companion</td>
+            <td class="note">Najprostiji, direktno za Twitch</td>
+            <td class="note">Ollama (lokalno) / —</td>
+            <td class="note">Live2D</td>
+            <td class="note">Twitch chat → WebSocket → avatar</td>
+          </tr>
+          <tr>
+            <td class="cat">AI-Waifu-Vtuber</td>
+            <td class="note">Čita i odgovara na chat</td>
+            <td class="note">— (nije detaljno dokumentovano)</td>
+            <td class="note">—</td>
+            <td class="note">Twitch i YouTube chat</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="body-text">
+      Pomeni vredan i <a href="https://github.com/moeru-ai/airi" target="_blank" rel="noopener">Project AIRI</a> — self-hosted AI companion
+      koji ume i realtime glasovni razgovor i igranje Minecraft-a, dobra referenca za fazu 4.
+      Za najprostiji start (najbliže tvom MVP-u), <strong>AI-VTUBER-Twitch-Companion</strong> je najmanji zalogaj koda za čitanje.
+    </p>
+  </section>
+
+  <section id="faze">
+    <div class="section-head">
+      <p class="section-num">03</p>
+      <h2>Faze razvoja</h2>
+      <p class="section-dek">Svaka faza je samostalno gledljiv proizvod. Tehnički detalji za Twitch, TTS/avatar i igranje su razrađeni u posebnim sekcijama ispod.</p>
+    </div>
+
+    <div class="phase">
+      <div class="phase-num">0</div>
+      <div class="phase-body">
+        <span class="phase-tag">Istraživanje</span>
+        <h3>Proučiti postojeće AI strimere</h3>
+        <p class="phase-goal">Pokriveno u sekciji <a href="#uzori">„Šta drugi već rade"</a> iznad — pročitaj je pre svega ostalog.</p>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-num">1</div>
+      <div class="phase-body">
+        <span class="phase-tag">MVP</span>
+        <h3>Bot koji čita i priča — bez igre</h3>
+        <p class="phase-goal">Persona uživo na Twitch-u koja ćaska sa chatom. Ovo je jezgro celog projekta i jedini deo koji je striktno neophodan da bi „strim" delovao kao strim.</p>
+        <ul class="phase-list">
+          <li>Twitch chat ingestion preko EventSub-a (detalji: sekcija <a href="#twitch">Twitch integracija</a>)</li>
+          <li>LLM „mozak" sa sistemskim promptom koji definiše ličnost, ton i granice</li>
+          <li>TTS koji pretvara odgovor u glas — streamovan rečenicu-po-rečenicu radi latencije</li>
+          <li>Avatar (2D ili 3D) sa lip-sync-om pokretanim audio signalom</li>
+          <li>OBS kompozicija koja spaja avatar, scene i zvuk u jedan izlaz</li>
+          <li>Orkestracioni servis (Python/Node) koji vezuje sve u petlju i sprečava da bot priča preko sebe</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-num">2</div>
+      <div class="phase-body">
+        <span class="phase-tag">Ličnost</span>
+        <h3>Strimerska ponašanja</h3>
+        <p class="phase-goal">Ono što razlikuje chatbot od strimera — reaguje i kad niko ne priča, pamti i ima raspoloženje.</p>
+        <ul class="phase-list">
+          <li>Idle ćaskanje kad je chat tih — pravi strimeri retko ćute</li>
+          <li>Reakcije na follow, sub, cheer/bits i raid preko Twitch EventSub tipova (channel.follow, channel.subscribe, channel.cheer, channel.raid)</li>
+          <li>Kratkoročna memorija chata + osnovna dugoročna (stalni gledaoci, running joke-ovi) — pazi na privatnost, ne čuvaj lične podatke bez razloga</li>
+          <li>Varijacija raspoloženja i energije da odgovori ne deluju identično svaki put</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-num">3</div>
+      <div class="phase-body">
+        <span class="phase-tag">Komentar</span>
+        <h3>Komentarisanje igre — još uvek bez igranja</h3>
+        <p class="phase-goal">Gleda igru i priča o njoj, ali je još uvek neko drugi (ili snimak) igra.</p>
+        <ul class="phase-list">
+          <li>Snimak ekrana kroz OBS, periodično slat multimodalnom LLM-u na opis (npr. Claude sa vizijom)</li>
+          <li>Gde je moguće, čitanje game state-a preko API-ja/modova umesto vizije — jeftinije i pouzdanije (vidi <a href="#igranje">Igranje igre</a>)</li>
+          <li>Komentar okinut na događaje (detekcija promene kadra), ne na fiksni tajmer</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="phase">
+      <div class="phase-num">4</div>
+      <div class="phase-body">
+        <span class="phase-tag">Napredno · opciono</span>
+        <h3>Stvarno igranje igre</h3>
+        <p class="phase-goal">Najteži i najmanje neophodan deo — detaljno razrađen u posebnoj sekciji ispod, sa konkretnim primerom (Claude Plays Pokémon).</p>
+        <p class="phase-note">Neuro-sama najveći deo vremena provodi u razgovoru, ne u kompleksnom gejmingu — igranje nije preduslov za zabavan strim.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="twitch">
+    <div class="section-head">
+      <p class="section-num">04</p>
+      <h2>Twitch integracija u detalje</h2>
+      <p class="section-dek">Ono što ćeš zaista podesiti u Twitch Developer konzoli, sa tačnim brojevima limita.</p>
+    </div>
+
+    <p class="subhead">Bot nalog</p>
+    <p class="body-text">
+      Napravi <strong>poseban Twitch nalog za bota</strong>, odvojen od tvog glavnog/streamerskog naloga. Rate limit, odgovornost za
+      poruke i dozvole su vezani za nalog — lakše je upravljati i lakše je razdvojiti „ja kao operater" od „bot kao lik".
+    </p>
+
+    <p class="subhead">Autentifikacija (OAuth)</p>
+    <p class="body-text">
+      U Twitch dokumentaciji trenutno postoje dva paralelna sistema scope-ova: stariji <span class="mono">chat:read</span> /
+      <span class="mono">chat:edit</span> za IRC, i noviji <span class="mono">user:bot</span> + <span class="mono">user:read:chat</span> +
+      <span class="mono">user:write:chat</span> za EventSub/API pristup. <strong>Twitch aktivno preporučuje EventSub + API kao put za nove
+      integracije</strong> — IRC ostaje podržan, ali se tretira kao legacy. Kreni od EventSub-a.
+    </p>
+
+    <p class="subhead">Rate limit-i (tačni brojevi)</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Status naloga</th><th>Limit slanja poruka</th><th>Posledica prekoračenja</th></tr></thead>
+        <tbody>
+          <tr><td class="cat">Običan nalog</td><td class="num">20 poruka / 30 s</td><td class="note">Twitch ignoriše poruke bota narednih sat vremena</td></tr>
+          <tr><td class="cat">Moderator / VIP / broadcaster na tom kanalu</td><td class="num">100 poruka / 30 s</td><td class="note">Isto — zato ima smisla dati bot nalogu moderatorski status na sopstvenom kanalu</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="body-text">Dodatno: 2000 join pokušaja / 10 s i 200 auth pokušaja / 10 s po nalogu — relevantno samo ako bot prati više kanala odjednom, verovatno nebitno za solo projekat na sopstvenom kanalu.</p>
+
+    <p class="subhead">Event tipovi koje ćeš koristiti</p>
+    <p class="body-text">
+      <span class="mono">channel.chat.message</span> za čitanje chata (faza 1), <span class="mono">channel.follow</span>,
+      <span class="mono">channel.subscribe</span>, <span class="mono">channel.cheer</span>, <span class="mono">channel.raid</span>
+      za reakcije na događaje (faza 2).
+    </p>
+
+    <p class="subhead">Moderacija — AutoMod API</p>
+    <p class="body-text">
+      Twitch AutoMod se podešava preko <span class="mono">/helix/moderation/automod/settings</span> (zahteva
+      <span class="mono">moderator:manage:automod_settings</span> scope), sa <strong>5 nivoa filtriranja (0–4)</strong> po kategorijama:
+      disability, aggression, sexuality, misogyny, bullying, swearing, race/ethnicity, sex-based terms. Za moderaciju
+      onoga što bot izgovara, podržan put je: pretplati se na <span class="mono">channel.chat.message</span>, analiziraj sadržaj,
+      pa po potrebi pozovi <span class="mono">POST /moderation/bans</span> ili <span class="mono">DELETE /moderation/chat</span>.
+      Ovo je zaseban sloj od tvog sopstvenog safety filtera na LLM odgovorima — koristi oba.
+    </p>
+
+    <p class="subhead">Affiliate / Partner pragovi (kontekst za rast kanala)</p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Status</th><th>Uslovi (rolling 30 dana)</th></tr></thead>
+        <tbody>
+          <tr><td class="cat">Affiliate</td><td class="note">25 pratilaca, 4h strimovano, 4 različita dana, 3 gledaoca u proseku — potpuno automatizovano</td></tr>
+          <tr><td class="cat">Partner (Path to Partner)</td><td class="note">75 gledalaca u proseku, 12 različitih dana, 25h strimovano — plus ručna provera</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="callout"><span class="callout-label">Otvoreno pitanje</span><br>U dostupnoj dokumentaciji nije eksplicitno adresirano da li AI/ne-humani striming nalog ima posebna ograničenja za Affiliate/Partner status. Proveri direktno sa Twitch podrškom pre nego što računaš na monetizaciju — ovo se lako menja i nije nešto što treba pretpostaviti.</p>
+  </section>
+
+  <section id="stek">
+    <div class="section-head">
+      <p class="section-num">05</p>
+      <h2>Tehnološki stek — sa cenama i licencama</h2>
+      <p class="section-dek">Za svaku kategoriju: šta postoji, koliko košta, i koji je razuman izbor za solo projekat.</p>
+    </div>
+
+    <p class="subhead">LLM (mozak)</p>
+    <p class="body-text">
+      Claude Sonnet 5 je uveden po uvodnoj ceni od <strong>$2 / $10 po milionu tokena</strong> (input/output) — ta cena važi do
+      kraja avgusta 2026. Standardne cene za poređenje: Haiku 4.5 <strong>$1 / $5</strong>, Sonnet 4.6 <strong>$3 / $15</strong> po milionu
+      tokena. Output je svuda otprilike 5× skuplji od input-a — bitno jer TTS troši baš output tokene. Razuman pristup: jeftiniji/brži
+      model (Haiku) za većinu chat odgovora, jači model rezervisan za „veće" trenutke (donacije, duže priče, komentar igre).
+      Proveri aktuelne cene pre lansiranja — ovo se menja često.
+    </p>
+
+    <p class="subhead">TTS (glas)</p>
+    <p class="body-text">
+      ElevenLabs Flash/Turbo v2.5 naplaćuje <strong>$0.0484 po 1000 karaktera</strong> (~$50/M karaktera); Multilingual v2 duplo više.
+      Deklarisana latencija je ~75ms, realna merenja pokazuju 250–300ms do prvog audio frejma — svakako budžetiraj realnu brojku, ne marketinšku.
+      Self-hosted alternativa (Coqui TTS, XTTS) je besplatna po pozivu, ali traži sopstveni GPU ili cloud GPU rental i veći inženjerski trud.
+    </p>
+
+    <p class="subhead">Voice conversion (opciono)</p>
+    <p class="body-text">
+      RVC (Retrieval-based Voice Conversion) daje jedinstven, prepoznatljiv glas umesto generičkog TTS tona. Neke implementacije
+      postižu <strong>ispod 20ms</strong> kašnjenja na 16kHz i rade brže od real-time na CPU-u, ali za nizak lag i visok kvalitet
+      realno je potreban GPU tokom celog strima (ne samo po pozivu) — audio se obrađuje u blokovima od ~0.2–0.5s.
+    </p>
+
+    <p class="subhead">Avatar</p>
+    <p class="body-text">
+      <strong>Live2D (2D)</strong>: besplatan Cubism tier ograničen na 30 parametara / 30 delova / 100 ArtMesh objekata — dovoljno za
+      jednostavan model. Pro Indie tier (za kreatore ispod ~$67k/god prihoda, što pokriva skoro svakog hobistu) košta ~$100/godišnje
+      ili ~$15/mesečno. Za redistribuciju runtime-a, pojedinci i mali biznisi su izuzeti od licencnog ugovora i plaćanja.
+      Kontrola iz koda ide preko <strong>VTube Studio</strong> websocket API-ja (podrazumevano <span class="mono">ws://localhost:8001</span>) —
+      parametar moraš osvežavati bar jednom u sekundi ili se „gubi" i vraća se na prethodnu kontrolu (npr. face tracking).
+      <br><br>
+      <strong>VRM/3D</strong>: VRoid Studio je besplatan i izvozi VRM 1.0 — $0 polazna tačka. Komercijalno naručen 3D rig: osnovni
+      $300–800, srednji $800–2500, pro $3000+. Za solo hobi projekat, Live2D je jeftiniji ulaz.
+    </p>
+
+    <p class="subhead">Streaming izlaz i orkestracija</p>
+    <p class="body-text">
+      OBS Studio od verzije 28 ima <strong>obs-websocket v5 ugrađen</strong> — nije potreban zaseban plugin. Python biblioteka
+      <span class="mono">obsws-python</span> pokriva scene, izvore, audio i event pretplate (npr. promena scene) bez potrebe za pollingom.
+      Sve ovo (Twitch → LLM → TTS → avatar → OBS) vezuje sopstveni orkestracioni servis — Python (asyncio) ili Node.js,
+      sa redom čekanja (queue) da bot ne priča preko sebe.
+    </p>
+
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Kategorija</th><th>Alat</th><th>Napomena</th></tr></thead>
+        <tbody>
+          <tr><td class="cat">Twitch integracija</td><td class="tool">EventSub + Helix API, tmi.js / TwitchIO</td><td class="note">OAuth app iz Twitch Developer Console; EventSub je preporučen put</td></tr>
+          <tr><td class="cat">LLM</td><td class="tool">Claude Sonnet / Haiku API</td><td class="note">Haiku za obim, Sonnet za kvalitet u važnim trenucima</td></tr>
+          <tr><td class="cat">TTS</td><td class="tool">ElevenLabs / Coqui TTS</td><td class="note">Cloud za kvalitet i brzinu setupa, self-hosted za trošak na duge staze</td></tr>
+          <tr><td class="cat">Voice conversion</td><td class="tool">RVC</td><td class="note">Opciono, traži GPU tokom celog strima</td></tr>
+          <tr><td class="cat">Avatar</td><td class="tool">Live2D + VTube Studio</td><td class="note">Websocket API, parametri se moraju osvežavati ≥1×/s</td></tr>
+          <tr><td class="cat">Streaming izlaz</td><td class="tool">OBS Studio + obsws-python</td><td class="note">obs-websocket v5 ugrađen od OBS 28</td></tr>
+          <tr><td class="cat">Orkestracija</td><td class="tool">Python (asyncio) / Node.js</td><td class="note">Sopstveni servis, ne postoji gotov „sve-u-jednom" alat za Twitch</td></tr>
+          <tr><td class="cat">Moderacija</td><td class="tool">Twitch AutoMod API + sopstveni filter</td><td class="note">Filtriraj i ulaz iz chata i izlaz iz LLM-a, pre TTS-a</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="igranje">
+    <div class="section-head">
+      <p class="section-num">06</p>
+      <h2>Igranje igre — napredni pristupi</h2>
+      <p class="section-dek">Faza 4. Dva suštinski različita pristupa, i jedan vrlo konkretan, dokumentovan primer.</p>
+    </div>
+
+    <p class="subhead">Pristup A — čitanje game state-a (jeftinije, pouzdanije)</p>
+    <p class="body-text">
+      Gde god igra ili modovi to dozvoljavaju, čitaj strukturirano stanje umesto da gledaš sliku. Primer: za Minecraft,
+      <span class="mono">RCON</span> protokol dozvoljava izvršavanje komandi i čitanje log-a servera bez ijednog moda — bot
+      „zna" tačno šta se dešava umesto da nagađa iz piksela. Ovaj pristup je jeftiniji (nema poziva vision modelu) i mnogo
+      pouzdaniji, ali je specifičan za svaku igru koja to podržava (RCON, mod API, memory reading).
+    </p>
+
+    <p class="subhead">Pristup B — vizija + simulacija tastature/miša (opštije, sporije)</p>
+    <p class="body-text">
+      LLM sa vizijom gleda snimak ekrana i simulira taster/miš. Opštije jer radi sa bilo kojom igrom bez pristupa njenom
+      kodu, ali sporije i manje precizno — svaki potez je jedan poziv vision modelu.
+    </p>
+
+    <div class="callout">
+      <p class="callout-label">Konkretan primer — Claude Plays Pokémon</p>
+      <p>
+        Interni Anthropic eksperiment (Applied AI tim): Claude dobija <strong>samo snimak ekrana</strong> Game Boy igre i pritiska
+        virtuelne tastere (A, B, pravci), uz „knowledge base" beleške koje čuva između poteza da bi pamtio progres kroz igru.
+      </p>
+      <p>
+        Raniji modeli jedva da su izlazili iz početne kuće. Claude 3.7 Sonnet je već mogao da pobeđuje gym borbe i navigira
+        kroz kompleksne oblasti. Najnoviji model (Fable 5, jun 2026) je pobedio celu igru Pokémon FireRed sa
+        <strong>minimalnim, isključivo vizuelnim harnessom</strong> — bez dodatnih alata, samo slika i dugmad.
+      </p>
+      <p>
+        Poenta za tvoj projekat: čisto vizuelni agent postaje sve izvodljiviji, ali i dalje je spor, skup (svaki potez = poziv
+        modelu) i eksperimentalan. Ovo je referenca i inspiracija za fazu 4, ne gotova biblioteka koju uklapaš u Twitch bota.
+      </p>
+    </div>
+
+    <p class="subhead">Preporučen redosled</p>
+    <p class="body-text">
+      Kreni od jednostavnih, „opraštajućih" igara sa strukturiranim pristupom stanju (karte, šah, Tetris, moddable naslovi
+      poput Minecraft-a) pre nego što pokušaš vizuelni agent na kompleksnoj igri (FPS, MOBA). Kompleksne igre u realnom
+      vremenu su trenutno na ivici izvodljivog čak i za najjače modele — ne planiraj MVP oko toga.
+    </p>
+  </section>
+
+  <section id="istrazi">
+    <div class="section-head">
+      <p class="section-num">07</p>
+      <h2>Šta ostaje otvoreno — proveri sam pre starta</h2>
+      <p class="section-dek">Ovo su tačke koje se menjaju u vremenu ili traže tvoju direktnu proveru — istraživanje iznad ih ne može trajno rešiti umesto tebe.</p>
+    </div>
+    <ul class="checklist">
+      <li><span class="box"></span><span><b>Aktuelne cene i limite</b> (Twitch rate limit-i, LLM/TTS cenovnici) proveri neposredno pre lansiranja — menjaju se često, brojevi u ovom dokumentu su iz avgusta 2026.</span></li>
+      <li><span class="box"></span><span><b>Status AI/ne-humanog naloga za Affiliate/Partner</b> — pitaj Twitch podršku direktno, dokumentacija to eksplicitno ne adresira.</span></li>
+      <li><span class="box"></span><span><b>Stvarna latencija sopstvenog lanca</b> — izmeri je rano, pre nego što najaviš redovan raspored streamova. Budžeti iz ovog dokumenta su orijentacioni, ne garancija.</span></li>
+      <li><span class="box"></span><span><b>Pravila konkretne igre</b> koju planiraš za fazu 3/4 o botovima i automatizaciji — neki naslovi imaju sopstveni ToS protiv automatizovanog inputa, nezavisno od Twitch pravila.</span></li>
+      <li><span class="box"></span><span><b>Privatnost dugoročne memorije</b> iz faze 2 — ako pamtiš podatke o konkretnim gledaocima, ne čuvaj lične podatke bez jasnog razloga i mogućnosti brisanja.</span></li>
+      <li><span class="box"></span><span><b>Verifikovan bot status</b> kod Twitch-a ako bot postane veoma aktivan — proveri trenutnu proceduru kad dođeš do te tačke.</span></li>
+    </ul>
+  </section>
+
+  <section id="troskovi">
+    <div class="section-head">
+      <p class="section-num">08</p>
+      <h2>Procena troškova</h2>
+      <p class="section-dek">Ilustrativan proračun, ne fiksna cifra — pretpostavke su jasno navedene, prilagodi ih svom stvarnom obimu chata.</p>
+    </div>
+    <p class="body-text">
+      Pretpostavka: strim traje 3h, bot generiše otprilike <strong>1 odgovor na 15–20 sekundi</strong> tokom aktivnog ćaskanja
+      (~200 odgovora/sat), prosečan odgovor ~150 tokena / ~600 karaktera.
+    </p>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Komponenta</th><th>Procena po satu</th><th>Napomena</th></tr></thead>
+        <tbody>
+          <tr><td class="cat">LLM — Claude Sonnet (uvodna cena $2/$10 po M tok.)</td><td class="num">~$0.30–0.60</td><td class="note">Raste sa dužinom konteksta (istorija chata) koji šalješ u svakom pozivu</td></tr>
+          <tr><td class="cat">LLM — Claude Haiku ($1/$5 po M tok.)</td><td class="num">~$0.15–0.30</td><td class="note">Razuman default za veći deo saobraćaja</td></tr>
+          <tr><td class="cat">TTS — ElevenLabs Flash ($0.0484/1000 kar.)</td><td class="num">~$3–6</td><td class="note">Najveći pojedinačni trošak — ~120.000 karaktera/sat pri gornjoj pretpostavci</td></tr>
+          <tr><td class="cat">TTS — self-hosted (Coqui/XTTS)</td><td class="num">$0 po pozivu</td><td class="note">Besplatno softverski, ali traži sopstveni ili iznajmljen GPU</td></tr>
+          <tr><td class="cat">RVC voice conversion (opciono)</td><td class="num">GPU trošak po satu strima</td><td class="note">Radi tokom celog strima, ne po pozivu</td></tr>
+          <tr><td class="cat">Live2D Cubism Pro licenca</td><td class="num">~$100/god ili ~$15/mes</td><td class="note">Besplatan tier postoji, ograničen na 30 parametara/delova</td></tr>
+          <tr><td class="cat">Vision LLM za komentar igre (faza 3)</td><td class="num">~$0.01–0.03 po snimku</td><td class="note">Koristi na događaj, ne konstantno — zavisi od modela i rezolucije</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="body-text">
+      Grubi mesečni okvir za 3 strima nedeljno po 3h (~36h/mesec): <strong>cloud TTS sam dominira i iznosi otprilike
+      $110–220/mesec</strong>, LLM dodaje još ~$10–25/mesec. Self-hosted TTS/RVC menja jednačinu u trošak struje i GPU rental-a
+      (jednokratno ili mesečno), ali dodaje operativnu složenost — razuman kompromis za kasniju fazu, ne za MVP.
+    </p>
+  </section>
+
+  <section id="raspored">
+    <div class="section-head">
+      <p class="section-num">09</p>
+      <h2>Predloženi redosled rada</h2>
+      <p class="section-dek">Realan tempo za solo razvoj — svaka nedelja dodaje jedan sloj na već funkcionalan sistem.</p>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Kada</th><th>Cilj nedelje</th></tr></thead>
+        <tbody>
+          <tr><td class="week">Ned. 1–2</td><td>Twitch dev nalog (poseban bot nalog) + bot koji samo čita i loguje chat poruke preko EventSub-a, bez AI-a</td></tr>
+          <tr><td class="week">Ned. 2–3</td><td>Poveži LLM: bot bira poruku, šalje je uz persona prompt, ispisuje odgovor u konzoli</td></tr>
+          <tr><td class="week">Ned. 3–4</td><td>Dodaj TTS (streamovano rečenicu-po-rečenicu): odgovor postaje audio, pušta se kroz virtuelni audio kabl u OBS</td></tr>
+          <tr><td class="week">Ned. 4–6</td><td>Dodaj avatar: Live2D model + VTube Studio + lip-sync sinhronizovan sa audiom</td></tr>
+          <tr><td class="week">Ned. 6–8</td><td>Event reakcije (EventSub), idle ćaskanje, selekcija poruka, AutoMod + sopstveni moderacioni filter s obe strane</td></tr>
+          <tr><td class="week">Ned. 8+</td><td>Soft launch pred malom publikom — izmeri stvarnu latenciju, iteriraj na ličnosti</td></tr>
+          <tr><td class="week">Kasnije</td><td>Komentarisanje igre preko snimka ekrana i vision LLM-a (faza 3)</td></tr>
+          <tr><td class="week">Mnogo kasnije</td><td>Igranje igre — kreni od state-reading pristupa na jednostavnoj igri (faza 4)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="rizici">
+    <div class="section-head">
+      <p class="section-num">10</p>
+      <h2>Rizici i best practices</h2>
+    </div>
+    <ul class="risks">
+      <li><b>Transparentnost nije opciona.</b> Twitch od avgusta 2026 eksplicitno dozvoljava korišćenje podataka za AI/ML razvoj na svojoj strani — to ne zamenjuje tvoju obavezu da jasno označiš da gledaoci pričaju sa AI-em, ne sa čovekom.</li>
+      <li><b>Latencija je najveći UX rizik.</b> Testiraj ceo lanac chat→govor rano — ne čekaj da avatar bude gotov da bi izmerio kašnjenje. Streamuj tekst u TTS po rečenici, ne čekaj ceo odgovor.</li>
+      <li><b>Troškovi rastu sa dužinom strima, a TTS dominira.</b> Proceni cenu sata (sekcija <a href="#troskovi">Troškovi</a>) pre nego što najaviš redovan raspored.</li>
+      <li><b>Igranje igre nosi najmanje zabave po uloženom radu.</b> Ličnost i chat interakcija nose strim — čak i kod Neuro-sama. Ostavi gejming za poslednju fazu.</li>
+      <li><b>Moderacija ide u oba smera.</b> Filtriraj i ono što ulazi u LLM iz chata i ono što bot izgovara pre nego što ode u TTS — koristi i Twitch AutoMod i sopstveni filter.</li>
+      <li><b>Bot nalog nosi tvoju odgovornost.</b> Sve što bot uradi pod tim nalogom je tvoja odgovornost prema Twitch ToS — tretiraj safety filter kao obavezan deo MVP-a, ne kao „dodaću kasnije".</li>
+    </ul>
+  </section>
+
+  <section id="izvori">
+    <div class="section-head">
+      <p class="section-num">11</p>
+      <h2>Izvori</h2>
+      <p class="section-dek">Sve činjenice i brojevi iznad su iz ovih izvora, pretraženih avgusta 2026. Cene i limiti se menjaju — proveri direktno pre nego što gradiš na njima.</p>
+    </div>
+
+    <div class="src-group">
+      <h4>Neuro-sama i uzori</h4>
+      <ul class="src-list">
+        <li><a href="https://en.wikipedia.org/wiki/Neuro-sama" target="_blank" rel="noopener">Neuro-sama — Wikipedia</a></li>
+        <li><a href="https://github.com/Open-LLM-VTuber/Open-LLM-VTuber" target="_blank" rel="noopener">Open-LLM-VTuber — GitHub</a></li>
+        <li><a href="https://github.com/SugarcaneDefender/z-waif" target="_blank" rel="noopener">z-waif — GitHub</a></li>
+        <li><a href="https://github.com/shinshin86/aituber-onair" target="_blank" rel="noopener">AITuber OnAir — GitHub</a></li>
+        <li><a href="https://github.com/gaetan-warin/AI-VTUBER-Twitch-Companion" target="_blank" rel="noopener">AI-VTUBER-Twitch-Companion — GitHub</a></li>
+        <li><a href="https://github.com/ardha27/AI-Waifu-Vtuber" target="_blank" rel="noopener">AI-Waifu-Vtuber — GitHub</a></li>
+        <li><a href="https://github.com/moeru-ai/airi" target="_blank" rel="noopener">Project AIRI — GitHub</a></li>
+      </ul>
+    </div>
+
+    <div class="src-group">
+      <h4>Twitch integracija</h4>
+      <ul class="src-list">
+        <li><a href="https://dev.twitch.tv/docs/chat/" target="_blank" rel="noopener">Chat &amp; Chatbots — Twitch Developer Docs</a></li>
+        <li><a href="https://dev.twitch.tv/docs/authentication/scopes/" target="_blank" rel="noopener">Access Token Scopes — Twitch Developer Docs</a></li>
+        <li><a href="https://dev.twitch.tv/docs/chat/moderation/" target="_blank" rel="noopener">Moderating Chatrooms — Twitch Developer Docs</a></li>
+        <li><a href="https://github.com/pajbot/tmi-rate-limits" target="_blank" rel="noopener">tmi-rate-limits — GitHub</a></li>
+        <li><a href="https://streamplacements.com/blog/twitch-affiliate-requirements" target="_blank" rel="noopener">Twitch Affiliate Requirements 2026</a></li>
+      </ul>
+    </div>
+
+    <div class="src-group">
+      <h4>Glas, avatar, streaming</h4>
+      <ul class="src-list">
+        <li><a href="https://github.com/DenchiSoft/VTubeStudio" target="_blank" rel="noopener">VTube Studio API — GitHub</a></li>
+        <li><a href="https://www.live2d.com/en/sdk/license/" target="_blank" rel="noopener">Live2D SDK License</a></li>
+        <li><a href="https://github.com/aatikturk/obsws-python" target="_blank" rel="noopener">obsws-python — GitHub</a></li>
+        <li><a href="https://futureagi.com/blog/best-text-to-speech-providers-2026/" target="_blank" rel="noopener">Best TTS APIs 2026 — FutureAGI</a></li>
+        <li><a href="https://github.com/w-okada/voice-changer" target="_blank" rel="noopener">RVC voice-changer — GitHub</a></li>
+      </ul>
+    </div>
+
+    <div class="src-group">
+      <h4>LLM, cene, igranje igara</h4>
+      <ul class="src-list">
+        <li><a href="https://www.cloudzero.com/blog/anthropic-claude-api-pricing/" target="_blank" rel="noopener">Anthropic Claude API Pricing 2026 — CloudZero</a></li>
+        <li><a href="https://www.shacknews.com/article/149574/claude-ai-pokemon-firered-fable-5" target="_blank" rel="noopener">Claude Fable 5 beats Pokémon FireRed — Shacknews</a></li>
+        <li><a href="https://cleverhack.com/anthropic-claude-plays-pokemon" target="_blank" rel="noopener">Anthropic's Claude Plays Pokémon — cleverhack.com</a></li>
+        <li><a href="https://smallest.ai/blog/designing-voice-assistants-stt-llm-tts-tools-and-latency-budget" target="_blank" rel="noopener">Designing Voice Assistants: Latency Budget — smallest.ai</a></li>
+      </ul>
+    </div>
+  </section>
+
+  <footer>Plan izrađen kao radni dokument — vraćaj se i ažuriraj faze kako napreduješ.</footer>
+
+</div>
+
+</body>
+</html>
