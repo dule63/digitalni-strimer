@@ -48,15 +48,29 @@ Jedina razlika: mock server ne pravi stvarnu pretplatu, pa se taj deo koda
 
 ---
 
-## Korak 1 — napravi poseban Twitch nalog za bota
+## Postavka naloga — jedan nalog, ne dva
 
-Na twitch.tv se odjavi (ili otvori privatni prozor) i registruj nov nalog, npr.
-`imestrimera_bot`. Ovo radiš ručno, ne kroz kod.
+AI strimer ima **sopstveni Twitch nalog i sopstveni kanal**, isto kao što
+Neuro-sama ima svoj kanal a ne Vedalov. Taj nalog istovremeno strimuje i čita
+sopstveni chat.
 
-Zašto poseban nalog: rate limit i odgovornost za poruke vezani su za nalog, pa je
-čistije razdvojiti „ja kao operater" od „bot kao lik".
+To znači:
 
-**Bitno:** uključi dvofaktorsku autentifikaciju (2FA) na bot nalogu — Twitch je
+- `TWITCH_CHANNEL` = ime naloga AI strimera
+- Token se izdaje **za taj isti nalog**
+- **`/mod` ti ne treba** — vlasnik kanala automatski sme da čita svoj chat
+- Tvoj privatni Twitch nalog nema veze sa projektom
+
+> Klasična uputstva za Twitch botove opisuju drugu postavku: pomoćni bot nalog
+> koji čita chat *tuđeg* kanala. Tamo je `/mod` obavezan. Kod nas nije, jer
+> strimer i bot nisu dva različita naloga.
+
+## Korak 1 — napravi Twitch nalog za AI strimera
+
+Na twitch.tv se odjavi (ili otvori privatni prozor) i registruj nov nalog. To ime
+je ime tvog strimera i videće ga publika, pa biraj svesno.
+
+**Bitno:** uključi dvofaktorsku autentifikaciju (2FA) na tom nalogu — Twitch je
 traži da bi nalog uopšte mogao da registruje aplikaciju.
 
 ## Korak 2 — registruj aplikaciju
@@ -103,17 +117,12 @@ bota za EventSub. Od nedelje 2, kad bot bude i slao poruke, dodaješ `user:write
 zameni vrednost u `.env`. Automatsko osvežavanje preko refresh tokena je posao za
 kasnije, ne za prvu nedelju.
 
-## Korak 4 — daj botu moderatorski status
+## Korak 4 — moderatorski status (preskoči)
 
-U chatu **svog** kanala ukucaj:
+Pri postavci sa jednim nalogom ovo **nije potrebno** — nalog čita sopstveni chat.
 
-```
-/mod ime_bot_naloga
-```
-
-Bez ovoga Twitch odbija pretplatu na chat sa greškom 403. Alternativa je da
-broadcaster nalog izda token sa `channel:bot` scope-om, ali `/mod` je jednostavniji
-put kad su oba naloga tvoja.
+Trebalo bi ti samo ako bi bot ikad čitao chat *drugog* kanala. Tada bi vlasnik tog
+kanala ukucao `/mod ime_bot_naloga`, inače Twitch odbija pretplatu sa greškom 403.
 
 ## Korak 5 — podesi projekat
 
@@ -125,7 +134,7 @@ pip install -r src/requirements.txt
 ```
 
 Kopiraj `.env.example` u `.env` i popuni `TWITCH_CLIENT_ID`, `TWITCH_BOT_TOKEN` i
-`TWITCH_CHANNEL` (tvoje glavno korisničko ime, bez `#`).
+`TWITCH_CHANNEL` (ime naloga AI strimera, bez `#`).
 
 `.env` je u `.gitignore` i nikada ne ide u git.
 
@@ -138,15 +147,17 @@ py src/main.py
 Očekivan ispis:
 
 ```
-14:32:01  Bot nalog: imestrimera_bot (id 123456789)
-14:32:01  Kanal: imestrimera (id 987654321)
+14:32:01  Bot nalog: ime_strimera (id 123456789)
+14:32:01  Kanal: ime_strimera (id 123456789)
 14:32:02  Povezan na EventSub.
 14:32:02  Pretplata aktivna. Slusam chat - Ctrl+C za prekid.
 
   <NekiGledalac> zdravo
 ```
 
-Otvori svoj kanal u browseru i napiši nešto u chat — treba da se pojavi u konzoli.
+Oba reda pokazuju **isto ime i isti id** — potvrda da nalog čita sopstveni chat.
+
+Otvori kanal u browseru i napiši nešto u chat — treba da se pojavi u konzoli.
 
 ---
 
@@ -172,10 +183,11 @@ odbacuje duplikate poruka, jer Twitch ume da isporuči istu poruku više puta.
 
 **401 pri startu** — token je istekao. Pokreni `twitch token -u -s "user:read:chat user:bot"` ponovo.
 
-**403 pri pretplati** — bot nije moderator na kanalu. Vidi korak 4.
+**403 pri pretplati** — `TWITCH_CHANNEL` nije isti nalog za koji je izdat token.
+Pri postavci sa jednim nalogom ta dva moraju da se poklapaju.
 
-**Poruke se ne pojavljuju, a nema greške** — proveri da je `TWITCH_CHANNEL` tvoje
-glavno korisničko ime, a ne ime bot naloga.
+**Poruke se ne pojavljuju, a nema greške** — proveri da redovi „Bot nalog" i
+„Kanal" pokazuju isti id.
 
 **Ništa se ne dešava 10+ sekundi posle „Povezan na EventSub"** — pretplata nije
 stigla u roku od 10 sekundi koliko Twitch daje, pa te server diskonektovao.

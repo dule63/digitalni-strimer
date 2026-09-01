@@ -4,9 +4,15 @@ AI VTuber za Twitch — virtuelni lik koji ide uživo, čita chat i odgovara gla
 
 ## Status
 
-Nedelja 1 u toku — bot čita i loguje Twitch chat, bez AI-a.
+Nedelja 1 **završena** — bot se povezuje na Twitch i loguje chat uživo.
+Sledi nedelja 2: povezivanje LLM-a.
 
-**Kreni odavde: [docs/nedelja-1.md](docs/nedelja-1.md)** — podešavanje bot naloga, tokena i pokretanje.
+Podešavanje i pokretanje: [docs/nedelja-1.md](docs/nedelja-1.md)
+
+## Postavka naloga
+
+AI strimer ima sopstveni Twitch nalog i kanal, i čita sopstveni chat.
+Nije potreban odvojen bot nalog niti `/mod` status.
 
 ## Plan
 
