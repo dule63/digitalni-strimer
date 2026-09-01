@@ -4,7 +4,9 @@ AI VTuber za Twitch — virtuelni lik koji ide uživo, čita chat i odgovara gla
 
 ## Status
 
-Faza 0 — istraživanje završeno, implementacija još nije počela.
+Nedelja 1 u toku — bot čita i loguje Twitch chat, bez AI-a.
+
+**Kreni odavde: [docs/nedelja-1.md](docs/nedelja-1.md)** — podešavanje bot naloga, tokena i pokretanje.
 
 ## Plan
 
@@ -15,7 +17,7 @@ Sažetak faza:
 | Faza | Cilj | Status |
 |---|---|---|
 | 0 | Istraživanje postojećih AI strimera | Završeno |
-| 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | Nije početo |
+| 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | U toku |
 | 2 | Strimerska ponašanja — idle ćaskanje, event reakcije, memorija | Nije početo |
 | 3 | Komentarisanje igre preko snimka ekrana | Nije početo |
 | 4 | Stvarno igranje igre (opciono) | Nije početo |
@@ -40,10 +42,21 @@ Ključna odluka preuzeta iz analize Neuro-sama: chat-persona i modul za igranje 
 ## Struktura repozitorijuma
 
 ```
-docs/       plan i istraživanje
-src/        izvorni kod (prazno do faze 1)
+docs/       plan, uputstva po nedeljama
+src/        izvorni kod
+logs/       dnevni JSONL log chata (ne ide u git)
 ```
 
 ## Podešavanje
 
-Još nema koda za pokretanje. Kada faza 1 počne, tajne (Twitch OAuth token, API ključevi) idu u `.env` po uzoru na `.env.example` — nikada u git.
+Puno uputstvo je u [docs/nedelja-1.md](docs/nedelja-1.md). Ukratko:
+
+```bash
+py -m venv .venv
+.venv\Scripts\activate
+pip install -r src/requirements.txt
+copy .env.example .env
+py src/main.py
+```
+
+Tajne (Twitch OAuth token, API ključevi) idu u `.env` po uzoru na `.env.example` — nikada u git.
