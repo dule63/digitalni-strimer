@@ -45,11 +45,19 @@ class Config:
         if self.mock:
             self.client_id = ""
             self.bot_token = ""
-            self.channel = "mock"
+            self.channel = os.getenv("TWITCH_CHANNEL", "mock").lstrip("#").lower()
         else:
             self.client_id = _required("TWITCH_CLIENT_ID")
             self.bot_token = _required("TWITCH_BOT_TOKEN")
             self.channel = _required("TWITCH_CHANNEL").lstrip("#").lower()
+
+        # Faza 2. Prazan kljuc znaci da bot samo slusa i loguje, bez odgovaranja.
+        self.anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+        self.reply_cooldown = float(os.getenv("REPLY_COOLDOWN_SECONDS", "10"))
+
+    @property
+    def can_reply(self) -> bool:
+        return bool(self.anthropic_key)
 
 
 def load_config() -> Config:

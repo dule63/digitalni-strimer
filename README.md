@@ -50,8 +50,23 @@ Ključna odluka preuzeta iz analize Neuro-sama: chat-persona i modul za igranje 
 ```
 docs/       plan, uputstva po nedeljama
 src/        izvorni kod
-logs/       dnevni JSONL log chata (ne ide u git)
+persona/    licnost strimera kao tekst (system prompt)
+logs/       dnevni JSONL log chata i odgovora (ne ide u git)
 ```
+
+## Komande
+
+```bash
+.venv\Scripts\python.exe src\main.py
+```
+
+Bot uzivo: čita chat, bira poruke i odgovara. Bez `ANTHROPIC_API_KEY` samo sluša i loguje.
+
+```bash
+.venv\Scripts\python.exe src\replay.py
+```
+
+Pušta snimljeni chat iz `logs/` kroz personu i ispisuje odgovore — za doradu ličnosti bez strimovanja.
 
 ## Podešavanje
 

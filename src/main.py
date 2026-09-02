@@ -10,8 +10,10 @@ from datetime import datetime, timezone
 
 import httpx
 
+from brain import Brain
 from config import LOG_DIR, load_config
 from eventsub import EventSubClient
+from selector import MessageSelector
 from twitch_api import (
     TwitchApiError,
     create_subscription,
@@ -61,6 +63,63 @@ def record_message(event: dict) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def record_reply(target_user: str, target_text: str, reply: str) -> None:
+    """Cuva par poruka-odgovor da bi se persona posle mogla oceniti."""
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "kind": "reply",
+        "to_user": target_user,
+        "to_text": target_text,
+        "reply": reply,
+    }
+    with open(chat_log_path(), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+class Pipeline:
+    """Chat poruka -> log -> selekcija -> Claude -> odgovor u konzoli.
+
+    Bez API kljuca radi kao u nedelji 1: samo slusa i loguje.
+    """
+
+    def __init__(self, config) -> None:
+        self.brain = Brain(api_key=config.anthropic_key) if config.can_reply else None
+        self.selector = MessageSelector(
+            bot_name=config.channel,
+            cooldown_seconds=config.reply_cooldown,
+        )
+        self._busy = False
+
+    async def handle(self, event: dict) -> None:
+        record_message(event)
+        if self.brain is None:
+            return
+
+        self.selector.add(event["chatter_user_name"], event["message"]["text"])
+
+        # Dok jedan odgovor traje, ne zapocinjemo drugi - inace bi bot
+        # pricao preko sebe cim chat ubrza.
+        if self._busy:
+            return
+
+        target, context = self.selector.pick()
+        if target is None:
+            return
+
+        self._busy = True
+        try:
+            reply = await self.brain.respond(target.user, target.text, context)
+        finally:
+            self._busy = False
+
+        if reply:
+            print(f"\n  >> {reply}\n")
+            record_reply(target.user, target.text, reply)
+
+    def summary(self) -> str | None:
+        return self.brain.usage_summary() if self.brain else None
+
+
 async def run_mock(config) -> None:
     """Mock rezim: lokalni EventSub server iz Twitch CLI-ja.
 
@@ -69,6 +128,8 @@ async def run_mock(config) -> None:
     """
     log.info("MOCK rezim - lokalni server, bez Twitch kredencijala.")
     log.info("Server: %s", config.eventsub_url)
+
+    pipeline = Pipeline(config)
 
     async def on_welcome(session_id: str) -> None:
         log.info("Sesija %s otvorena.", session_id)
@@ -79,7 +140,7 @@ async def run_mock(config) -> None:
 
     async def on_notification(sub_type: str, event: dict) -> None:
         if sub_type == "channel.chat.message":
-            record_message(event)
+            await pipeline.handle(event)
 
     client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
     await client.run(config.eventsub_url)
@@ -132,12 +193,23 @@ async def main() -> None:
             )
             log.info("Pretplata aktivna. Slusam chat - Ctrl+C za prekid.\n")
 
+        pipeline = Pipeline(config)
+        if pipeline.brain is None:
+            log.warning(
+                "ANTHROPIC_API_KEY nije postavljen - bot samo slusa i loguje."
+            )
+
         async def on_notification(sub_type: str, event: dict) -> None:
             if sub_type == "channel.chat.message":
-                record_message(event)
+                await pipeline.handle(event)
 
         client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
-        await client.run(config.eventsub_url)
+        try:
+            await client.run(config.eventsub_url)
+        finally:
+            summary = pipeline.summary()
+            if summary:
+                log.info("Potroseno: %s", summary)
 
 
 if __name__ == "__main__":
