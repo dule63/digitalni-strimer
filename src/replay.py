@@ -50,9 +50,14 @@ async def main() -> None:
     entries = load_messages(path, limit)
     print(f"\nPustam {len(entries)} poruka iz {path.name}\n" + "=" * 60)
 
+    if not config.anthropic_key:
+        raise SystemExit(
+            "ANTHROPIC_API_KEY nije postavljen u .env - replay bez njega nema sta da radi."
+        )
+
     brain = Brain(api_key=config.anthropic_key)
     # Cooldown 0: u replay-u hocemo odgovor na svaku podobnu poruku.
-    selector = MessageSelector(bot_name=config.channel, cooldown_seconds=0.0)
+    selector = MessageSelector(bot_name=config.streamer_name, cooldown_seconds=0.0)
 
     for entry in entries:
         user = entry.get("user_name") or entry.get("user_login", "?")

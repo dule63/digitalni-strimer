@@ -85,7 +85,7 @@ class Pipeline:
     def __init__(self, config) -> None:
         self.brain = Brain(api_key=config.anthropic_key) if config.can_reply else None
         self.selector = MessageSelector(
-            bot_name=config.channel,
+            bot_name=config.streamer_name,
             cooldown_seconds=config.reply_cooldown,
         )
         self._busy = False

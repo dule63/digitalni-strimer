@@ -55,6 +55,10 @@ class Config:
         self.anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         self.reply_cooldown = float(os.getenv("REPLY_COOLDOWN_SECONDS", "10"))
 
+        # Ime po kome ga chat zove - ne mora da bude isto kao ime kanala.
+        # Koristi se da bot prepozna kad mu se neko direktno obraca.
+        self.streamer_name = os.getenv("STREAMER_NAME", "").strip() or self.channel
+
     @property
     def can_reply(self) -> bool:
         return bool(self.anthropic_key)
