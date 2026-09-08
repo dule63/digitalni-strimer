@@ -4,3 +4,4 @@ python-dotenv>=1.0
 anthropic>=1.0
 sounddevice>=0.4
 numpy>=1.26
+python-osc>=1.9

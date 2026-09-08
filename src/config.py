@@ -63,6 +63,12 @@ class Config:
         self.elevenlabs_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
         self.elevenlabs_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
 
+        # Avatar (VSeeFace preko VMC/OSC). Prazan port = bez avatara,
+        # bot i dalje govori, samo bez pokreta usta.
+        self.vmc_host = os.getenv("VMC_HOST", "127.0.0.1").strip()
+        vmc_port_raw = os.getenv("VMC_PORT", "").strip()
+        self.vmc_port = int(vmc_port_raw) if vmc_port_raw else None
+
     @property
     def can_reply(self) -> bool:
         return bool(self.anthropic_key)
@@ -70,6 +76,10 @@ class Config:
     @property
     def can_speak(self) -> bool:
         return bool(self.elevenlabs_key and self.elevenlabs_voice_id)
+
+    @property
+    def can_animate(self) -> bool:
+        return self.can_speak and self.vmc_port is not None
 
 
 def load_config() -> Config:
