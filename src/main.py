@@ -10,7 +10,6 @@ from datetime import datetime, timezone
 
 import httpx
 
-from avatar import AvatarLink
 from brain import Brain
 from config import LOG_DIR, load_config
 from eventsub import EventSubClient
@@ -92,11 +91,6 @@ class Pipeline:
             if config.can_speak
             else None
         )
-        self.avatar = (
-            AvatarLink(host=config.vmc_host, port=config.vmc_port)
-            if config.can_animate
-            else None
-        )
         self.selector = MessageSelector(
             bot_name=config.streamer_name,
             cooldown_seconds=config.reply_cooldown,
@@ -125,23 +119,13 @@ class Pipeline:
             if reply:
                 print(f"\n  >> {reply}\n")
                 record_reply(target.user, target.text, reply)
-                await self._voice_and_animate(reply)
+                if self.voice:
+                    try:
+                        await self.voice.speak(reply)
+                    except VoiceError as exc:
+                        log.error("Glas: %s", exc)
         finally:
             self._busy = False
-
-    async def _voice_and_animate(self, text: str) -> None:
-        if not self.voice:
-            return
-        try:
-            pcm = await self.voice.synthesize(text)
-        except VoiceError as exc:
-            log.error("Glas: %s", exc)
-            return
-
-        if self.avatar:
-            await self.avatar.play_with_lipsync(pcm)
-        else:
-            await self.voice.play_pcm(pcm)
 
     async def aclose(self) -> None:
         if self.voice:
@@ -245,8 +229,6 @@ async def main() -> None:
                 "ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID nije postavljen - "
                 "bot odgovara samo tekstom, bez glasa."
             )
-        elif pipeline.avatar is None:
-            log.info("VMC_PORT nije postavljen - bot govori, ali bez pokreta usta.")
 
         async def on_notification(sub_type: str, event: dict) -> None:
             if sub_type == "channel.chat.message":

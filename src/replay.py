@@ -14,7 +14,6 @@ import logging
 import sys
 from pathlib import Path
 
-from avatar import AvatarLink
 from brain import Brain
 from config import LOG_DIR, load_config
 from selector import MessageSelector
@@ -62,14 +61,9 @@ async def main() -> None:
     selector = MessageSelector(bot_name=config.streamer_name, cooldown_seconds=0.0)
 
     voice = None
-    avatar = None
     if config.can_speak:
         voice = Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id)
-        print("(glas ukljucen - ELEVENLABS_API_KEY je postavljen)")
-    if config.can_animate:
-        avatar = AvatarLink(host=config.vmc_host, port=config.vmc_port)
-        print(f"(avatar ukljucen - VMC na {config.vmc_host}:{config.vmc_port})")
-    print()
+        print("(glas ukljucen - ELEVENLABS_API_KEY je postavljen)\n")
 
     for entry in entries:
         user = entry.get("user_name") or entry.get("user_login", "?")
@@ -86,11 +80,7 @@ async def main() -> None:
             print(f"\n  >> {reply}\n")
             if voice:
                 try:
-                    pcm = await voice.synthesize(reply)
-                    if avatar:
-                        await avatar.play_with_lipsync(pcm)
-                    else:
-                        await voice.play_pcm(pcm)
+                    await voice.speak(reply)
                 except VoiceError as exc:
                     print(f"  [glas: {exc}]")
 

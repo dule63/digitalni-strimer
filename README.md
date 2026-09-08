@@ -4,14 +4,10 @@ AI VTuber za Twitch — virtuelni lik koji ide uživo, čita chat i odgovara gla
 
 ## Status
 
-Nedelje 1-3 **završene** — bot čita Twitch chat, odgovara u karakteru
-preko Claude-a, i govori preko ElevenLabs glasa. Sve potvrđeno uživo.
+Nedelja 1 **završena** — bot se povezuje na Twitch i loguje chat uživo.
+Sledi nedelja 2: povezivanje LLM-a.
 
-U toku: avatar (VSeeFace preko VMC protokola) — kod napisan i testiran,
-čeka instalaciju VSeeFace-a i VRM modela.
-
-Podešavanje: [docs/nedelja-1.md](docs/nedelja-1.md) (Twitch) ·
-[docs/avatar-vseeface.md](docs/avatar-vseeface.md) (avatar)
+Podešavanje i pokretanje: [docs/nedelja-1.md](docs/nedelja-1.md)
 
 ## Postavka naloga
 
@@ -27,7 +23,7 @@ Sažetak faza:
 | Faza | Cilj | Status |
 |---|---|---|
 | 0 | Istraživanje postojećih AI strimera | Završeno |
-| 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | U toku (chat + glas gotovi, avatar u izradi) |
+| 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | U toku |
 | 2 | Strimerska ponašanja — idle ćaskanje, event reakcije, memorija | Nije početo |
 | 3 | Komentarisanje igre preko snimka ekrana | Nije početo |
 | 4 | Stvarno igranje igre (opciono) | Nije početo |
@@ -45,7 +41,7 @@ Ključna odluka preuzeta iz analize Neuro-sama: chat-persona i modul za igranje 
 - **Twitch** — EventSub + Helix API (poseban bot nalog)
 - **LLM** — Claude API (Haiku za obim, Sonnet za važne trenutke)
 - **TTS** — ElevenLabs (cloud) ili Coqui/XTTS (self-hosted)
-- **Avatar** — VSeeFace (realan VRM model) preko VMC protokola (OSC/UDP)
+- **Avatar** — Live2D + VTube Studio websocket API
 - **Streaming** — OBS Studio + obs-websocket v5
 - **Orkestracija** — Python (asyncio)
 

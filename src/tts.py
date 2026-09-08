@@ -71,16 +71,12 @@ class Voice:
         self.characters_sent += len(text)
         return resp.content
 
-    async def play_pcm(self, pcm_bytes: bytes) -> None:
-        """Pusta sirove PCM16 bajtove kroz difoltni audio izlaz. Ceka da se zavrsi.
-
-        Odvojeno od speak() jer avatar.py treba iste bajtove da bi
-        sinhronizovao pokret usta - obe funkcije ne smeju svaka da
-        pusta zvuk za sebe.
-        """
+    async def speak(self, text: str) -> None:
+        """Sintetizuje i pusta kroz difoltni audio izlaz. Ceka da se zavrsi."""
+        pcm_bytes = await self.synthesize(text)
         audio = np.frombuffer(pcm_bytes, dtype=np.int16)
         if audio.size == 0:
-            log.warning("Prazan audio - preskacem reprodukciju.")
+            log.warning("ElevenLabs je vratio prazan audio za: %s", text[:60])
             return
 
         def _play() -> None:
@@ -89,11 +85,6 @@ class Voice:
 
         # sounddevice je blokirajuci - ne sme da blokira event loop.
         await asyncio.to_thread(_play)
-
-    async def speak(self, text: str) -> None:
-        """Sintetizuje i odmah pusta - prikladno kad nema avatara da se sinhronizuje."""
-        pcm_bytes = await self.synthesize(text)
-        await self.play_pcm(pcm_bytes)
 
     async def aclose(self) -> None:
         await self.client.aclose()
