@@ -14,6 +14,7 @@ from brain import Brain
 from config import LOG_DIR, load_config
 from eventsub import EventSubClient
 from selector import MessageSelector
+from tts import Voice, VoiceError
 from twitch_api import (
     TwitchApiError,
     create_subscription,
@@ -77,13 +78,19 @@ def record_reply(target_user: str, target_text: str, reply: str) -> None:
 
 
 class Pipeline:
-    """Chat poruka -> log -> selekcija -> Claude -> odgovor u konzoli.
+    """Chat poruka -> log -> selekcija -> Claude -> (opciono) glas.
 
-    Bez API kljuca radi kao u nedelji 1: samo slusa i loguje.
+    Bez ANTHROPIC_API_KEY radi kao u nedelji 1: samo slusa i loguje.
+    Bez ELEVENLABS_API_KEY odgovara samo tekstom u konzoli, kao u nedelji 2.
     """
 
     def __init__(self, config) -> None:
         self.brain = Brain(api_key=config.anthropic_key) if config.can_reply else None
+        self.voice = (
+            Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id)
+            if config.can_speak
+            else None
+        )
         self.selector = MessageSelector(
             bot_name=config.streamer_name,
             cooldown_seconds=config.reply_cooldown,
@@ -97,8 +104,8 @@ class Pipeline:
 
         self.selector.add(event["chatter_user_name"], event["message"]["text"])
 
-        # Dok jedan odgovor traje, ne zapocinjemo drugi - inace bi bot
-        # pricao preko sebe cim chat ubrza.
+        # Dok jedan odgovor traje (racunajuci i govor), ne zapocinjemo drugi -
+        # inace bi bot pricao preko sebe cim chat ubrza.
         if self._busy:
             return
 
@@ -109,15 +116,28 @@ class Pipeline:
         self._busy = True
         try:
             reply = await self.brain.respond(target.user, target.text, context)
+            if reply:
+                print(f"\n  >> {reply}\n")
+                record_reply(target.user, target.text, reply)
+                if self.voice:
+                    try:
+                        await self.voice.speak(reply)
+                    except VoiceError as exc:
+                        log.error("Glas: %s", exc)
         finally:
             self._busy = False
 
-        if reply:
-            print(f"\n  >> {reply}\n")
-            record_reply(target.user, target.text, reply)
+    async def aclose(self) -> None:
+        if self.voice:
+            await self.voice.aclose()
 
     def summary(self) -> str | None:
-        return self.brain.usage_summary() if self.brain else None
+        parts = []
+        if self.brain:
+            parts.append(f"Claude: {self.brain.usage_summary()}")
+        if self.voice:
+            parts.append(f"Glas: {self.voice.usage_summary()}")
+        return " | ".join(parts) if parts else None
 
 
 async def run_mock(config) -> None:
@@ -143,7 +163,13 @@ async def run_mock(config) -> None:
             await pipeline.handle(event)
 
     client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
-    await client.run(config.eventsub_url)
+    try:
+        await client.run(config.eventsub_url)
+    finally:
+        summary = pipeline.summary()
+        if summary:
+            log.info("Potroseno: %s", summary)
+        await pipeline.aclose()
 
 
 async def main() -> None:
@@ -198,6 +224,11 @@ async def main() -> None:
             log.warning(
                 "ANTHROPIC_API_KEY nije postavljen - bot samo slusa i loguje."
             )
+        elif pipeline.voice is None:
+            log.warning(
+                "ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID nije postavljen - "
+                "bot odgovara samo tekstom, bez glasa."
+            )
 
         async def on_notification(sub_type: str, event: dict) -> None:
             if sub_type == "channel.chat.message":
@@ -210,6 +241,7 @@ async def main() -> None:
             summary = pipeline.summary()
             if summary:
                 log.info("Potroseno: %s", summary)
+            await pipeline.aclose()
 
 
 if __name__ == "__main__":

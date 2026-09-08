@@ -17,6 +17,7 @@ from pathlib import Path
 from brain import Brain
 from config import LOG_DIR, load_config
 from selector import MessageSelector
+from tts import Voice, VoiceError
 
 log = logging.getLogger("replay")
 
@@ -59,6 +60,11 @@ async def main() -> None:
     # Cooldown 0: u replay-u hocemo odgovor na svaku podobnu poruku.
     selector = MessageSelector(bot_name=config.streamer_name, cooldown_seconds=0.0)
 
+    voice = None
+    if config.can_speak:
+        voice = Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id)
+        print("(glas ukljucen - ELEVENLABS_API_KEY je postavljen)\n")
+
     for entry in entries:
         user = entry.get("user_name") or entry.get("user_login", "?")
         text = entry.get("text", "")
@@ -72,9 +78,17 @@ async def main() -> None:
         reply = await brain.respond(target.user, target.text, context)
         if reply:
             print(f"\n  >> {reply}\n")
+            if voice:
+                try:
+                    await voice.speak(reply)
+                except VoiceError as exc:
+                    print(f"  [glas: {exc}]")
 
     print("=" * 60)
     print(brain.usage_summary())
+    if voice:
+        print(voice.usage_summary())
+        await voice.aclose()
 
 
 if __name__ == "__main__":

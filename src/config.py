@@ -59,9 +59,17 @@ class Config:
         # Koristi se da bot prepozna kad mu se neko direktno obraca.
         self.streamer_name = os.getenv("STREAMER_NAME", "").strip() or self.channel
 
+        # Nedelja 3. Prazno = bot i dalje samo ispisuje odgovor, bez glasa.
+        self.elevenlabs_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+        self.elevenlabs_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
+
     @property
     def can_reply(self) -> bool:
         return bool(self.anthropic_key)
+
+    @property
+    def can_speak(self) -> bool:
+        return bool(self.elevenlabs_key and self.elevenlabs_voice_id)
 
 
 def load_config() -> Config:

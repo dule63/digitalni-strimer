@@ -66,7 +66,7 @@ Bot uzivo: čita chat, bira poruke i odgovara. Bez `ANTHROPIC_API_KEY` samo slu�
 .venv\Scripts\python.exe src\replay.py
 ```
 
-Pušta snimljeni chat iz `logs/` kroz personu i ispisuje odgovore — za doradu ličnosti bez strimovanja.
+Pušta snimljeni chat iz `logs/` kroz personu i ispisuje odgovore — za doradu ličnosti bez strimovanja. Ako je `ELEVENLABS_API_KEY` postavljen, i izgovara ih.
 
 ## Podešavanje
 
