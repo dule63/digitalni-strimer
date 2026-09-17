@@ -6,6 +6,9 @@ citas odgovore. Ne trosi Twitch token i ponovljivo je.
 Pokretanje:
     python src/replay.py                  # poslednji log, 30 poruka
     python src/replay.py logs/chat-....jsonl 50
+
+Ako je SIMLI_* podesen, odgovori idu kroz avatar - otvori adresu koju
+ispise pre nego sto pocne.
 """
 
 import asyncio
@@ -14,10 +17,14 @@ import logging
 import sys
 from pathlib import Path
 
+from avatar import Avatar
 from brain import Brain
 from config import LOG_DIR, load_config
 from selector import MessageSelector
-from tts import Voice, VoiceError
+from speech import deliver
+from tts import Voice
+
+AVATAR_WAIT_SECONDS = 120
 
 log = logging.getLogger("replay")
 
@@ -63,32 +70,43 @@ async def main() -> None:
     voice = None
     if config.can_speak:
         voice = Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id)
-        print("(glas ukljucen - ELEVENLABS_API_KEY je postavljen)\n")
+        print("(glas ukljucen - ELEVENLABS_API_KEY je postavljen)")
 
-    for entry in entries:
-        user = entry.get("user_name") or entry.get("user_login", "?")
-        text = entry.get("text", "")
-        print(f"  <{user}> {text}")
+    avatar = None
+    if config.can_animate:
+        avatar = Avatar(config)
+        avatar.start()
+        print(f"(avatar ukljucen - otvori {avatar.url} u browseru ili OBS-u)")
+        if not await avatar.wait_until_ready(AVATAR_WAIT_SECONDS):
+            print(f"(avatar se nije pojavio za {AVATAR_WAIT_SECONDS} s - glas ide kroz zvucnike)")
+    print()
 
-        selector.add(user, text)
-        target, context = selector.pick()
-        if target is None:
-            continue
+    try:
+        for entry in entries:
+            user = entry.get("user_name") or entry.get("user_login", "?")
+            text = entry.get("text", "")
+            print(f"  <{user}> {text}")
 
-        reply = await brain.respond(target.user, target.text, context)
-        if reply:
-            print(f"\n  >> {reply}\n")
-            if voice:
-                try:
-                    await voice.speak(reply)
-                except VoiceError as exc:
-                    print(f"  [glas: {exc}]")
+            selector.add(user, text)
+            target, context = selector.pick()
+            if target is None:
+                continue
 
-    print("=" * 60)
-    print(brain.usage_summary())
-    if voice:
-        print(voice.usage_summary())
-        await voice.aclose()
+            reply = await brain.respond(target.user, target.text, context)
+            if reply:
+                print(f"\n  >> {reply}\n")
+                if voice:
+                    await deliver(voice, avatar, reply)
+    finally:
+        print("=" * 60)
+        print(brain.usage_summary())
+        if voice:
+            print(voice.usage_summary())
+        if avatar:
+            print(avatar.usage_summary())
+            await avatar.stop()
+        if voice:
+            await voice.aclose()
 
 
 if __name__ == "__main__":

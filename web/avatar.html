@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LUMI avatar</title>
+<!--
+  Ovu stranicu servira src/avatar.py na http://127.0.0.1:<port>/.
+  U OBS-u: Browser Source, ukljuci "Control audio via OBS".
+  Za testiranje u browseru dodaj ?debug na kraj adrese - prikazuje status.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  #stage { position: relative; width: 100vw; height: 100vh; }
+  #stage img, #stage video {
+    position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  }
+  #audio-unlock {
+    position: absolute; left: 50%; bottom: 24px; transform: translateX(-50%);
+    padding: 12px 20px; border: 0; border-radius: 8px;
+    font: 600 16px system-ui, sans-serif; color: #fff; background: #d6337a; cursor: pointer;
+  }
+  #audio-unlock:focus-visible { outline: 3px solid #fff; outline-offset: 2px; }
+  #status {
+    position: absolute; left: 8px; top: 8px; padding: 4px 8px; border-radius: 4px;
+    font: 12px ui-monospace, Consolas, monospace; color: #fff; background: rgba(0, 0, 0, 0.6);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <img id="placeholder" src="/lumi.png" alt="">
+  <video id="video" autoplay playsinline muted hidden></video>
+  <button id="audio-unlock" type="button" hidden>Klikni za zvuk</button>
+  <div id="status" hidden></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/livekit-client@2.22.3/dist/livekit-client.umd.js"></script>
+<script>
+  const { Room, RoomEvent, Track } = LivekitClient;
+
+  const debug = new URLSearchParams(location.search).has("debug");
+  const videoEl = document.getElementById("video");
+  const placeholder = document.getElementById("placeholder");
+  const unlockBtn = document.getElementById("audio-unlock");
+  const statusEl = document.getElementById("status");
+
+  let socket = null;
+  let room = null;
+  let currentToken = null;
+  let queue = Promise.resolve();
+  const audioEls = new Set();
+
+  placeholder.onerror = () => placeholder.remove();
+
+  // Javlja Python strani sta se desava - vidi se u terminalu bota.
+  function report(state, text) {
+    if (debug) {
+      statusEl.hidden = false;
+      statusEl.textContent = text;
+    }
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify({ type: "status", state, text }));
+    }
+  }
+
+  async function leaveRoom() {
+    if (!room) return;
+    const old = room;
+    room = null;
+    currentToken = null;
+    await old.disconnect();
+    videoEl.hidden = true;
+    videoEl.srcObject = null;
+    for (const el of audioEls) el.remove();
+    audioEls.clear();
+    unlockBtn.hidden = true;
+  }
+
+  async function joinRoom(info) {
+    if (info && info.token === currentToken) return;
+    await leaveRoom();
+    if (!info) {
+      report("left", "nema aktivne Simli sesije");
+      return;
+    }
+
+    currentToken = info.token;
+    const r = new Room();
+    room = r;
+
+    r.on(RoomEvent.TrackSubscribed, (track) => {
+      if (track.kind === Track.Kind.Video) {
+        track.attach(videoEl);
+        videoEl.hidden = false;
+        report("video", "stigao video avatara");
+      } else if (track.kind === Track.Kind.Audio) {
+        const el = track.attach();
+        document.body.appendChild(el);
+        audioEls.add(el);
+        report("audio", "stigao zvuk avatara");
+      }
+    });
+    r.on(RoomEvent.TrackUnsubscribed, (track) => {
+      for (const el of track.detach()) {
+        if (el !== videoEl) {
+          el.remove();
+          audioEls.delete(el);
+        }
+      }
+      if (track.kind === Track.Kind.Video) videoEl.hidden = true;
+    });
+    r.on(RoomEvent.AudioPlaybackStatusChanged, () => {
+      unlockBtn.hidden = r.canPlaybackAudio;
+      if (!r.canPlaybackAudio) report("audio_blocked", "browser blokira zvuk - klikni dugme na stranici");
+    });
+    r.on(RoomEvent.Disconnected, () => {
+      if (room === r) {
+        videoEl.hidden = true;
+        report("left", "izasla iz sobe");
+      }
+    });
+
+    try {
+      await r.connect(info.url, info.token);
+      report("joined", "usla u LiveKit sobu");
+      if (!r.canPlaybackAudio) {
+        unlockBtn.hidden = false;
+        report("audio_blocked", "browser blokira zvuk - klikni dugme na stranici");
+      }
+    } catch (err) {
+      if (room === r) {
+        room = null;
+        currentToken = null;
+      }
+      report("error", "ulazak u sobu nije uspeo: " + err.message);
+    }
+  }
+
+  unlockBtn.addEventListener("click", async () => {
+    if (room) await room.startAudio();
+    unlockBtn.hidden = true;
+  });
+
+  function connectToBot() {
+    socket = new WebSocket(`ws://${location.host}/ws`);
+    socket.onopen = () => report("connected", "povezana sa botom");
+    socket.onmessage = (event) => {
+      const message = JSON.parse(event.data);
+      if (message.type === "join") {
+        // Jedan ulazak/izlazak odjednom - nove informacije stizu posle svake nove sesije.
+        queue = queue.then(() => joinRoom(message.info));
+      }
+    };
+    socket.onclose = () => {
+      if (debug) {
+        statusEl.hidden = false;
+        statusEl.textContent = "bot nije pokrenut - pokusavam ponovo...";
+      }
+      setTimeout(connectToBot, 2000);
+    };
+  }
+
+  connectToBot();
+</script>
+</body>
+</html>

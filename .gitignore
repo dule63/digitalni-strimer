@@ -22,6 +22,10 @@ audio_cache/
 logs/
 *.log
 
+# Slika avatara je licna - ne ide u git
+web/*.png
+web/*.jpg
+
 .DS_Store
 Thumbs.db
 .idea/

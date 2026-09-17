@@ -4,10 +4,13 @@ AI VTuber za Twitch — virtuelni lik koji ide uživo, čita chat i odgovara gla
 
 ## Status
 
-Nedelja 1 **završena** — bot se povezuje na Twitch i loguje chat uživo.
-Sledi nedelja 2: povezivanje LLM-a.
+Radi uživo: bot čita Twitch chat, odgovara kao LUMI preko Claude-a i govori
+ElevenLabs glasom.
 
-Podešavanje i pokretanje: [docs/nedelja-1.md](docs/nedelja-1.md)
+U toku: avatar preko Simlija — lice koje priča, prikazano u OBS-u.
+
+Podešavanje: [docs/nedelja-1.md](docs/nedelja-1.md) (Twitch) ·
+[docs/avatar-simli.md](docs/avatar-simli.md) (avatar)
 
 ## Postavka naloga
 
@@ -23,7 +26,7 @@ Sažetak faza:
 | Faza | Cilj | Status |
 |---|---|---|
 | 0 | Istraživanje postojećih AI strimera | Završeno |
-| 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | U toku |
+| 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | U toku (chat i glas gotovi, avatar u izradi) |
 | 2 | Strimerska ponašanja — idle ćaskanje, event reakcije, memorija | Nije početo |
 | 3 | Komentarisanje igre preko snimka ekrana | Nije početo |
 | 4 | Stvarno igranje igre (opciono) | Nije početo |
@@ -38,10 +41,10 @@ Ključna odluka preuzeta iz analize Neuro-sama: chat-persona i modul za igranje 
 
 ## Planirani stek
 
-- **Twitch** — EventSub + Helix API (poseban bot nalog)
+- **Twitch** — EventSub + Helix API
 - **LLM** — Claude API (Haiku za obim, Sonnet za važne trenutke)
-- **TTS** — ElevenLabs (cloud) ili Coqui/XTTS (self-hosted)
-- **Avatar** — Live2D + VTube Studio websocket API
+- **TTS** — ElevenLabs Flash v2.5, PCM 16 kHz
+- **Avatar** — Simli Trinity (LiveKit), lokalna stranica kao OBS Browser Source
 - **Streaming** — OBS Studio + obs-websocket v5
 - **Orkestracija** — Python (asyncio)
 
@@ -50,6 +53,8 @@ Ključna odluka preuzeta iz analize Neuro-sama: chat-persona i modul za igranje 
 ```
 docs/       plan, uputstva po nedeljama
 src/        izvorni kod
+scripts/    probni skriptovi (npr. proba avatara)
+web/        avatar stranica za OBS
 persona/    licnost strimera kao tekst (system prompt)
 logs/       dnevni JSONL log chata i odgovora (ne ide u git)
 ```
@@ -66,7 +71,13 @@ Bot uzivo: čita chat, bira poruke i odgovara. Bez `ANTHROPIC_API_KEY` samo slu�
 .venv\Scripts\python.exe src\replay.py
 ```
 
-Pušta snimljeni chat iz `logs/` kroz personu i ispisuje odgovore — za doradu ličnosti bez strimovanja. Ako je `ELEVENLABS_API_KEY` postavljen, i izgovara ih.
+Pušta snimljeni chat iz `logs/` kroz personu i ispisuje odgovore — za doradu ličnosti bez strimovanja. Ako je `ELEVENLABS_API_KEY` postavljen, i izgovara ih; ako je i `SIMLI_*` podešen, kroz avatar.
+
+```bash
+.venv\Scripts\python.exe scripts\simli_spike.py
+```
+
+Proba avatara bez Twitch-a i Claude-a — vidi [docs/avatar-simli.md](docs/avatar-simli.md).
 
 ## Podešavanje
 

@@ -1,7 +1,7 @@
 """Text-to-speech preko ElevenLabs API-ja.
 
 Koristi Flash v2.5 model (~75ms sintetizacija) i sirov PCM izlaz umesto
-mp3 - izbegava potrebu za mp3 dekoderom, direktno se pusta.
+mp3 - izbegava potrebu za mp3 dekoderom, direktno se pusta ili salje avataru.
 """
 
 import asyncio
@@ -15,7 +15,9 @@ log = logging.getLogger(__name__)
 
 API_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
 MODEL_ID = "eleven_flash_v2_5"
-SAMPLE_RATE = 24000
+# Simli avatar trazi PCM16, 16 kHz, mono - isti zvuk ide i u zvucnike i u avatar.
+SAMPLE_RATE = 16000
+BYTES_PER_SECOND = SAMPLE_RATE * 2  # PCM16 mono: 2 bajta po uzorku
 OUTPUT_FORMAT = f"pcm_{SAMPLE_RATE}"
 
 
@@ -71,12 +73,11 @@ class Voice:
         self.characters_sent += len(text)
         return resp.content
 
-    async def speak(self, text: str) -> None:
-        """Sintetizuje i pusta kroz difoltni audio izlaz. Ceka da se zavrsi."""
-        pcm_bytes = await self.synthesize(text)
+    async def play_pcm(self, pcm_bytes: bytes) -> None:
+        """Pusta sirove PCM bajtove kroz difoltni audio izlaz. Ceka da se zavrsi."""
         audio = np.frombuffer(pcm_bytes, dtype=np.int16)
         if audio.size == 0:
-            log.warning("ElevenLabs je vratio prazan audio za: %s", text[:60])
+            log.warning("Prazan audio - preskacem reprodukciju.")
             return
 
         def _play() -> None:
@@ -85,6 +86,10 @@ class Voice:
 
         # sounddevice je blokirajuci - ne sme da blokira event loop.
         await asyncio.to_thread(_play)
+
+    async def speak(self, text: str) -> None:
+        """Sintetizuje i pusta kroz zvucnike, bez avatara."""
+        await self.play_pcm(await self.synthesize(text))
 
     async def aclose(self) -> None:
         await self.client.aclose()

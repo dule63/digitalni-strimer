@@ -33,6 +33,16 @@ def _flag(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in ("1", "true", "da", "yes")
 
 
+def _int(name: str, default: int) -> int:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        raise ConfigError(f"{name} mora biti ceo broj, a ne '{value}'.")
+
+
 class Config:
     def __init__(self) -> None:
         # Mock rezim: lokalni EventSub server iz Twitch CLI-ja.
@@ -63,6 +73,13 @@ class Config:
         self.elevenlabs_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
         self.elevenlabs_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
 
+        # Avatar (Simli). Prazno = glas ide kroz lokalne zvucnike, bez lica.
+        self.simli_api_key = os.getenv("SIMLI_API_KEY", "").strip()
+        self.simli_face_id = os.getenv("SIMLI_FACE_ID", "").strip()
+        self.simli_max_session_length = _int("SIMLI_MAX_SESSION_LENGTH", 3600)
+        self.simli_max_idle_time = _int("SIMLI_MAX_IDLE_TIME", 300)
+        self.avatar_server_port = _int("AVATAR_SERVER_PORT", 8765)
+
     @property
     def can_reply(self) -> bool:
         return bool(self.anthropic_key)
@@ -70,6 +87,10 @@ class Config:
     @property
     def can_speak(self) -> bool:
         return bool(self.elevenlabs_key and self.elevenlabs_voice_id)
+
+    @property
+    def can_animate(self) -> bool:
+        return self.can_speak and bool(self.simli_api_key and self.simli_face_id)
 
 
 def load_config() -> Config:

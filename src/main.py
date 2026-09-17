@@ -1,4 +1,8 @@
-"""Nedelja 1: bot koji cita Twitch chat i loguje ga. Bez AI-a.
+"""Digitalni strimer: Twitch chat -> LUMI (Claude) -> glas -> avatar.
+
+Svaki sloj je opcion i ukljucuje se kad je njegov kljuc u .env:
+bez ANTHROPIC_API_KEY bot samo loguje chat, bez ELEVENLABS_* samo pise
+odgovore, bez SIMLI_* glas ide kroz lokalne zvucnike umesto kroz avatar.
 
 Pokretanje:  python src/main.py
 """
@@ -10,11 +14,13 @@ from datetime import datetime, timezone
 
 import httpx
 
+from avatar import Avatar
 from brain import Brain
 from config import LOG_DIR, load_config
 from eventsub import EventSubClient
 from selector import MessageSelector
-from tts import Voice, VoiceError
+from speech import deliver
+from tts import Voice
 from twitch_api import (
     TwitchApiError,
     create_subscription,
@@ -78,11 +84,7 @@ def record_reply(target_user: str, target_text: str, reply: str) -> None:
 
 
 class Pipeline:
-    """Chat poruka -> log -> selekcija -> Claude -> (opciono) glas.
-
-    Bez ANTHROPIC_API_KEY radi kao u nedelji 1: samo slusa i loguje.
-    Bez ELEVENLABS_API_KEY odgovara samo tekstom u konzoli, kao u nedelji 2.
-    """
+    """Chat poruka -> log -> selekcija -> Claude -> (opciono) glas i avatar."""
 
     def __init__(self, config) -> None:
         self.brain = Brain(api_key=config.anthropic_key) if config.can_reply else None
@@ -91,6 +93,7 @@ class Pipeline:
             if config.can_speak
             else None
         )
+        self.avatar = Avatar(config) if config.can_animate else None
         self.selector = MessageSelector(
             bot_name=config.streamer_name,
             cooldown_seconds=config.reply_cooldown,
@@ -120,14 +123,31 @@ class Pipeline:
                 print(f"\n  >> {reply}\n")
                 record_reply(target.user, target.text, reply)
                 if self.voice:
-                    try:
-                        await self.voice.speak(reply)
-                    except VoiceError as exc:
-                        log.error("Glas: %s", exc)
+                    await deliver(self.voice, self.avatar, reply)
         finally:
             self._busy = False
 
+    def start(self) -> None:
+        """Javlja koji slojevi rade i pokrece avatar ako je podesen."""
+        if self.brain is None:
+            log.warning("ANTHROPIC_API_KEY nije postavljen - bot samo slusa i loguje.")
+        elif self.voice is None:
+            log.warning(
+                "ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID nije postavljen - "
+                "bot odgovara samo tekstom, bez glasa."
+            )
+        elif self.avatar is None:
+            log.info("SIMLI_API_KEY/SIMLI_FACE_ID nije postavljen - glas ide kroz zvucnike.")
+        else:
+            self.avatar.start()
+            log.info(
+                "Avatar ukljucen - otvori %s u OBS-u ili browseru da se Simli sesija pokrene.",
+                self.avatar.url,
+            )
+
     async def aclose(self) -> None:
+        if self.avatar:
+            await self.avatar.stop()
         if self.voice:
             await self.voice.aclose()
 
@@ -137,6 +157,8 @@ class Pipeline:
             parts.append(f"Claude: {self.brain.usage_summary()}")
         if self.voice:
             parts.append(f"Glas: {self.voice.usage_summary()}")
+        if self.avatar:
+            parts.append(f"Avatar: {self.avatar.usage_summary()}")
         return " | ".join(parts) if parts else None
 
 
@@ -150,6 +172,7 @@ async def run_mock(config) -> None:
     log.info("Server: %s", config.eventsub_url)
 
     pipeline = Pipeline(config)
+    pipeline.start()
 
     async def on_welcome(session_id: str) -> None:
         log.info("Sesija %s otvorena.", session_id)
@@ -220,15 +243,7 @@ async def main() -> None:
             log.info("Pretplata aktivna. Slusam chat - Ctrl+C za prekid.\n")
 
         pipeline = Pipeline(config)
-        if pipeline.brain is None:
-            log.warning(
-                "ANTHROPIC_API_KEY nije postavljen - bot samo slusa i loguje."
-            )
-        elif pipeline.voice is None:
-            log.warning(
-                "ELEVENLABS_API_KEY/ELEVENLABS_VOICE_ID nije postavljen - "
-                "bot odgovara samo tekstom, bez glasa."
-            )
+        pipeline.start()
 
         async def on_notification(sub_type: str, event: dict) -> None:
             if sub_type == "channel.chat.message":
