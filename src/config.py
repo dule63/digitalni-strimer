@@ -19,6 +19,33 @@ class ConfigError(Exception):
     pass
 
 
+def update_env(values: dict[str, str]) -> None:
+    """Upisuje vrednosti u .env, cuvajuci komentare i redosled.
+
+    Koristi se kad Twitch vrati nov token - stari mora da se zameni, inace
+    sledece pokretanje opet trazi rucno generisanje.
+    """
+    path = REPO_ROOT / ".env"
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    remaining = dict(values)
+    result = []
+
+    for line in lines:
+        stripped = line.strip()
+        if stripped and not stripped.startswith("#") and "=" in stripped:
+            key = stripped.split("=", 1)[0].strip()
+            if key in remaining:
+                result.append(f"{key}={remaining.pop(key)}")
+                continue
+        result.append(line)
+
+    for key, value in remaining.items():
+        result.append(f"{key}={value}")
+
+    path.write_text("\n".join(result) + "\n", encoding="utf-8")
+    os.environ.update(values)
+
+
 def _required(name: str) -> str:
     value = os.getenv(name, "").strip()
     if not value:
@@ -60,6 +87,10 @@ class Config:
             self.client_id = _required("TWITCH_CLIENT_ID")
             self.bot_token = _required("TWITCH_BOT_TOKEN")
             self.channel = _required("TWITCH_CHANNEL").lstrip("#").lower()
+
+        # Bez ovoga token ne moze sam da se osvezi i istice za par sati.
+        self.client_secret = os.getenv("TWITCH_CLIENT_SECRET", "").strip()
+        self.refresh_token = os.getenv("TWITCH_REFRESH_TOKEN", "").strip()
 
         # Faza 2. Prazan kljuc znaci da bot samo slusa i loguje, bez odgovaranja.
         self.anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()

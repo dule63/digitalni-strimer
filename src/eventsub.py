@@ -89,11 +89,15 @@ class EventSubClient:
 
                 elif msg_type == "revocation":
                     sub = message["payload"]["subscription"]
-                    log.error(
-                        "Twitch je povukao pretplatu '%s': %s",
+                    log.warning(
+                        "Twitch je povukao pretplatu '%s' (%s) - pravim novu.",
                         sub.get("type"),
                         sub.get("status"),
                     )
+                    # Npr. posle osvezavanja tokena. Nova veza znaci i novu
+                    # pretplatu, sa tokenom koji trenutno vazi.
+                    await ws.close()
+                    return None
 
                 elif msg_type == "session_keepalive":
                     log.debug("keepalive")

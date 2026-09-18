@@ -108,14 +108,21 @@ Generiši token **bot naloga** — otvoriće se browser da odobriš pristup:
 twitch token -u -s "user:read:chat user:bot"
 ```
 
-Iz ispisa ti treba red `User Access Token`.
-
 Scope-ovi: `user:read:chat` daje pravo čitanja chata, `user:bot` označava nalog kao
-bota za EventSub. Od nedelje 2, kad bot bude i slao poruke, dodaješ `user:write:chat`.
+bota za EventSub. Ako bot kasnije bude i slao poruke u chat, dodaješ `user:write:chat`.
 
-**Token traje samo nekoliko sati.** Kad istekne, pokreni istu komandu ponovo i
-zameni vrednost u `.env`. Automatsko osvežavanje preko refresh tokena je posao za
-kasnije, ne za prvu nedelju.
+Zatim prebaci kredencijale iz Twitch CLI-ja u `.env` — ne prepisuješ ručno:
+
+```bash
+.venv\Scripts\python.exe scripts\import_twitch_cli.py
+```
+
+Time se upisuju `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TWITCH_BOT_TOKEN` i
+`TWITCH_REFRESH_TOKEN`.
+
+**Token traje par sati, ali se sam osvežava.** Bot ga proverava pri pokretanju i
+obnavlja pre isteka, pa novi upisuje u `.env`. Komandu `twitch token` ponavljaš
+samo ako ti Twitch odbije refresh token (npr. ako promeniš Client Secret).
 
 ## Korak 4 — moderatorski status (preskoči)
 

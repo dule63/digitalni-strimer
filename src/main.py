@@ -21,12 +21,8 @@ from eventsub import EventSubClient
 from selector import MessageSelector
 from speech import deliver
 from tts import Voice
-from twitch_api import (
-    TwitchApiError,
-    create_subscription,
-    get_user_id,
-    validate_token,
-)
+from twitch_api import TwitchApiError, create_subscription, get_user_id
+from twitch_auth import TokenManager
 
 log = logging.getLogger("strimer")
 
@@ -204,7 +200,13 @@ async def main() -> None:
         return
 
     async with httpx.AsyncClient(timeout=10) as http:
-        token_info = await validate_token(http, config.bot_token)
+        tokens = TokenManager(
+            client_id=config.client_id,
+            client_secret=config.client_secret,
+            access_token=config.bot_token,
+            refresh_token=config.refresh_token,
+        )
+        token_info = await tokens.prime(http)
         log.info("Bot nalog: %s (id %s)", token_info.login, token_info.user_id)
 
         missing = REQUIRED_SCOPES - set(token_info.scopes)
@@ -216,22 +218,17 @@ async def main() -> None:
             )
             raise SystemExit(1)
 
-        if token_info.expires_in < 900:
-            log.warning(
-                "Token istice za %d minuta - uskoro ce trebati novi.",
-                token_info.expires_in // 60,
-            )
-
         broadcaster_id = await get_user_id(
-            http, config.client_id, config.bot_token, config.channel
+            http, config.client_id, tokens.access_token, config.channel
         )
         log.info("Kanal: %s (id %s)", config.channel, broadcaster_id)
 
         async def on_welcome(session_id: str) -> None:
+            # Token se cita u trenutku pretplate - posle osvezavanja je nov.
             await create_subscription(
                 http,
                 client_id=config.client_id,
-                token=config.bot_token,
+                token=tokens.access_token,
                 session_id=session_id,
                 sub_type="channel.chat.message",
                 version="1",
@@ -250,9 +247,12 @@ async def main() -> None:
                 await pipeline.handle(event)
 
         client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
+        refresher = asyncio.create_task(tokens.run(http), name="token-refresh")
         try:
             await client.run(config.eventsub_url)
         finally:
+            refresher.cancel()
+            await asyncio.gather(refresher, return_exceptions=True)
             summary = pipeline.summary()
             if summary:
                 log.info("Potroseno: %s", summary)
