@@ -96,7 +96,8 @@ async def main() -> None:
             if reply:
                 print(f"\n  >> {reply}\n")
                 if voice:
-                    await deliver(voice, avatar, reply)
+                    await deliver(voice, avatar, reply, since=target.received_at)
+            selector.done()
     finally:
         print("=" * 60)
         print(brain.usage_summary())

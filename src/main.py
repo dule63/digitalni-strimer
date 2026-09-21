@@ -94,37 +94,60 @@ class Pipeline:
             bot_name=config.streamer_name,
             cooldown_seconds=config.reply_cooldown,
         )
-        self._busy = False
+        self._wake = asyncio.Event()
+        self._responder: asyncio.Task | None = None
 
     async def handle(self, event: dict) -> None:
+        """Samo belezi poruku i budi odgovaraca - ne ceka da LUMI odgovori.
+
+        Da ovde cekamo odgovor, citanje chata bi stajalo dok LUMI prica.
+        """
         record_message(event)
         if self.brain is None:
             return
 
         self.selector.add(event["chatter_user_name"], event["message"]["text"])
+        self._wake.set()
 
-        # Dok jedan odgovor traje (racunajuci i govor), ne zapocinjemo drugi -
-        # inace bi bot pricao preko sebe cim chat ubrza.
-        if self._busy:
+    async def _respond_loop(self) -> None:
+        """Jedan odgovor u isto vreme, pa pauza, pa sledeci.
+
+        Poruka koja stigne dok LUMI prica ceka u selektoru i dobija odgovor
+        cim pauza istekne - ne tek kad neko napise nesto novo.
+        """
+        while True:
+            self._wake.clear()
+            target, context = self.selector.pick()
+            if target is None:
+                wait = self.selector.seconds_until_ready()
+                try:
+                    await asyncio.wait_for(self._wake.wait(), timeout=wait)
+                except TimeoutError:
+                    pass
+                continue
+
+            try:
+                await self._reply(target, context)
+            except Exception:
+                # Jedna losa poruka ne sme da ugasi LUMI za ostatak strima.
+                log.exception("Greska pri odgovoru - nastavljam.")
+            finally:
+                self.selector.done()
+
+    async def _reply(self, target, context) -> None:
+        reply = await self.brain.respond(target.user, target.text, context)
+        if not reply:
             return
-
-        target, context = self.selector.pick()
-        if target is None:
-            return
-
-        self._busy = True
-        try:
-            reply = await self.brain.respond(target.user, target.text, context)
-            if reply:
-                print(f"\n  >> {reply}\n")
-                record_reply(target.user, target.text, reply)
-                if self.voice:
-                    await deliver(self.voice, self.avatar, reply)
-        finally:
-            self._busy = False
+        print(f"\n  >> {reply}\n")
+        record_reply(target.user, target.text, reply)
+        if self.voice:
+            await deliver(self.voice, self.avatar, reply, since=target.received_at)
 
     def start(self) -> None:
-        """Javlja koji slojevi rade i pokrece avatar ako je podesen."""
+        """Javlja koji slojevi rade, pokrece avatar i odgovaraca."""
+        if self.brain is not None:
+            self._responder = asyncio.create_task(self._respond_loop(), name="responder")
+
         if self.brain is None:
             log.warning("ANTHROPIC_API_KEY nije postavljen - bot samo slusa i loguje.")
         elif self.voice is None:
@@ -142,6 +165,9 @@ class Pipeline:
             )
 
     async def aclose(self) -> None:
+        if self._responder:
+            self._responder.cancel()
+            await asyncio.gather(self._responder, return_exceptions=True)
         if self.avatar:
             await self.avatar.stop()
         if self.voice:
