@@ -17,12 +17,13 @@ import httpx
 from avatar import Avatar
 from brain import Brain
 from config import LOG_DIR, load_config
+import events
 from eventsub import EventSubClient
 from idle import IdleChatter
 from selector import MessageSelector
 from speech import deliver
 from tts import Voice
-from twitch_api import TwitchApiError, create_subscription, get_user_id
+from twitch_api import TOKEN_COMMAND, TwitchApiError, create_subscription, get_user_id
 from twitch_auth import TokenManager
 
 log = logging.getLogger("strimer")
@@ -95,6 +96,29 @@ def record_idle(move: str, line: str) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def record_event(event: events.StreamEvent) -> None:
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "kind": "event",
+        "event": event.kind,
+        "user": event.user,
+        "detail": event.detail,
+    }
+    with open(chat_log_path(), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def record_reaction(description: str, line: str) -> None:
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "kind": "reaction",
+        "to_event": description,
+        "reply": line,
+    }
+    with open(chat_log_path(), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 class Pipeline:
     """Chat poruka -> log -> selekcija -> Claude -> (opciono) glas i avatar."""
 
@@ -115,6 +139,7 @@ class Pipeline:
             if config.idle_chatter_seconds > 0
             else None
         )
+        self.events = events.EventQueue()
         self._wake = asyncio.Event()
         self._responder: asyncio.Task | None = None
 
@@ -132,6 +157,25 @@ class Pipeline:
             self.idle.chat_activity()
         self._wake.set()
 
+    async def handle_event(self, sub_type: str, event: dict) -> None:
+        """Follow, sub, raid - staje u red i ide pre obicnih poruka."""
+        stream_event = events.parse(sub_type, event)
+        if stream_event is None:
+            return
+        print(f"  ** {stream_event.detail}")
+        record_event(stream_event)
+        if self.brain is None or not self.events.add(stream_event):
+            return
+        if self.idle:
+            self.idle.chat_activity()
+        self._wake.set()
+
+    async def dispatch(self, sub_type: str, event: dict) -> None:
+        if sub_type == "channel.chat.message":
+            await self.handle(event)
+        else:
+            await self.handle_event(sub_type, event)
+
     async def _respond_loop(self) -> None:
         """Jedan govor u isto vreme, pa pauza, pa sledeci.
 
@@ -141,13 +185,21 @@ class Pipeline:
         """
         while True:
             self._wake.clear()
+            # Follow, sub i raid imaju prednost nad chatom.
+            if self.events.pending() and self.selector.cooldown_left() == 0.0:
+                await self._turn(self._react())
+                continue
+
             target, context = self.selector.pick()
             if target is not None:
                 await self._turn(self._reply(target, context))
                 continue
 
             wait = self.selector.seconds_until_ready()
-            if wait is None and self.idle is not None:
+            if self.events.pending():
+                left = self.selector.cooldown_left()
+                wait = left if wait is None else min(wait, left)
+            elif wait is None and self.idle is not None:
                 if not self._on_screen():
                     wait = IDLE_RECHECK_SECONDS
                 else:
@@ -185,6 +237,21 @@ class Pipeline:
         record_reply(target.user, target.text, reply)
         if self.voice:
             await deliver(self.voice, self.avatar, reply, since=target.received_at)
+
+    async def _react(self) -> None:
+        taken = self.events.take()
+        if taken is None:
+            return
+        description, _ = taken
+        line = await self.brain.react(description, list(self.selector.context))
+        self.selector.add_event(description)
+        if not line:
+            return
+        print(f"\n  >> {line}\n")
+        self.selector.add_own(line)
+        record_reaction(description, line)
+        if self.voice:
+            await deliver(self.voice, self.avatar, line)
 
     async def _idle_line(self) -> None:
         move = self.idle.next_move()
@@ -265,15 +332,13 @@ async def run_mock(config) -> None:
     async def on_welcome(session_id: str) -> None:
         log.info("Sesija %s otvorena.", session_id)
         log.info(
-            "U drugom terminalu pokreni:\n"
-            "  twitch event trigger channel.chat.message --transport=websocket\n"
+            "U drugom terminalu pokreni npr:\n"
+            "  twitch event trigger channel.follow --transport=websocket\n"
+            "  twitch event trigger channel.raid --transport=websocket\n"
+            "  twitch event trigger channel.subscribe --transport=websocket\n"
         )
 
-    async def on_notification(sub_type: str, event: dict) -> None:
-        if sub_type == "channel.chat.message":
-            await pipeline.handle(event)
-
-    client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
+    client = EventSubClient(on_welcome=on_welcome, on_notification=pipeline.dispatch)
     try:
         await client.run(config.eventsub_url)
     finally:
@@ -305,10 +370,25 @@ async def main() -> None:
         if missing:
             log.error(
                 "Tokenu nedostaju scope-ovi: %s\n"
-                'Generisi novi sa:  twitch token -u -s "user:read:chat user:bot"',
+                "Generisi novi sa:  %s",
                 " ".join(sorted(missing)),
+                TOKEN_COMMAND,
             )
             raise SystemExit(1)
+
+        # Follow i sub reakcije su opcione - bez scope-a samo se preskacu.
+        scopes = set(token_info.scopes)
+        missing_events = sorted(
+            {scope for *_, scope in events.subscriptions("", "") if scope and scope not in scopes}
+        )
+        if missing_events:
+            log.warning(
+                "Reakcije na follow/sub su iskljucene - tokenu fale scope-ovi: %s\n"
+                "  Generisi nov token:  %s\n"
+                "  pa pokreni:  .venv\\Scripts\\python.exe scripts\\import_twitch_cli.py",
+                " ".join(missing_events),
+                TOKEN_COMMAND,
+            )
 
         broadcaster_id = await get_user_id(
             http, config.client_id, tokens.access_token, config.channel
@@ -329,16 +409,35 @@ async def main() -> None:
                     "user_id": token_info.user_id,
                 },
             )
+            # Dogadjaji nisu obavezni: ako Twitch odbije neki, chat i dalje radi.
+            active = []
+            for sub_type, version, condition, scope in events.subscriptions(
+                broadcaster_id, token_info.user_id
+            ):
+                if scope is not None and scope not in scopes:
+                    continue
+                try:
+                    await create_subscription(
+                        http,
+                        client_id=config.client_id,
+                        token=tokens.access_token,
+                        session_id=session_id,
+                        sub_type=sub_type,
+                        version=version,
+                        condition=condition,
+                    )
+                    active.append(sub_type.removeprefix("channel."))
+                except TwitchApiError as exc:
+                    # Samo prvi red - saveti o /mod vaze za chat, ne za dogadjaje.
+                    log.warning("Bez reakcije na %s: %s", sub_type, str(exc).splitlines()[0])
+            if active:
+                log.info("Reakcije ukljucene: %s", ", ".join(active))
             log.info("Pretplata aktivna. Slusam chat - Ctrl+C za prekid.\n")
 
         pipeline = Pipeline(config)
         pipeline.start()
 
-        async def on_notification(sub_type: str, event: dict) -> None:
-            if sub_type == "channel.chat.message":
-                await pipeline.handle(event)
-
-        client = EventSubClient(on_welcome=on_welcome, on_notification=on_notification)
+        client = EventSubClient(on_welcome=on_welcome, on_notification=pipeline.dispatch)
         refresher = asyncio.create_task(tokens.run(http), name="token-refresh")
         try:
             await client.run(config.eventsub_url)

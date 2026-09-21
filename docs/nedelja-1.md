@@ -105,11 +105,12 @@ twitch configure
 Generiši token **bot naloga** — otvoriće se browser da odobriš pristup:
 
 ```bash
-twitch token -u -s "user:read:chat user:bot"
+twitch token -u -s "user:read:chat user:bot moderator:read:followers channel:read:subscriptions"
 ```
 
 Scope-ovi: `user:read:chat` daje pravo čitanja chata, `user:bot` označava nalog kao
-bota za EventSub. Ako bot kasnije bude i slao poruke u chat, dodaješ `user:write:chat`.
+bota za EventSub. `moderator:read:followers` i `channel:read:subscriptions` su za
+LUMI-ine reakcije na follow i sub — bez njih bot radi, samo te reakcije preskače. Ako bot kasnije bude i slao poruke u chat, dodaješ `user:write:chat`.
 
 Zatim prebaci kredencijale iz Twitch CLI-ja u `.env` — ne prepisuješ ručno:
 
@@ -188,7 +189,7 @@ odbacuje duplikate poruka, jer Twitch ume da isporuči istu poruku više puta.
 
 ## Problemi na koje ćeš naleteti
 
-**401 pri startu** — token je istekao. Pokreni `twitch token -u -s "user:read:chat user:bot"` ponovo.
+**401 pri startu** — token je istekao. Pokreni `twitch token -u -s "user:read:chat user:bot moderator:read:followers channel:read:subscriptions"` ponovo.
 
 **403 pri pretplati** — `TWITCH_CHANNEL` nije isti nalog za koji je izdat token.
 Pri postavci sa jednim nalogom ta dva moraju da se poklapaju.

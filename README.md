@@ -6,7 +6,8 @@ AI VTuber za Twitch — virtuelni lik koji ide uživo, čita chat i odgovara gla
 
 Radi uživo: bot čita Twitch chat, odgovara kao LUMI preko Claude-a, govori
 ElevenLabs glasom, a lice (Simli) se prikazuje u OBS-u. Kad je chat tih, LUMI
-sama započinje teme ([persona/idle.md](persona/idle.md)).
+sama započinje teme ([persona/idle.md](persona/idle.md)), a reaguje i na
+follow, sub, poklonjene subove i raid.
 
 Podešavanje: [docs/nedelja-1.md](docs/nedelja-1.md) (Twitch) ·
 [docs/avatar-simli.md](docs/avatar-simli.md) (avatar)
@@ -26,7 +27,7 @@ Sažetak faza:
 |---|---|---|
 | 0 | Istraživanje postojećih AI strimera | Završeno |
 | 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | Završeno |
-| 2 | Strimerska ponašanja — idle ćaskanje, event reakcije, memorija | U toku (idle ćaskanje gotovo) |
+| 2 | Strimerska ponašanja — idle ćaskanje, event reakcije, memorija | U toku (idle ćaskanje i reakcije na follow/sub/raid gotovi) |
 | 3 | Komentarisanje igre preko snimka ekrana | Nije početo |
 | 4 | Stvarno igranje igre (opciono) | Nije početo |
 

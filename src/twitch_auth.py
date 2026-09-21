@@ -22,7 +22,7 @@ from typing import Awaitable, Callable
 import httpx
 
 from config import update_env
-from twitch_api import TokenInfo, TwitchApiError, validate_token
+from twitch_api import TOKEN_COMMAND, TokenInfo, TwitchApiError, validate_token
 
 log = logging.getLogger(__name__)
 
@@ -124,7 +124,7 @@ class TokenManager:
             raise TwitchApiError(
                 "Twitch je odbio refresh token. Najcesce znaci da je povucen "
                 'ili da je Client Secret promenjen. Generisi nov token sa:\n'
-                '  twitch token -u -s "user:read:chat user:bot"\n'
+                f"  {TOKEN_COMMAND}\n"
                 "pa pokreni:  .venv\\Scripts\\python.exe scripts\\import_twitch_cli.py"
             )
         if resp.status_code != 200:

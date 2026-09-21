@@ -17,6 +17,8 @@ MERGE_SEPARATOR = " / "
 # Pod ovim imenom LUMI-ine recenice stoje u kontekstu. Twitch ime ne moze
 # biti krace od 4 znaka, pa se ne moze pomesati sa gledaocem.
 OWN_LABEL = "You"
+# Pod ovim imenom stoje follow, sub i raid - da LUMI posle zna sta se desilo.
+EVENT_LABEL = "[stream event]"
 
 # "?" od gledaoca kome je LUMI upravo odgovorila znaci "hej, cujes li me" -
 # odgovor je vec na putu (Twitch video kasni), pa ga ne racunamo kao novo pitanje.
@@ -84,6 +86,9 @@ class MessageSelector:
         """LUMI-ina izgovorena recenica - da zna sta je vec rekla."""
         self.context.append(ChatMessage(user=OWN_LABEL, text=text, received_at=time.monotonic()))
 
+    def add_event(self, text: str) -> None:
+        self.context.append(ChatMessage(user=EVENT_LABEL, text=text, received_at=time.monotonic()))
+
     def _score(self, msg: ChatMessage) -> float:
         """Vise je zanimljivije. Namerno prosto - dorada dolazi sa iskustvom."""
         text = msg.text
@@ -106,6 +111,10 @@ class MessageSelector:
         self.candidates = [
             m for m in self.candidates if now - m.received_at <= self.max_age
         ]
+
+    def cooldown_left(self) -> float:
+        """Koliko jos traje pauza posle poslednjeg govora."""
+        return max(0.0, self.last_reply_at + self.cooldown - time.monotonic())
 
     def seconds_until_ready(self) -> float | None:
         """Koliko jos do sledeceg izbora. None = nema kandidata, ceka se poruka."""

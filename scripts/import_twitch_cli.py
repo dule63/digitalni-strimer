@@ -15,6 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from config import REPO_ROOT, update_env  # noqa: E402
+from twitch_api import TOKEN_COMMAND  # noqa: E402
 
 CLI_PATHS = [
     Path(os.environ.get("APPDATA", "")) / "twitch-cli" / ".twitch-cli.env",
@@ -43,7 +44,7 @@ def read_cli_env() -> tuple[Path, dict[str, str]]:
     raise SystemExit(
         "Nisam nasao Twitch CLI podesavanja. Pokreni prvo:\n"
         "  twitch configure\n"
-        '  twitch token -u -s "user:read:chat user:bot"'
+        f"  {TOKEN_COMMAND}"
     )
 
 

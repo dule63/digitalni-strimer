@@ -7,6 +7,10 @@ import httpx
 VALIDATE_URL = "https://id.twitch.tv/oauth2/validate"
 HELIX = "https://api.twitch.tv/helix"
 
+# Prva dva scope-a su obavezna (chat), ostala su za follow i sub reakcije.
+TOKEN_SCOPES = "user:read:chat user:bot moderator:read:followers channel:read:subscriptions"
+TOKEN_COMMAND = f'twitch token -u -s "{TOKEN_SCOPES}"'
+
 
 class TwitchApiError(Exception):
     pass
@@ -29,7 +33,7 @@ async def validate_token(client: httpx.AsyncClient, token: str) -> TokenInfo:
     if resp.status_code == 401:
         raise TwitchApiError(
             "Token je istekao ili nije validan. Generisi novi sa:\n"
-            '  twitch token -u -s "user:read:chat user:bot"'
+            f"  {TOKEN_COMMAND}"
         )
     resp.raise_for_status()
     data = resp.json()

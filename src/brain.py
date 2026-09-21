@@ -58,6 +58,17 @@ class Brain:
         ]
         return "\n".join(lines)
 
+    def _build_event_prompt(self, description: str, context) -> str:
+        lines = self._history(context)
+        lines += [
+            f"Something just happened on stream: {description}",
+            "",
+            "React out loud right now and say their name. Make it personal and "
+            "a little cheeky, not like an alert box reading a notification.",
+            SPOKEN_FORMAT,
+        ]
+        return "\n".join(lines)
+
     async def respond(self, target_user: str, target_text: str, context) -> str | None:
         """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti."""
         return await self._complete(self._build_prompt(target_user, target_text, context))
@@ -65,6 +76,10 @@ class Brain:
     async def idle(self, move: str, context, quiet_seconds: float) -> str | None:
         """LUMI sama zapocinje nesto dok chat cuti."""
         return await self._complete(self._build_idle_prompt(move, context, quiet_seconds))
+
+    async def react(self, description: str, context) -> str | None:
+        """Reakcija na follow, sub ili raid."""
+        return await self._complete(self._build_event_prompt(description, context))
 
     async def _complete(self, prompt: str) -> str | None:
         try:
