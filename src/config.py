@@ -95,6 +95,9 @@ class Config:
         # Faza 2. Prazan kljuc znaci da bot samo slusa i loguje, bez odgovaranja.
         self.anthropic_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
         self.reply_cooldown = float(os.getenv("REPLY_COOLDOWN_SECONDS", "3"))
+        # Caskanje kad je chat tih. 0 = iskljuceno.
+        self.idle_chatter_seconds = _int("IDLE_CHATTER_SECONDS", 15)
+        self.idle_chatter_max_seconds = _int("IDLE_CHATTER_MAX_SECONDS", 60)
 
         # Ime po kome ga chat zove - ne mora da bude isto kao ime kanala.
         # Koristi se da bot prepozna kad mu se neko direktno obraca.

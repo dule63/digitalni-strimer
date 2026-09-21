@@ -18,6 +18,7 @@ from avatar import Avatar
 from brain import Brain
 from config import LOG_DIR, load_config
 from eventsub import EventSubClient
+from idle import IdleChatter
 from selector import MessageSelector
 from speech import deliver
 from tts import Voice
@@ -27,6 +28,9 @@ from twitch_auth import TokenManager
 log = logging.getLogger("strimer")
 
 REQUIRED_SCOPES = {"user:read:chat", "user:bot"}
+
+# Dok avatar nije na ekranu, ovoliko cesto se proverava da li se pojavio.
+IDLE_RECHECK_SECONDS = 2.0
 
 
 def setup_logging() -> None:
@@ -79,6 +83,18 @@ def record_reply(target_user: str, target_text: str, reply: str) -> None:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
+def record_idle(move: str, line: str) -> None:
+    """Cuva ono sto je LUMI rekla sama od sebe i na koju temu."""
+    entry = {
+        "ts": datetime.now(timezone.utc).isoformat(),
+        "kind": "idle",
+        "move": move,
+        "reply": line,
+    }
+    with open(chat_log_path(), "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
 class Pipeline:
     """Chat poruka -> log -> selekcija -> Claude -> (opciono) glas i avatar."""
 
@@ -94,6 +110,11 @@ class Pipeline:
             bot_name=config.streamer_name,
             cooldown_seconds=config.reply_cooldown,
         )
+        self.idle = (
+            IdleChatter(config.idle_chatter_seconds, config.idle_chatter_max_seconds)
+            if config.idle_chatter_seconds > 0
+            else None
+        )
         self._wake = asyncio.Event()
         self._responder: asyncio.Task | None = None
 
@@ -107,41 +128,76 @@ class Pipeline:
             return
 
         self.selector.add(event["chatter_user_name"], event["message"]["text"])
+        if self.idle:
+            self.idle.chat_activity()
         self._wake.set()
 
     async def _respond_loop(self) -> None:
-        """Jedan odgovor u isto vreme, pa pauza, pa sledeci.
+        """Jedan govor u isto vreme, pa pauza, pa sledeci.
 
         Poruka koja stigne dok LUMI prica ceka u selektoru i dobija odgovor
-        cim pauza istekne - ne tek kad neko napise nesto novo.
+        cim pauza istekne - ne tek kad neko napise nesto novo. Kad nema
+        poruka dovoljno dugo, LUMI sama zapocne nesto.
         """
         while True:
             self._wake.clear()
             target, context = self.selector.pick()
-            if target is None:
-                wait = self.selector.seconds_until_ready()
-                try:
-                    await asyncio.wait_for(self._wake.wait(), timeout=wait)
-                except TimeoutError:
-                    pass
+            if target is not None:
+                await self._turn(self._reply(target, context))
                 continue
 
+            wait = self.selector.seconds_until_ready()
+            if wait is None and self.idle is not None:
+                if not self._on_screen():
+                    wait = IDLE_RECHECK_SECONDS
+                else:
+                    wait = self.idle.seconds_until_due()
+                    if wait == 0.0:
+                        await self._turn(self._idle_line())
+                        continue
+
             try:
-                await self._reply(target, context)
-            except Exception:
-                # Jedna losa poruka ne sme da ugasi LUMI za ostatak strima.
-                log.exception("Greska pri odgovoru - nastavljam.")
-            finally:
-                self.selector.done()
+                await asyncio.wait_for(self._wake.wait(), timeout=wait)
+            except TimeoutError:
+                pass
+
+    async def _turn(self, speech) -> None:
+        try:
+            await speech
+        except Exception:
+            # Jedna losa poruka ne sme da ugasi LUMI za ostatak strima.
+            log.exception("Greska pri odgovoru - nastavljam.")
+        finally:
+            self.selector.done()
+            if self.idle:
+                self.idle.spoke()
+
+    def _on_screen(self) -> bool:
+        """Bez OBS-a LUMI ne bi imala kome da prica, pa ne caska."""
+        return self.avatar is None or self.avatar.room_joined.is_set()
 
     async def _reply(self, target, context) -> None:
         reply = await self.brain.respond(target.user, target.text, context)
         if not reply:
             return
         print(f"\n  >> {reply}\n")
+        self.selector.add_own(reply)
         record_reply(target.user, target.text, reply)
         if self.voice:
             await deliver(self.voice, self.avatar, reply, since=target.received_at)
+
+    async def _idle_line(self) -> None:
+        move = self.idle.next_move()
+        quiet = self.idle.quiet_for()
+        log.info("Tisina %.0f s - LUMI sama pocinje: %s", quiet, move[:60])
+        line = await self.brain.idle(move, list(self.selector.context), quiet)
+        if not line:
+            return
+        print(f"\n  >> {line}\n")
+        self.selector.add_own(line)
+        record_idle(move, line)
+        if self.voice:
+            await deliver(self.voice, self.avatar, line)
 
     def start(self) -> None:
         """Javlja koji slojevi rade, pokrece avatar i odgovaraca."""
@@ -163,6 +219,16 @@ class Pipeline:
                 "Avatar ukljucen - otvori %s u OBS-u ili browseru da se Simli sesija pokrene.",
                 self.avatar.url,
             )
+
+        if self.brain is not None:
+            if self.idle is None:
+                log.info("Caskanje kad je chat tih je iskljuceno (IDLE_CHATTER_SECONDS=0).")
+            else:
+                log.info(
+                    "Kad je chat tih, LUMI sama prica posle %d s (razmak raste do %d s).",
+                    self.idle.base,
+                    self.idle.max,
+                )
 
     async def aclose(self) -> None:
         if self._responder:

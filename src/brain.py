@@ -6,11 +6,14 @@ import anthropic
 
 import safety
 from persona import Persona
+from selector import OWN_LABEL
 
 log = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-4-5"
 MAX_TOKENS = 150  # namerno malo: odgovori se izgovaraju naglas, kratki su
+
+SPOKEN_FORMAT = "One or two short spoken sentences. No emoji, no asterisks, no markdown."
 
 
 class Brain:
@@ -22,22 +25,48 @@ class Brain:
         self.input_tokens = 0
         self.output_tokens = 0
 
-    def _build_prompt(self, target_user: str, target_text: str, context) -> str:
-        lines = ["Recent chat, oldest first:", ""]
+    @staticmethod
+    def _history(context) -> list[str]:
+        if not context:
+            return ["Chat has been empty so far.", ""]
+        lines = [f'Recent chat, oldest first. "{OWN_LABEL}" is what you said out loud:', ""]
         for msg in context:
             lines.append(f"{msg.user}: {msg.text}")
+        lines.append("")
+        return lines
+
+    def _build_prompt(self, target_user: str, target_text: str, context) -> str:
+        lines = self._history(context)
         lines += [
-            "",
             f'Reply out loud to {target_user}, who said: "{target_text}"',
             "",
-            "One or two short spoken sentences. No emoji, no asterisks, no markdown.",
+            SPOKEN_FORMAT,
+        ]
+        return "\n".join(lines)
+
+    def _build_idle_prompt(self, move: str, context, quiet_seconds: float) -> str:
+        lines = self._history(context)
+        lines += [
+            f"Nobody has written anything for {int(quiet_seconds)} seconds. "
+            "Keep the stream alive and say something on your own.",
+            f"This time: {move}",
+            "",
+            "Don't repeat or rephrase anything you already said above. Don't "
+            "mention that chat is quiet unless this time's task is about that. "
+            "You can't see how many people are watching, so never say a number.",
+            SPOKEN_FORMAT,
         ]
         return "\n".join(lines)
 
     async def respond(self, target_user: str, target_text: str, context) -> str | None:
         """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti."""
-        prompt = self._build_prompt(target_user, target_text, context)
+        return await self._complete(self._build_prompt(target_user, target_text, context))
 
+    async def idle(self, move: str, context, quiet_seconds: float) -> str | None:
+        """LUMI sama zapocinje nesto dok chat cuti."""
+        return await self._complete(self._build_idle_prompt(move, context, quiet_seconds))
+
+    async def _complete(self, prompt: str) -> str | None:
         try:
             response = await self.client.messages.create(
                 model=self.model,

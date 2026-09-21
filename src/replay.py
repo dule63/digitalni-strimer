@@ -95,6 +95,7 @@ async def main() -> None:
             reply = await brain.respond(target.user, target.text, context)
             if reply:
                 print(f"\n  >> {reply}\n")
+                selector.add_own(reply)
                 if voice:
                     await deliver(voice, avatar, reply, since=target.received_at)
             selector.done()

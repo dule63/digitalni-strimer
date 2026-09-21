@@ -14,6 +14,10 @@ import safety
 # Uzastopne poruke istog gledaoca spajaju se u jednu ovim separatorom.
 MERGE_SEPARATOR = " / "
 
+# Pod ovim imenom LUMI-ine recenice stoje u kontekstu. Twitch ime ne moze
+# biti krace od 4 znaka, pa se ne moze pomesati sa gledaocem.
+OWN_LABEL = "You"
+
 # "?" od gledaoca kome je LUMI upravo odgovorila znaci "hej, cujes li me" -
 # odgovor je vec na putu (Twitch video kasni), pa ga ne racunamo kao novo pitanje.
 FOLLOWUP_WINDOW_SECONDS = 30.0
@@ -75,6 +79,10 @@ class MessageSelector:
                 )
                 return
         self.candidates.append(msg)
+
+    def add_own(self, text: str) -> None:
+        """LUMI-ina izgovorena recenica - da zna sta je vec rekla."""
+        self.context.append(ChatMessage(user=OWN_LABEL, text=text, received_at=time.monotonic()))
 
     def _score(self, msg: ChatMessage) -> float:
         """Vise je zanimljivije. Namerno prosto - dorada dolazi sa iskustvom."""
