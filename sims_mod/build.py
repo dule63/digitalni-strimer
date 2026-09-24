@@ -6,6 +6,10 @@ Pythonom 3.7, pa se kompajlira njime (py -3.7), a ne Pythonom projekta.
 Pokretanje (iz foldera projekta):
     .venv\\Scripts\\python.exe sims_mod\\build.py            # samo napravi fajl
     .venv\\Scripts\\python.exe sims_mod\\build.py --install  # i kopiraj u Mods
+
+--install upise i "razvojnu" kopiju (.pyc) u mod_data/lumi_sims_dev - odatle je
+u igri ucitava komanda lumi.reload, bez izlaska iz igre. Dok je igra otvorena,
+LumiSims.ts4script se ne dira (koristi ga igra); zameni se pri sledecem --install.
 """
 
 import argparse
@@ -22,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 PACKAGE = HERE / "lumi_sims"
 DIST = HERE / "dist"
 OUTPUT = DIST / "LumiSims.ts4script"
+DEV_BUILD = DIST / "pyc"  # isti .pyc fajlovi, raspakovani - za lumi.reload
 
 # Prva 4 bajta svakog .pyc fajla iz Pythona 3.7.
 PY37_MAGIC = bytes.fromhex("420d0d0a")
@@ -76,11 +81,15 @@ def build() -> Path:
     print(f"Kompajliram sa: {version.stdout.strip() or version.stderr.strip()}")
 
     DIST.mkdir(exist_ok=True)
+    if DEV_BUILD.exists():
+        shutil.rmtree(DEV_BUILD)
     with tempfile.TemporaryDirectory(prefix="lumi-sims-") as tmp:
         pairs = compile_package(py37, Path(tmp))
         with zipfile.ZipFile(OUTPUT, "w", zipfile.ZIP_DEFLATED) as zf:
             for path, arcname in pairs:
                 zf.write(path, arcname)
+                (DEV_BUILD / arcname).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(path, DEV_BUILD / arcname)
                 print(f"  {arcname}")
     print(f"\nNapravljen: {OUTPUT}")
     return OUTPUT
@@ -94,14 +103,34 @@ def documents_folder() -> Path:
     return Path(buf.value)
 
 
+def game_running() -> bool:
+    result = subprocess.run(
+        ["tasklist", "/FI", "IMAGENAME eq TS4_x64.exe"], capture_output=True, text=True
+    )
+    return "TS4_x64.exe" in result.stdout
+
+
 def install(script: Path) -> None:
-    mods = documents_folder() / "Electronic Arts" / "The Sims 4" / "Mods"
+    sims = documents_folder() / "Electronic Arts" / "The Sims 4"
+    mods = sims / "Mods"
     if not mods.is_dir():
         raise SystemExit(f"Mods folder ne postoji: {mods}\nPokreni Sims 4 bar jednom.")
+
+    # Razvojna kopija za lumi.reload - uvek, i dok igra radi.
+    dev = sims / "mod_data" / "lumi_sims_dev"
+    if dev.exists():
+        shutil.rmtree(dev)
+    shutil.copytree(DEV_BUILD, dev)
+    print(f"Razvojna kopija: {dev}")
+
+    if game_running():
+        print("\nIgra je otvorena - LumiSims.ts4script ostaje stari dok je ne zatvoris.")
+        print("U igri ukucaj:  lumi.reload   (Ctrl+Shift+C) - nova verzija radi odmah.")
+        return
     target = mods / script.name
     shutil.copy2(script, target)
     print(f"Instalirano u: {target}")
-    print("Restartuj Sims 4 - script modovi se ucitavaju samo pri pokretanju igre.")
+    print("Pri sledecem pokretanju igre ucitava se nova verzija.")
 
 
 def main() -> None:

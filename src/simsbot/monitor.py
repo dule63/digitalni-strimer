@@ -49,6 +49,7 @@ class StateMonitor:
         self._printed: dict | None = None
         self._printed_at = 0.0
         self._seen_errors: set[str] = set()
+        self._option_labels: set[str] = set()
 
     def update(self, payload: dict) -> list[str]:
         """Vraca redove za ispis (prazna lista = nista bitno novo)."""
@@ -58,6 +59,15 @@ class StateMonitor:
             if err not in self._seen_errors:
                 self._seen_errors.add(err)
                 lines.append(f"GRESKA u modu: {err}")
+
+        options = state.get("options")
+        if options is not None:
+            labels = {f"{o['action']} ({o['object']})" for o in options}
+            if labels != self._option_labels:
+                self._option_labels = labels
+                stats = state.get("options_stats") or {}
+                shown = ", ".join(sorted(labels)[:12]) + (" ..." if len(labels) > 12 else "")
+                lines.append(f"Moguce radnje: {len(labels)} ({stats.get('ms', '?')} ms): {shown}")
 
         if self._should_print(state):
             lines.append(describe(state))

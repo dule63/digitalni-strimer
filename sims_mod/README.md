@@ -21,6 +21,11 @@ Pravi `sims_mod\dist\LumiSims.ts4script` i kopira ga u
 `Documents\Electronic Arts\The Sims 4\Mods`. Posle toga **restartuj igru** —
 script modovi se učitavaju samo pri pokretanju.
 
+**Dok je igra otvorena** `--install` ne dira `LumiSims.ts4script`, nego upiše
+razvojnu kopiju u `mod_data\lumi_sims_dev`. U igri tada ukucaj `lumi.reload` i
+nova verzija radi odmah, bez izlaska. (Izmene u `__init__.py` i `reload.py` i dalje
+traže restart igre.)
+
 U igri moraju biti uključeni **Options → Game Options → Other → Enable Custom
 Content and Mods** i **Script Mods Allowed**.
 
@@ -34,6 +39,10 @@ Ctrl+Shift+C otvara konzolu:
 | `lumi.status` | ispiše stanje aktivnog Sima: potrebe, raspoloženje, radnju, novac... |
 | `lumi.bot` | da li je Sims bot povezan i koliko je stanja poslato |
 | `lumi.pause` / `lumi.resume` | zaustavi / nastavi slanje botu |
+| `lumi.options` | ispiše radnje koje Sim sada može da uradi (isto što dobija bot) |
+| `lumi.do <broj>` | zada radnju broj N iz poslednjeg `lumi.options` — proba bez bota |
+| `lumi.inspect <reč>` | dijagnostika: u log upiše sve radnje najbližeg predmeta (npr. `lumi.inspect fridge`) |
+| `lumi.reload` | učita novu verziju moda bez izlaska iz igre (posle `build.py --install`) |
 
 ## Sims bot
 
@@ -45,6 +54,10 @@ Dok se igra, mod na svakih ~5 s šalje stanje Sims botu na `127.0.0.1:8770`
 ```
 
 Dok je igra pauzirana, vreme u igri stoji, pa ni mod ne šalje ništa.
+
+Kad je Sim besposlen, bot traži listu mogućih radnji i bira jednu (M3: prostim
+pravilima - gladan jede, umoran spava). Mod izvršava **samo radnju koja je bila
+u poslednjoj poslatoj listi**, i to u glavnom toku igre, istim putem kao klik igrača.
 
 ## Log
 

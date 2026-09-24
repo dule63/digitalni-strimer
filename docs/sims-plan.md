@@ -4,7 +4,7 @@ Faza sa igrom. Cilj iz feedbacka asistenta: igra iz koje dobijamo informacije, i
 **drugi bot koji igra** i šalje LUMI šta se dešava, dok ona komentariše i priča sa
 chatom.
 
-Status: **M0–M2 završeni** — mod šalje stanje Sims botu dok se igra. Sledeće: M3 (radnje).
+Status: **M0–M3 završeni** — bot bira radnje prostim pravilima, mod ih izvršava u igri. Sledi M4.
 
 ---
 
@@ -147,7 +147,7 @@ Svaka faza se završava testom u igri, pa tek onda commitom.
 | **M0** | Priprema | Sims + OBS + LUMI zajedno ne šteka — ✅ završeno |
 | **M1** | "Zdravo mod" | mod se učita, `lumi.status` ispiše potrebe aktivnog Sima, log fajl postoji — ✅ završeno (igra 1.128) |
 | **M2** | Stanje → bot | Sims bot prima stanje iz igre (bez Claude-a) — ✅ završeno |
-| **M3** | Radnje | bot bira prostim pravilima (gladan → jede) i **Sim to stvarno uradi** |
+| **M3** | Radnje | bot bira prostim pravilima (gladan → jede) i **Sim to stvarno uradi** — ✅ završeno |
 | **M4** | Claude igra | Claude bira radnje, trošak u granicama |
 | **M5** | LUMI komentariše | namere i događaji stižu LUMI, novi OBS raspored, test strim |
 | M6 | Chat utiče (kasnije) | gledaoci predlažu radnje, imenuju Simove, glasaju o odlukama |
