@@ -28,8 +28,7 @@ Sažetak faza:
 | 0 | Istraživanje postojećih AI strimera | Završeno |
 | 1 | MVP — bot čita Twitch chat i odgovara glasom, bez igre | Završeno |
 | 2 | Strimerska ponašanja — idle ćaskanje, event reakcije, memorija | U toku (idle ćaskanje i reakcije na follow/sub/raid gotovi) |
-| 3 | Komentarisanje igre preko snimka ekrana | Nije početo |
-| 4 | Stvarno igranje igre (opciono) | Nije početo |
+| 3–4 | Igra: LUMI igra The Sims 4 preko posebnog Sims bota i komentariše | Planirano — [docs/sims-plan.md](docs/sims-plan.md) |
 
 ## Arhitektura (planirana)
 
