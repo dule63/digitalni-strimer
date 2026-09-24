@@ -4,7 +4,7 @@ Faza sa igrom. Cilj iz feedbacka asistenta: igra iz koje dobijamo informacije, i
 **drugi bot koji igra** i šalje LUMI šta se dešava, dok ona komentariše i priča sa
 chatom.
 
-Status: **plan — izrada nije počela.**
+Status: **M0 i M1 završeni** — mod se učitava u igri i čita stanje Sima. Sledeće: M2.
 
 ---
 
@@ -44,24 +44,33 @@ pregledan je u celosti. Bezbedan je (priča samo sa Anthropicom, sluša samo na
 1. Sims 4 od patcha 1.108 učitava samo `.pyc` fajlove kompajlirane **Pythonom 3.7**.
 2. Mods folder na OneDrive-u ume da pokvari script modove.
 
-## Temelj: Sims 4 Community Library (S4CL)
+## Temelj: API same igre, bez S4CL-a
 
-Najkorišćenija biblioteka za Sims 4 modove (CC BY 4.0, poslednja verzija 3.21 iz
-jula 2026). U njenom kodu provereno je da ima sve što nam treba:
+Prvobitni plan je bio da se oslonimo na Sims 4 Community Library (S4CL), ali:
 
-| Potreba | S4CL |
-|---|---|
-| Zadati radnju Simu | `CommonSimInteractionUtils.queue_interaction` |
-| Proveriti da li je radnja trenutno moguća | `CommonSimInteractionUtils.test_interaction` |
-| Radnje dostupne na predmetu | `CommonObjectInteractionUtils` |
-| Ponavljajući tajmer u igri | `CommonAlarmUtils.schedule_alarm(should_repeat=True)` |
-| Potrebe (glad, energija, zabava...) | `CommonSimMotiveUtils` |
-| Otkazati radnju | `CommonSimInteractionUtils.cancel_interaction` |
-| Događaji | radnja počela/otkazana/ishod, nova emocija (buff), nivo veštine, nova veza, trudnoća, smrt, učitavanje sejva |
+- originalni GitHub repozitorijum (ColonolNutty) je obrisan, pa zvanično
+  preuzimanje ne radi;
+- biblioteku sada objavljuje nov nalog **DeviantGameMods** (od aprila 2026), za
+  koji se ne može potvrditi da je autorov, a deli se već kompajlirana — ne može
+  se proveriti da li odgovara objavljenom kodu.
 
-S4CL se ne sme pakovati u naš mod — igrač je instalira posebno.
-Njen GitHub repozitorijum trenutno vraća 404, ali se biblioteka i dalje objavljuje
-(npr. Nexus Mods). Skida se samo sa proverenog izvora.
+Zato mod koristi **Python API same igre direktno**. Nama treba mali deo onoga što
+S4CL nudi, a S4CL-ov izvorni kod (CC BY 4.0) služi kao referenca kako se svaka
+stvar ispravno radi — čita se, ne izvršava.
+
+| Potreba | Kako (po uzoru na S4CL) | Težina |
+|---|---|---|
+| Aktivni Sim | `services.client_manager().get_first_client().active_sim_info` | lako |
+| Potrebe (glad, energija...) | statistika po ID-ju iz `STATISTIC_COMPONENT` | lako |
+| Komande u igri | `sims4.commands.Command` + `CheatOutput` | lako |
+| Ponavljajući tajmer u igri | `alarms.add_alarm` | lako |
+| Zadati radnju Simu | `push_super_affordance` sa ispravnim `InteractionContext` | srednje |
+| Događaji | nekoliko "kukica" u funkcije igre | srednje |
+| Lista mogućih radnji u blizini | petlja preko predmeta + test radnje | teško (i sa S4CL-om) |
+
+**Sav kod koji dira igru je u jednom fajlu, `game_api.py`.** Ako patch igre nešto
+pokvari, popravlja se samo on. Ako se kasnije potvrdi da je DeviantGameMods
+zvanični S4CL, samo taj fajl se prebaci na S4CL.
 
 ---
 
@@ -73,7 +82,7 @@ odvojeni i razmenjuju malo podataka):
 ```
 ┌────────────────────┐   stanje + moguće radnje   ┌──────────────┐   događaji    ┌──────────┐
 │ Sims 4 + naš mod   │ ─────────────────────────► │  Sims bot    │ ────────────► │   LUMI   │
-│ (Python 3.7, S4CL) │ ◄───────────────────────── │  (Claude)    │               │ (glas,   │
+│ (Python 3.7)       │ ◄───────────────────────── │  (Claude)    │               │ (glas,   │
 └────────────────────┘      izabrana radnja       └──────────────┘               │  chat)   │
                                                                                  └──────────┘
 ```
@@ -88,10 +97,10 @@ odvojeni i razmenjuju malo podataka):
 - Šalje to Sims botu **iz pozadinske niti**, da igra ne zastajkuje dok čeka odgovor.
 - Odgovor (izabrani ID) stavlja u red, a sledeći tik tajmera ga izvršava **u glavnom
   toku igre** — jedino mesto gde je bezbedno dirati igru.
-- Javlja događaje preko S4CL: nova emocija, veština, prijateljstvo/romansa,
+- Javlja događaje (kukice u igri): nova emocija, veština, prijateljstvo/romansa,
   požar, smrt, posao...
 - Komande u igri (Ctrl+Shift+C): `lumi.status`, `lumi.pause`, `lumi.resume`.
-- Sve beleži u log fajl u Mods folderu — preko njega se debaguje.
+- Sve beleži u `mod_logs/lumi_sims.log` (pored Mods foldera) — preko njega se debaguje.
 - Build skript kompajlira Pythonom 3.7 u `LumiSims.ts4script`.
 
 ### 2. Sims bot — `src/sims/`
@@ -135,8 +144,8 @@ Svaka faza se završava testom u igri, pa tek onda commitom.
 
 | # | Cilj | Gotovo kad |
 |---|---|---|
-| **M0** | Priprema | Sims 4 + S4CL rade; Sims + OBS + LUMI zajedno ne šteka |
-| **M1** | "Zdravo mod" | mod se učita, `lumi.status` ispiše potrebe aktivnog Sima, log fajl postoji |
+| **M0** | Priprema | Sims + OBS + LUMI zajedno ne šteka — ✅ završeno |
+| **M1** | "Zdravo mod" | mod se učita, `lumi.status` ispiše potrebe aktivnog Sima, log fajl postoji — ✅ završeno (igra 1.128) |
 | **M2** | Stanje → bot | Sims bot prima stanje i listu mogućih radnji (bez Claude-a) |
 | **M3** | Radnje | bot bira prostim pravilima (gladan → jede) i **Sim to stvarno uradi** |
 | **M4** | Claude igra | Claude bira radnje, trošak u granicama |
@@ -162,13 +171,13 @@ Svaka faza se završava testom u igri, pa tek onda commitom.
 | LUMI komentari | ~$0,10–0,30 |
 | ElevenLabs | više govora → više karaktera |
 | Simli | isto kao do sada (plaća se svaki minut) |
-| Igra i S4CL | besplatno |
+| Igra | besplatno |
 
 ## Rizici
 
 | Rizik | Kako ga smanjujemo |
 |---|---|
-| Patch igre pokvari mod | S4CL se brzo ažurira; ne ažurirati igru neposredno pred strim |
+| Patch igre pokvari mod | sav kod koji dira igru je u `game_api.py`; ne ažurirati igru neposredno pred strim |
 | Radnje se razlikuju po dodacima (expansion pack) | radnje se čitaju iz same igre, ne iz fiksnog spiska |
 | Provera mogućih radnji troši procesor | samo predmeti u blizini, keš između tikova |
 | Dugo čekanje na Claude | mreža u pozadinskoj niti; Sims ima sopstvenu autonomiju dok bot razmišlja |
@@ -180,14 +189,13 @@ Svaka faza se završava testom u igri, pa tek onda commitom.
 1. **The Sims 4** preko EA aplikacije.
 2. U igri: **Options → Game Options → Other → Enable Custom Content and Mods** i
    **Script Mods Allowed**, pa restart igre.
-3. **S4CL** sa proverenog izvora, u Mods folder.
-4. **Python 3.7** — samo za kompajliranje moda (pored postojećeg 3.13).
+3. **Python 3.7** — samo za kompajliranje moda (pored postojećeg 3.13):
+   `winget install Python.Python.3.7`
 
 ---
 
 ## Izvori
 
 - [sims4ai](https://github.com/dnavaria/sims4ai) — pregledan projekat, referenca
-- [S4CL izvorni kod (mirror)](https://github.com/DeviantGameMods/Sims4CommunityLibrary)
-- [S4CL na Nexus Mods](https://www.nexusmods.com/thesims4/mods/287)
+- [S4CL izvorni kod](https://github.com/DeviantGameMods/Sims4CommunityLibrary) — referenca za pozive API-ja igre (CC BY 4.0)
 - [Loud Control](https://modthesims.info/d/679117/loud-control-sims-4-twitch-integration.html) — besplatna Twitch integracija za Sims 4, ideja za M6

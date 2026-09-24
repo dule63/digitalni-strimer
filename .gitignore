@@ -30,3 +30,6 @@ web/*.jpg
 Thumbs.db
 .idea/
 .vscode/
+
+# Sims mod - napravljen fajl (pravi ga sims_mod/build.py)
+sims_mod/dist/
