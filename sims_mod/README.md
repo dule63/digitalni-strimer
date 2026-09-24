@@ -32,6 +32,19 @@ Ctrl+Shift+C otvara konzolu:
 |---|---|
 | `lumi.ping` | proveri da li je mod učitan i gde piše log |
 | `lumi.status` | ispiše stanje aktivnog Sima: potrebe, raspoloženje, radnju, novac... |
+| `lumi.bot` | da li je Sims bot povezan i koliko je stanja poslato |
+| `lumi.pause` / `lumi.resume` | zaustavi / nastavi slanje botu |
+
+## Sims bot
+
+Dok se igra, mod na svakih ~5 s šalje stanje Sims botu na `127.0.0.1:8770`
+(iz pozadinske niti - igra ne čeka). Bot se pokreće posebno, pre ili posle igre:
+
+```bash
+.venv\Scripts\python.exe src\sims_bot.py
+```
+
+Dok je igra pauzirana, vreme u igri stoji, pa ni mod ne šalje ništa.
 
 ## Log
 
@@ -46,6 +59,8 @@ Igra ne prikazuje greške script modova — sve ide u ovaj fajl.
 | `lumi_sims/game_api.py` | **jedino mesto koje dira igru** — posle patcha igre popravlja se samo ovo |
 | `lumi_sims/snapshot.py` | stanje igre kao rečnik (kasnije ide Sims botu) |
 | `lumi_sims/commands.py` | `lumi.*` komande u konzoli |
+| `lumi_sims/ticker.py` | tajmer igre: posle učitavanja sejva šalje stanje na svakih ~5 s |
+| `lumi_sims/bridge.py` | slanje botu iz pozadinske niti |
 | `lumi_sims/log.py` | log fajl |
 | `build.py` | kompajlira Pythonom 3.7 i pakuje u `.ts4script` |
 

@@ -29,3 +29,38 @@ def lumi_status(_connection=None):
     except Exception:
         log.exception("lumi.status nije uspeo.")
         output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
+
+
+@sims4.commands.Command("lumi.bot", command_type=sims4.commands.CommandType.Live)
+def lumi_bot(_connection=None):
+    from .ticker import TICKER
+
+    output = sims4.commands.CheatOutput(_connection)
+    bridge = TICKER.bridge
+    if bridge.connected is None:
+        state = "jos nije pokusano (ucitaj sejv)"
+    elif bridge.connected:
+        state = "povezan"
+    else:
+        state = "NIJE dostupan - pokreni src/sims_bot.py (%s)" % bridge.last_error
+    output("Sims bot: %s" % state)
+    output("Poslato: %d, neuspelo: %d, slanje %s" % (
+        bridge.sent, bridge.failed, "ukljuceno" if TICKER.enabled else "PAUZIRANO"))
+
+
+@sims4.commands.Command("lumi.pause", command_type=sims4.commands.CommandType.Live)
+def lumi_pause(_connection=None):
+    from .ticker import TICKER
+
+    TICKER.enabled = False
+    log.info("Slanje pauzirano (lumi.pause).")
+    sims4.commands.CheatOutput(_connection)("LUMI: slanje botu pauzirano. lumi.resume za nastavak.")
+
+
+@sims4.commands.Command("lumi.resume", command_type=sims4.commands.CommandType.Live)
+def lumi_resume(_connection=None):
+    from .ticker import TICKER
+
+    TICKER.enabled = True
+    log.info("Slanje nastavljeno (lumi.resume).")
+    sims4.commands.CheatOutput(_connection)("LUMI: slanje botu nastavljeno.")

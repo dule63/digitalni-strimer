@@ -125,3 +125,61 @@ def game_time():
     """('14:05', dan) po vremenu u igri."""
     now = services.time_service().sim_now
     return "%02d:%02d" % (now.hour(), now.minute()), int(now.day())
+
+
+def game_speed():
+    """'PAUSED', 'NORMAL', 'SPEED2', 'SPEED3'..."""
+    speed = services.game_clock_service().clock_speed
+    return getattr(speed, "name", str(speed))
+
+
+# ---------------------------------------------------------------- tajmer i kuke
+
+
+def start_repeating_timer(owner, callback, sim_minutes=1):
+    """Poziva callback() na svakih N minuta vremena u igri, u glavnom toku igre.
+
+    Vreme u igri stoji dok je igra pauzirana, pa tada nema ni poziva.
+    Vraca rucku za stop_timer.
+    """
+    import alarms
+    import clock
+
+    return alarms.add_alarm(
+        owner,
+        clock.interval_in_sim_minutes(sim_minutes),
+        lambda _handle: callback(),
+        repeating=True,
+    )
+
+
+def stop_timer(handle):
+    import alarms
+
+    alarms.cancel_alarm(handle)
+
+
+def on_zone_ready(callback):
+    """callback() posle svakog ekrana za ucitavanje - ucitan sejv ili putovanje.
+
+    Isto mesto koje koristi S4CL (Zone.on_loading_screen_animation_finished).
+    Greska u callback-u ne sme da pokvari ucitavanje igre.
+    """
+    import functools
+
+    from zone import Zone
+
+    from . import log
+
+    original = Zone.on_loading_screen_animation_finished
+
+    @functools.wraps(original)
+    def wrapped(self, *args, **kwargs):
+        result = original(self, *args, **kwargs)
+        try:
+            callback()
+        except Exception:
+            log.exception("Greska posle ucitavanja zone.")
+        return result
+
+    Zone.on_loading_screen_animation_finished = wrapped

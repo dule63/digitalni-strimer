@@ -1,0 +1,89 @@
+"""Pracenje stanja iz igre: ispis u konzolu kad se nesto bitno promeni.
+
+U M2 bot samo gleda. Stanje stize na svakih ~5 s, a ispisuje se samo kad
+se promeni radnja, raspolozenje, brzina igre, neka potreba za 5+ poena,
+ili na 30 s - da konzola ostane citljiva.
+"""
+
+import json
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+NEED_LABELS = {
+    "hunger": "glad",
+    "energy": "energija",
+    "fun": "zabava",
+    "social": "druzenje",
+    "hygiene": "higijena",
+    "bladder": "wc",
+}
+NEED_CHANGE_POINTS = 5
+REPRINT_SECONDS = 30.0
+
+
+def describe(state: dict) -> str:
+    """Jedan red: ko, raspolozenje, potrebe, sta radi, vreme i brzina, novac."""
+    if not state.get("game_running"):
+        return "igra je u meniju ili se ucitava"
+    parts = [state.get("name", "?")]
+    if state.get("mood"):
+        mood, intensity = state["mood"]
+        parts.append(f"{mood} {intensity}/3")
+    needs = state.get("needs") or {}
+    if needs:
+        parts.append(" ".join(f"{NEED_LABELS.get(k, k)} {v}" for k, v in needs.items()))
+    doing = state.get("doing")
+    parts.append("radi: " + (", ".join(doing) if doing else "nista"))
+    if state.get("time"):
+        clock, _day = state["time"]
+        parts.append(f"{clock} {state.get('speed', '')}".strip())
+    if state.get("money") is not None:
+        parts.append(f"{state['money']} simoleona")
+    return " | ".join(parts)
+
+
+class StateMonitor:
+    def __init__(self, log_dir: Path) -> None:
+        self.log_dir = log_dir
+        self._printed: dict | None = None
+        self._printed_at = 0.0
+        self._seen_errors: set[str] = set()
+
+    def update(self, payload: dict) -> list[str]:
+        """Vraca redove za ispis (prazna lista = nista bitno novo)."""
+        state = payload.get("state") or {}
+        lines = []
+        for err in state.get("errors") or []:
+            if err not in self._seen_errors:
+                self._seen_errors.add(err)
+                lines.append(f"GRESKA u modu: {err}")
+
+        if self._should_print(state):
+            lines.append(describe(state))
+            self._printed = state
+            self._printed_at = time.monotonic()
+            self._write(payload)
+        return lines
+
+    def _should_print(self, state: dict) -> bool:
+        old = self._printed
+        if old is None:
+            return True
+        if time.monotonic() - self._printed_at >= REPRINT_SECONDS:
+            return True
+        for key in ("game_running", "name", "mood", "doing", "speed"):
+            if state.get(key) != old.get(key):
+                return True
+        old_needs = old.get("needs") or {}
+        for key, value in (state.get("needs") or {}).items():
+            if abs(value - old_needs.get(key, value)) >= NEED_CHANGE_POINTS:
+                return True
+        return False
+
+    def _write(self, payload: dict) -> None:
+        self.log_dir.mkdir(exist_ok=True)
+        today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        entry = {"ts": datetime.now(timezone.utc).isoformat(), **payload}
+        with open(self.log_dir / f"sims-{today}.jsonl", "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")

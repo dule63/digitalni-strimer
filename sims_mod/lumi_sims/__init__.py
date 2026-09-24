@@ -7,10 +7,16 @@ Delovi su prilagodjeni iz Sims 4 Community Library (CC BY 4.0),
 autor ColonolNutty: https://creativecommons.org/licenses/by/4.0/
 """
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 
 from . import log  # noqa: E402
 
 log.info("LUMI mod %s ucitan.", VERSION)
 
 from . import commands  # noqa: E402,F401  - registruje lumi.* komande
+from . import ticker  # noqa: E402
+
+try:
+    ticker.install()
+except Exception:
+    log.exception("Tajmer nije instaliran - stanje se nece slati botu.")

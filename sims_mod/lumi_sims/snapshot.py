@@ -34,6 +34,7 @@ def build():
     field("money", game_api.household_funds, sim_info)
     field("household", game_api.household_members, sim_info)
     field("time", game_api.game_time)
+    field("speed", game_api.game_speed)
     return snap
 
 
