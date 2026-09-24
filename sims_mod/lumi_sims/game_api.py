@@ -142,7 +142,10 @@ def game_speed():
 
 SEARCH_RADIUS = 25.0        # metara oko Sima
 MAX_OBJECTS = 80            # najvise razlicitih predmeta koji se proveravaju
-OPTIONS_TIME_BUDGET = 0.12  # sekundi po pravljenju liste - igra ne sme da zasteka
+# Lista se pravi u delovima od ~15 ms (ticker ih zove na svakih 0.1 s), pa
+# nastavlja gde je stala. Igra ne zaseca, a lista obuhvata celu kucu - ne samo
+# predmete koje stigne za jedno merenje (tus u kupatilu, frizider u kuhinji).
+SCAN_STEP_SECONDS = 0.015
 # Radnje koje nikad ne nudimo, bez obzira sta igra dozvoljava. Poslednja grupa
 # otvara ekrane igre (pravljenje Sima, garderoba, inventar) i zaustavlja igru.
 # Porede se kao CELE reci imena ("ingredients" nije "die").
@@ -235,7 +238,7 @@ def _allowed(affordance):
 # Stavke menija iz poslednje liste: id -> AffordanceObjectPair (AOP). AOP je
 # isto sto igra pravi za meni; za podmeni (npr. izbor uzine) nosi i izabranu
 # stavku - bez nje "Grab a Snack" nema sta da uzme i odmah se zavrsi.
-_OFFERED_PAIRS = {}
+_OFFERED_PAIRS = {}  # iz liste koja je poslednja poslata botu (ili ispisana u lumi.options)
 MAX_SUBITEMS = 3  # iz podmenija je dovoljno par stavki (ne 20 vrsta uzine)
 
 
@@ -284,19 +287,8 @@ def _picked_name(picked_ids):
     return "#%s" % item_id
 
 
-def available_actions(sim_info):
-    """Radnje koje Sim sada moze da uradi, najblizi predmeti prvi.
-
-    Vraca (lista, statistika). Svaka radnja ima id 'predmet:radnja' po kome
-    se kasnije zadaje - igra ne cuva reference izmedju tikova.
-    """
-    import time
-
-    sim = sim_info.get_sim_instance()
-    if sim is None:
-        return [], {"reason": "Sim nije na lotu"}
-    context = _context(sim)
-
+def _nearby_objects(sim):
+    """(udaljenost, predmet) za vidljive predmete oko Sima, najblizi prvi."""
     nearby = []
     for obj in services.object_manager().get_all():
         if obj is sim or getattr(obj, "is_sim", False):
@@ -310,79 +302,148 @@ def available_actions(sim_info):
         if distance <= SEARCH_RADIUS:
             nearby.append((distance, obj))
     nearby.sort(key=lambda pair: pair[0])
+    return nearby
 
-    # Najblizi prvi, ali svaki tip predmeta samo jednom (deset istih lampi =
-    # jedna provera) i bez predmeta koji nemaju nijednu dozvoljenu radnju - inace
-    # dekoracija u sobi pojede vreme pre nego sto se stigne do frizidera.
-    started = time.perf_counter()
-    options, tested, checked, from_menu = [], 0, 0, 0
-    seen_types = set()
-    _OFFERED_PAIRS.clear()
-    for distance, obj in nearby:
-        if checked >= MAX_OBJECTS or time.perf_counter() - started > OPTIONS_TIME_BUDGET:
-            break
-        kind = type(obj).__name__
-        if kind in seen_types:
-            continue
-        seen_types.add(kind)
-        allowed = [a for a in _affordances(obj, context) if _allowed(a)]
-        if not allowed:
-            continue
-        checked += 1
-        for affordance in allowed:
-            tested += 1
-            bases = _base_names(affordance)
-            base_option = {
-                "action": _clean_name(affordance.__name__),
-                "object": object_name(obj),
-                "distance": round(distance, 1),
-                # Vrsta radnje u igri - da iz logova ucimo koje otvaraju prozore.
-                "kind": bases[0] if bases else "",
-            }
-            # Prvo brz test cele radnje - vecina odmah padne (radnje za bebe,
-            # nadogradnje, obroci u pogresno doba dana), pa za njih ne pravimo
-            # skupe stavke podmenija. Frizider ih ima 74, a prolazi ~17.
+
+class OptionScan:
+    """Radnje koje Sim sada moze da uradi, pravljene u delovima.
+
+    step() radi dok ne potrosi zadato vreme, pa na sledecem tiku nastavlja gde
+    je stao; posle svake radnje sme da stane, pa ni frizider sa 74 radnje ne
+    zaseca igru. Najblizi predmeti prvi, svaki tip predmeta samo jednom (deset
+    istih lampi = jedna provera), bez predmeta bez ijedne dozvoljene radnje.
+
+    Svaka radnja ima id 'predmet:radnja[:stavka]' po kome se kasnije zadaje -
+    igra ne cuva reference izmedju tikova.
+    """
+
+    def __init__(self, sim_info):
+        import time
+
+        self.options = []
+        self.pairs = {}
+        self.done = False
+        self.stats = {"nearby": 0, "checked": 0, "tested": 0, "from_menu": 0,
+                      "ms": 0, "steps": 0, "max_step_ms": 0}
+        self._busy = 0.0
+        self._started = time.monotonic()
+        sim = sim_info.get_sim_instance()
+        if sim is None:
+            self.stats["reason"] = "Sim nije na lotu"
+            self.done = True
+            self._work = iter(())
+            return
+        nearby = _nearby_objects(sim)
+        self.stats["nearby"] = len(nearby)
+        self._work = self._scan(sim, _context(sim), nearby)
+
+    def step(self, budget_seconds=SCAN_STEP_SECONDS):
+        """Nastavlja listu. None = bez ogranicenja. Vraca True kad je lista gotova."""
+        import time
+
+        if self.done:
+            return True
+        started = time.perf_counter()
+        while True:  # bar jedan korak, pa tek onda provera vremena
             try:
-                if not sim.test_super_affordance(affordance, obj, context, picked_object=obj):
+                next(self._work)
+            except StopIteration:
+                self.done = True
+                break
+            if budget_seconds is not None and time.perf_counter() - started >= budget_seconds:
+                break
+        spent = time.perf_counter() - started
+        self._busy += spent
+        self.stats["ms"] = int(self._busy * 1000)
+        self.stats["steps"] += 1
+        self.stats["max_step_ms"] = max(self.stats["max_step_ms"], int(spent * 1000))
+        if self.done:
+            self.stats["seconds"] = round(time.monotonic() - self._started, 1)
+        return self.done
+
+    def _scan(self, sim, context, nearby):
+        """Generator: jedan korak = jedna radnja jednog predmeta."""
+        stats = self.stats
+        seen_types = set()
+        for distance, obj in nearby:
+            if stats["checked"] >= MAX_OBJECTS:
+                return
+            try:
+                kind = type(obj).__name__
+                if kind in seen_types:
+                    continue
+                seen_types.add(kind)
+                allowed = [a for a in _affordances(obj, context) if _allowed(a)]
+                name = object_name(obj)
+            except Exception:
+                continue  # predmet je nestao izmedju dva tika
+            if not allowed:
+                continue
+            stats["checked"] += 1
+            for affordance in allowed:
+                yield
+                stats["tested"] += 1
+                self._scan_affordance(sim, context, obj, name, distance, affordance)
+
+    def _scan_affordance(self, sim, context, obj, name, distance, affordance):
+        bases = _base_names(affordance)
+        base_option = {
+            "action": _clean_name(affordance.__name__),
+            "object": name,
+            "distance": round(distance, 1),
+            # Vrsta radnje u igri - da iz logova ucimo koje otvaraju prozore.
+            "kind": bases[0] if bases else "",
+        }
+        # Prvo brz test cele radnje - vecina odmah padne (radnje za bebe,
+        # nadogradnje, obroci u pogresno doba dana), pa za njih ne pravimo
+        # skupe stavke podmenija. Frizider ih ima 74, a prolazi ~17.
+        try:
+            if not sim.test_super_affordance(affordance, obj, context, picked_object=obj):
+                return
+        except Exception:
+            return
+        pairs = _menu_pairs(affordance, obj, context)
+        if pairs is None:
+            # Igra ne daje stavke menija - radnja se zadaje direktno.
+            self.options.append(dict(base_option, id="%d:%d" % (obj.id, affordance.guid64)))
+            return
+
+        added = 0
+        for index, pair in enumerate(pairs):
+            # Stavka ulazi ako je igra dozvoljava - kao u meniju igre. (Kako igra
+            # pamti izbor iz podmenija zavisi od vrste radnje; AOP ga nosi sam.)
+            try:
+                if not pair.test(context):
                     continue
             except Exception:
                 continue
-            pairs = _menu_pairs(affordance, obj, context)
-            if pairs is None:
-                # Igra ne daje stavke menija - radnja se zadaje direktno.
-                options.append(dict(base_option, id="%d:%d" % (obj.id, affordance.guid64)))
-                continue
+            option_id = "%d:%d:%d" % (obj.id, affordance.guid64, index)
+            self.pairs[option_id] = pair
+            option = dict(base_option, id=option_id)
+            choice = _pair_choice(pair)
+            if choice:
+                option["action"] += ": " + choice
+            elif _is_submenu(affordance):
+                option["action"] += " #%d" % (index + 1)
+            self.options.append(option)
+            self.stats["from_menu"] += 1
+            added += 1
+            if added >= MAX_SUBITEMS:
+                break
 
-            added = 0
-            for index, pair in enumerate(pairs):
-                # Stavka ulazi ako je igra dozvoljava - kao u meniju igre. (Kako igra
-                # pamti izbor iz podmenija zavisi od vrste radnje; AOP ga nosi sam.)
-                try:
-                    if not pair.test(context):
-                        continue
-                except Exception:
-                    continue
-                option_id = "%d:%d:%d" % (obj.id, affordance.guid64, index)
-                _OFFERED_PAIRS[option_id] = pair
-                option = dict(base_option, id=option_id)
-                choice = _pair_choice(pair)
-                if choice:
-                    option["action"] += ": " + choice
-                elif _is_submenu(affordance):
-                    option["action"] += " #%d" % (index + 1)
-                options.append(option)
-                from_menu += 1
-                added += 1
-                if added >= MAX_SUBITEMS:
-                    break
-    stats = {
-        "nearby": len(nearby),
-        "checked": checked,
-        "tested": tested,
-        "from_menu": from_menu,
-        "ms": int((time.perf_counter() - started) * 1000),
-    }
-    return options, stats
+
+def offer_pairs(pairs):
+    """Lista je poslata botu (ili ispisana u lumi.options) - od sada se zadaje iz nje."""
+    global _OFFERED_PAIRS
+    _OFFERED_PAIRS = pairs
+
+
+def available_actions(sim_info):
+    """Cela lista odjednom, za lumi.options (tada kratko zastajanje ne smeta)."""
+    scan = OptionScan(sim_info)
+    scan.step(budget_seconds=None)
+    offer_pairs(scan.pairs)
+    return scan.options, scan.stats
 
 
 # Radnje koje se nikad ne prekidaju da bi se ubacila druga (spavanje ima
@@ -519,6 +580,25 @@ def start_repeating_timer(owner, callback, sim_minutes=1):
     )
 
 
+def start_real_time_timer(owner, callback, seconds):
+    """Poziva callback() na svakih N stvarnih sekundi, u glavnom toku igre.
+
+    Za razliku od start_repeating_timer ne zavisi od brzine igre (na normalnoj
+    brzini minut u igri traje ~1.5 s). Isti poziv kao u modovima sa MTS-a.
+    """
+    import alarms
+    import clock
+
+    return alarms.add_alarm_real_time(
+        owner,
+        clock.interval_in_real_seconds(seconds),
+        lambda _handle: callback(),
+        repeating=True,
+        use_sleep_time=True,
+        cross_zone=False,
+    )
+
+
 def stop_timer(handle):
     import alarms
 
@@ -552,6 +632,127 @@ def on_zone_ready(callback):
 
     wrapped._lumi_hook = True
     Zone.on_loading_screen_animation_finished = wrapped
+
+
+# ---------------------------------------------------------------- prozori igre
+#
+# Neki dogadjaji (npr. "Bathroom Cash" dok je Sim u skoli) otvore prozor sa
+# izborom i igra stoji dok igrac ne klikne. Na strimu nema igraca, pa mod
+# odgovara umesto njega - kao ugradjena komanda ui.dialog.auto_respond: prozor
+# se ni ne prikaze, a odgovor ide istim putem kao klik (dialog_respond).
+# Tekst prozora postoji samo u UI-ju igre; Python vidi samo ko ga je otvorio.
+
+# Prozori koji ne zaustavljaju igru ili traze vise od klika - njih ne diramo.
+DIALOG_SKIP_WORDS = ("Notification", "Picker", "TextInput")
+
+
+def on_dialog_shown(callback):
+    """callback(dialog) pre nego sto igra prikaze prozor. Ako vrati True, mod je
+    odgovorio i prozor se ne prikazuje. Greska -> prozor se prikaze kao i inace."""
+    import functools
+
+    from ui.ui_dialog_service import UiDialogService
+
+    from . import log
+
+    original = UiDialogService.dialog_show
+    if getattr(original, "_lumi_hook", False):
+        return  # vec zakaceno - callback sam nalazi nov TICKER
+
+    @functools.wraps(original)
+    def wrapped(self, *args, **kwargs):
+        dialog = args[0] if args else kwargs.get("dialog")
+        try:
+            if dialog is not None and callback(dialog):
+                return None
+        except Exception:
+            log.exception("Prozor igre nije obradjen - prikazuje se igracu.")
+        return original(self, *args, **kwargs)
+
+    wrapped._lumi_hook = True
+    UiDialogService.dialog_show = wrapped
+
+
+def _loc_hash(value):
+    """Kljuc teksta u tabelama igre (tekst na engleskom je samo u UI-ju)."""
+    try:
+        if callable(value):
+            value = value()
+        key = getattr(value, "hash", None)
+        return "0x%08X" % key if key else None
+    except Exception:
+        return None
+
+
+def _dialog_responses(dialog):
+    gen = getattr(dialog, "_get_responses_gen", None)
+    responses = list(gen()) if callable(gen) else list(getattr(dialog, "responses", None) or ())
+    return [r for r in responses if getattr(r, "dialog_response_id", None) is not None]
+
+
+def _dialog_source(dialog):
+    """Ko ceka odgovor (npr. dogadjaj u skoli) - imena iz koda igre."""
+    names = []
+    for fn in list(getattr(dialog, "_listeners", None) or ())[:3]:
+        owner = getattr(fn, "__self__", None)
+        if owner is not None:
+            names.append("%s.%s" % (type(owner).__name__, getattr(fn, "__name__", "?")))
+        else:
+            names.append(getattr(fn, "__qualname__", repr(fn))[:80])
+    return names
+
+
+def _cancel_response_id():
+    try:
+        from ui.ui_dialog import ButtonType
+
+        return int(ButtonType.DIALOG_RESPONSE_CANCEL)
+    except Exception:
+        return None
+
+
+def describe_dialog(dialog):
+    """Sve sto se o prozoru moze saznati, plus da li mod sme da odgovori (answerable)."""
+    kinds = [type(dialog).__name__] + _base_names(type(dialog))
+    owner = getattr(dialog, "owner", None)
+    info = {
+        "kind": kinds[0],
+        "bases": kinds[1:5],
+        "owner": sim_name(owner) if owner is not None and hasattr(owner, "first_name") else None,
+        "source": _dialog_source(dialog),
+        "title": _loc_hash(getattr(dialog, "title", None)),
+        "text": _loc_hash(getattr(dialog, "text", None)),
+        "choices": [],
+        "cancel_id": _cancel_response_id(),
+    }
+    skip = next((w for w in DIALOG_SKIP_WORDS if any(w in k for k in kinds)), None)
+    if skip:
+        info["answerable"], info["why"] = False, "vrsta prozora (%s)" % skip
+        return info
+    if services.current_zone() is None:
+        info["answerable"], info["why"] = False, "nije ucitan sejv"
+        return info
+    info["choices"] = [{"id": int(r.dialog_response_id), "text": _loc_hash(getattr(r, "text", None))}
+                       for r in _dialog_responses(dialog)]
+    info["answerable"] = bool(info["choices"])
+    if not info["answerable"]:
+        info["why"] = "nema ponudjenih odgovora"
+    return info
+
+
+def answer_dialog(dialog, response_id):
+    """Odgovor kao da je igrac kliknuo. Vraca (uspelo, opis)."""
+    service = services.ui_dialog_service()
+    active = getattr(service, "_active_dialogs", None)
+    if isinstance(active, dict) and hasattr(service, "dialog_respond"):
+        # Isti put kao klik: prozor se upise kao otvoren, pa mu se odgovori.
+        active[dialog.dialog_id] = dialog
+        if service.dialog_respond(dialog.dialog_id, response_id):
+            return True, "dialog_respond"
+        active.pop(dialog.dialog_id, None)
+        return False, "igra nije prihvatila odgovor %s" % response_id
+    dialog.respond(response_id)
+    return True, "respond"
 
 
 def inspect_object(sim_info, word):

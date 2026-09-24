@@ -50,6 +50,7 @@ class StateMonitor:
         self._printed_at = 0.0
         self._seen_errors: set[str] = set()
         self._option_labels: set[str] = set()
+        self._last_dialog_at = None
 
     def update(self, payload: dict) -> list[str]:
         """Vraca redove za ispis (prazna lista = nista bitno novo)."""
@@ -60,6 +61,15 @@ class StateMonitor:
                 self._seen_errors.add(err)
                 lines.append(f"GRESKA u modu: {err}")
 
+        new_dialog = False
+        dialog = state.get("last_dialog")
+        if dialog and dialog.get("at") != self._last_dialog_at:
+            new_dialog = True  # u JSONL ide i kad se nista drugo nije promenilo
+            self._last_dialog_at = dialog.get("at")
+            ids = [c["id"] for c in dialog.get("choices", [])]
+            source = ", ".join(dialog.get("source") or []) or dialog.get("kind", "?")
+            lines.append(f"PROZOR IGRE ({source}): mod izabrao {dialog.get('chosen')} od {ids}")
+
         options = state.get("options")
         if options is not None:
             labels = {f"{o['action']} ({o['object']})" for o in options}
@@ -67,9 +77,12 @@ class StateMonitor:
                 self._option_labels = labels
                 stats = state.get("options_stats") or {}
                 shown = ", ".join(sorted(labels)[:12]) + (" ..." if len(labels) > 12 else "")
-                lines.append(f"Moguce radnje: {len(labels)} ({stats.get('ms', '?')} ms): {shown}")
+                timing = f"{stats.get('ms', '?')} ms"
+                if stats.get("steps"):
+                    timing += f" u {stats['steps']} delova, najduzi {stats.get('max_step_ms')} ms"
+                lines.append(f"Moguce radnje: {len(labels)} ({timing}): {shown}")
 
-        if self._should_print(state):
+        if new_dialog or self._should_print(state):
             lines.append(describe(state))
             self._printed = state
             self._printed_at = time.monotonic()

@@ -8,6 +8,10 @@ komanda ih izvrsi u vec ucitane module - isti objekti, nov kod.
 Kuka na ucitavanje zone i registracija komandi ostaju; tajmer se gasi i
 pali sa novim kodom. Izmene u __init__.py i u samom reload.py i dalje traze
 restart igre.
+
+Pri pokretanju igre se isto desi samo od sebe ako je razvojna kopija novija
+od LumiSims.ts4script (build.py je radio dok je igra bila otvorena) - inace
+bi igra radila sa starom verzijom dok neko ne ukuca lumi.reload.
 """
 
 import importlib.machinery
@@ -67,3 +71,40 @@ def reload_all():
     if failed:
         return False, "osvezeno %d, palo %d (%s) - vidi log" % (len(reloaded), len(failed), ", ".join(failed))
     return True, "nova verzija od %s ucitana (%d modula)" % (built, len(reloaded))
+
+
+def _archive_time():
+    """Vreme fajla LumiSims.ts4script iz koga je igra ucitala mod, ili None."""
+    # __file__ je npr. ...\Mods\LumiSims.ts4script\lumi_sims\reload.pyc
+    archive = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if not os.path.isfile(archive):
+        return None
+    return os.path.getmtime(archive)
+
+
+def _dev_time(folder):
+    stamps = [os.path.getmtime(os.path.join(folder, name))
+              for name in os.listdir(folder) if name.endswith(".pyc")]
+    return max(stamps) if stamps else None
+
+
+def load_newer_dev_copy():
+    """Pri pokretanju igre: ucitaj razvojnu kopiju ako je novija od LumiSims.ts4script.
+
+    build.py pravi oba fajla odjednom, a .pyc fajlove pre arhive - pa je kopija
+    novija samo kad je --install radio dok je igra bila otvorena.
+    """
+    folder = dev_folder()
+    if folder is None or not os.path.isdir(folder):
+        return
+    archive_time = _archive_time()
+    dev_time = _dev_time(folder)
+    if archive_time is None or dev_time is None or dev_time <= archive_time:
+        return
+
+    import time
+
+    log.info("Razvojna kopija (%s) je novija od LumiSims.ts4script (%s) - ucitavam nju.",
+             time.strftime("%d.%m. %H:%M:%S", time.localtime(dev_time)),
+             time.strftime("%d.%m. %H:%M:%S", time.localtime(archive_time)))
+    reload_all()

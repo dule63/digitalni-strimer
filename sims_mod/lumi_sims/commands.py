@@ -54,7 +54,8 @@ def lumi_pause(_connection=None):
 
     TICKER.enabled = False
     log.info("Slanje pauzirano (lumi.pause).")
-    sims4.commands.CheatOutput(_connection)("LUMI: slanje botu pauzirano. lumi.resume za nastavak.")
+    sims4.commands.CheatOutput(_connection)(
+        "LUMI: slanje botu pauzirano, prozore igre bira igrac. lumi.resume za nastavak.")
 
 
 @sims4.commands.Command("lumi.resume", command_type=sims4.commands.CommandType.Live)

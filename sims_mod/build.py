@@ -9,7 +9,8 @@ Pokretanje (iz foldera projekta):
 
 --install upise i "razvojnu" kopiju (.pyc) u mod_data/lumi_sims_dev - odatle je
 u igri ucitava komanda lumi.reload, bez izlaska iz igre. Dok je igra otvorena,
-LumiSims.ts4script se ne dira (koristi ga igra); zameni se pri sledecem --install.
+LumiSims.ts4script se ne dira (koristi ga igra); mod pri sledecem pokretanju
+igre sam ucita razvojnu kopiju jer je novija.
 """
 
 import argparse
@@ -124,8 +125,9 @@ def install(script: Path) -> None:
     print(f"Razvojna kopija: {dev}")
 
     if game_running():
-        print("\nIgra je otvorena - LumiSims.ts4script ostaje stari dok je ne zatvoris.")
+        print("\nIgra je otvorena - LumiSims.ts4script se ne dira.")
         print("U igri ukucaj:  lumi.reload   (Ctrl+Shift+C) - nova verzija radi odmah.")
+        print("Pri sledecem pokretanju igre mod sam ucitava ovu verziju.")
         return
     target = mods / script.name
     shutil.copy2(script, target)

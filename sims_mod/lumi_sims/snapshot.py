@@ -7,7 +7,8 @@ stizu, a greska se upise u 'errors' i u log.
 from . import game_api, log
 
 
-def build(include_options=False):
+def build():
+    """Stanje bez liste radnji - nju ticker pravi u delovima (game_api.OptionScan)."""
     snap = {"errors": []}
 
     def field(key, fn, *args):
@@ -36,12 +37,6 @@ def build(include_options=False):
     field("household", game_api.household_members, sim_info)
     field("time", game_api.game_time)
     field("speed", game_api.game_speed)
-    if include_options:
-        try:
-            snap["options"], snap["options_stats"] = game_api.available_actions(sim_info)
-        except Exception as exc:
-            snap["errors"].append("options: %s" % exc)
-            log.exception("Lista radnji nije napravljena.")
     return snap
 
 

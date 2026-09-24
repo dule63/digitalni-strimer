@@ -23,8 +23,10 @@ script modovi se učitavaju samo pri pokretanju.
 
 **Dok je igra otvorena** `--install` ne dira `LumiSims.ts4script`, nego upiše
 razvojnu kopiju u `mod_data\lumi_sims_dev`. U igri tada ukucaj `lumi.reload` i
-nova verzija radi odmah, bez izlaska. (Izmene u `__init__.py` i `reload.py` i dalje
-traže restart igre.)
+nova verzija radi odmah, bez izlaska. I pri sledećem pokretanju igre mod sam
+učita razvojnu kopiju ako je novija od `LumiSims.ts4script` — u logu piše
+„Razvojna kopija ... je novija". (Izmene u `__init__.py` i `reload.py` se tako ne
+prenose — za njih zatvori igru i ponovi `--install`.)
 
 U igri moraju biti uključeni **Options → Game Options → Other → Enable Custom
 Content and Mods** i **Script Mods Allowed**.
@@ -38,7 +40,7 @@ Ctrl+Shift+C otvara konzolu:
 | `lumi.ping` | proveri da li je mod učitan i gde piše log |
 | `lumi.status` | ispiše stanje aktivnog Sima: potrebe, raspoloženje, radnju, novac... |
 | `lumi.bot` | da li je Sims bot povezan i koliko je stanja poslato |
-| `lumi.pause` / `lumi.resume` | zaustavi / nastavi slanje botu |
+| `lumi.pause` / `lumi.resume` | zaustavi / nastavi slanje botu i odgovaranje na prozore igre |
 | `lumi.options` | ispiše radnje koje Sim sada može da uradi (isto što dobija bot) |
 | `lumi.do <broj>` | zada radnju broj N iz poslednjeg `lumi.options` — proba bez bota |
 | `lumi.inspect <reč>` | dijagnostika: u log upiše sve radnje najbližeg predmeta (npr. `lumi.inspect fridge`) |
@@ -58,6 +60,19 @@ Dok je igra pauzirana, vreme u igri stoji, pa ni mod ne šalje ništa.
 Kad je Sim besposlen, bot traži listu mogućih radnji i bira jednu (M3: prostim
 pravilima - gladan jede, umoran spava). Mod izvršava **samo radnju koja je bila
 u poslednjoj poslatoj listi**, i to u glavnom toku igre, istim putem kao klik igrača.
+
+Lista se pravi **u delovima**: na svakih 0.1 s stvarnog vremena ~15 ms, pa nastavlja
+gde je stala. Igra ne zaseca, a lista obuhvata celu kuću (tuš u kupatilu i kad je
+Sim u dnevnoj sobi). Bot ispiše koliko je delova trajala i najduži deo.
+
+## Prozori igre
+
+Neki događaji (npr. „Bathroom Cash" dok je Sim u školi) otvore prozor sa izborom
+i igra stoji dok neko ne klikne. Mod odgovara umesto igrača, kao ugrađena komanda
+`ui.dialog.auto_respond`: „Cancel" ako postoji (odbij poziv, ne putuj), inače
+nasumičan izbor — prozor se ni ne prikaže. Obaveštenja, birači i unos teksta se ne
+diraju. U logu piše „Prozor igre ODGOVOREN", a bot ispiše `PROZOR IGRE`.
+Posle `lumi.pause` prozori se prikazuju i bira igrač.
 
 ## Log
 
