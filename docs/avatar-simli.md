@@ -81,7 +81,12 @@ ide kroz lokalne zvučnike.
 ## OBS
 
 1. **Sources → + → Browser**
-2. URL: `http://127.0.0.1:8765/` (bez `?debug`)
+2. Uključi **Local file** i izaberi `web\avatar.html` iz foldera projekta.
+   Stranica se tako otvara i kad bot još ne radi, i sama se poveže čim ga
+   pokreneš — redosled bot/OBS nije bitan.
+   (Ako si promenio `AVATAR_SERVER_PORT`, umesto lokalnog fajla stavi URL
+   `http://127.0.0.1:<port>/` — tada bot mora da radi pre OBS-a, ili klikni
+   **Refresh** u izvoru.)
 3. Širina **512**, visina **512** — Trinity 1 je tačno te veličine; drugačiji
    odnos stranica seče lice
 4. Uključi **Control audio via OBS** — bez ovoga gledaoci ne čuju LUMI

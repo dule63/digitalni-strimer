@@ -4,9 +4,10 @@
 <meta charset="utf-8">
 <title>LUMI avatar</title>
 <!--
-  Ovu stranicu servira src/avatar.py na http://127.0.0.1:<port>/.
-  U OBS-u: Browser Source, ukljuci "Control audio via OBS".
-  Za testiranje u browseru dodaj ?debug na kraj adrese - prikazuje status.
+  U OBS-u: Browser Source sa ukljucenim "Local file" -> ovaj fajl. Stranica se
+  tako otvara i kad bot jos nije pokrenut, pa se sama poveze cim on proradi.
+  Radi i preko bota na http://127.0.0.1:<port>/ - za browser; ?debug prikazuje
+  status. Ako je AVATAR_SERVER_PORT promenjen, dodaj ?port=<broj>.
 -->
 <style>
   html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
@@ -28,7 +29,7 @@
 </head>
 <body>
 <div id="stage">
-  <img id="placeholder" src="/lumi.png" alt="">
+  <img id="placeholder" src="lumi.png" alt="">
   <video id="video" autoplay playsinline muted hidden></video>
   <button id="audio-unlock" type="button" hidden>Klikni za zvuk</button>
   <div id="status" hidden></div>
@@ -38,7 +39,18 @@
 <script>
   const { Room, RoomEvent, Track } = LivekitClient;
 
-  const debug = new URLSearchParams(location.search).has("debug");
+  const params = new URLSearchParams(location.search);
+  const debug = params.has("debug");
+  const DEFAULT_PORT = 8765;
+
+  // Adresa bota: iz ?port, ili odakle je stranica stigla ako ju je poslao bot.
+  // Kao lokalni fajl u OBS-u stranica ne zna gde je bot, pa gadja podrazumevani port.
+  function botAddress() {
+    if (params.has("port")) return `127.0.0.1:${params.get("port")}`;
+    const servedByBot = location.protocol === "http:" &&
+      (location.hostname === "127.0.0.1" || location.hostname === "localhost");
+    return servedByBot ? location.host : `127.0.0.1:${DEFAULT_PORT}`;
+  }
   const videoEl = document.getElementById("video");
   const placeholder = document.getElementById("placeholder");
   const unlockBtn = document.getElementById("audio-unlock");
@@ -142,7 +154,7 @@
   });
 
   function connectToBot() {
-    socket = new WebSocket(`ws://${location.host}/ws`);
+    socket = new WebSocket(`ws://${botAddress()}/ws`);
     socket.onopen = () => report("connected", "povezana sa botom");
     socket.onmessage = (event) => {
       const message = JSON.parse(event.data);

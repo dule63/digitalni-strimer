@@ -1,7 +1,8 @@
 """LUMI-ino lice: Simli sesija + lokalna stranica koju prikazuje OBS.
 
-Stranica web/avatar.html se otvara na http://127.0.0.1:<port>/ - u OBS-u kao
-Browser Source, ili u browseru za testiranje. Python joj preko lokalnog
+Stranica web/avatar.html se u OBS-u otvara kao lokalni fajl (Browser Source
+sa "Local file"), a za testiranje u browseru na http://127.0.0.1:<port>/.
+Python joj preko lokalnog
 websocket-a salje podatke za ulazak u LiveKit sobu, a ona javlja nazad sta se
 desava (usla u sobu, stigao video, browser blokira zvuk...).
 
