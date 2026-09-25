@@ -1,7 +1,8 @@
 """Sims bot - drugi bot koji igra The Sims 4 (vidi docs/sims-plan.md).
 
-M3: prima stanje iz igre (sims_mod) i bira radnje prostim pravilima
-(gladan -> jede). Od M4 bira Claude.
+Prima stanje iz igre (sims_mod) i bira sta Sim radi. M4: bira LUMI
+(Claude sa njenom licnoscu, persona/sims.md); pravila iz M3 ostaju za hitno.
+Bez ANTHROPIC_API_KEY u .env biraju samo pravila.
 
 Pokretanje (iz foldera projekta, pre ili posle igre - svejedno):
     .venv\\Scripts\\python.exe src\\sims_bot.py
@@ -10,12 +11,16 @@ Pokretanje (iz foldera projekta, pre ili posle igre - svejedno):
 import argparse
 import asyncio
 import logging
+import os
 import threading
 import time
 from pathlib import Path
 
+import anthropic
+
 from config import LOG_DIR
 from simsbot import DEFAULT_PORT
+from simsbot.lumi import MODEL, LumiBrain, LumiPlayer
 from simsbot.monitor import StateMonitor
 from simsbot.rules import RuleBrain
 from simsbot.server import StateServer
@@ -26,10 +31,27 @@ log = logging.getLogger("sims-bot")
 SILENCE_SECONDS = 15.0
 
 
+def make_brain(kind: str, log_dir: Path) -> RuleBrain:
+    """'lumi' (podrazumevano) ili 'rules' - testovi nikad ne zovu pravi API."""
+    if kind == "rules":
+        return RuleBrain()
+    key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    client = anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=1) if key else None
+    return LumiBrain(LumiPlayer(client, log_dir=log_dir))
+
+
+def describe_brain(brain: RuleBrain) -> str:
+    if isinstance(brain, LumiBrain):
+        if brain.player.available:
+            return f"Odluke: LUMI ({MODEL}); hitne potrebe i budjenje - pravila."
+        return f"Odluke: samo pravila ({brain.player.disabled_reason})."
+    return "Odluke: samo pravila."
+
+
 class SimsBot:
-    def __init__(self, log_dir: Path = LOG_DIR) -> None:
+    def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi") -> None:
         self.monitor = StateMonitor(log_dir)
-        self.brain = RuleBrain()
+        self.brain = make_brain(brain, log_dir)
         self._messages: list[str] = []
         self._lock = threading.Lock()
         self._latest: dict | None = None
@@ -39,8 +61,8 @@ class SimsBot:
 
     def on_state(self, payload: dict) -> dict:
         """Poziva ga HTTP nit za svako stanje iz igre. Mora biti brz."""
-        # Pravila su brza, pa se odluka vraca odmah u odgovoru. (Claude u M4
-        # ce odlucivati u pozadini, a radnja ce ici u odgovoru na sledece stanje.)
+        # Odluka pravila ide odmah u odgovoru; LUMI (Claude) razmislja u
+        # pozadini, pa njen izbor ide u odgovoru na neko od sledecih stanja.
         action, want_options, messages = self.brain.decide(payload.get("state") or {})
         with self._lock:
             self._latest = payload
@@ -87,13 +109,15 @@ async def main() -> None:
     # Mod u igri uvek gadja 8770 (bridge.py) - drugi port je samo za testove.
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=argparse.SUPPRESS)
     parser.add_argument("--log-dir", type=Path, default=LOG_DIR, help=argparse.SUPPRESS)
+    parser.add_argument("--brain", choices=("lumi", "rules"), default="lumi", help=argparse.SUPPRESS)
     args = parser.parse_args()
     port = args.port
 
-    bot = SimsBot(args.log_dir)
+    bot = SimsBot(args.log_dir, args.brain)
     server = StateServer(port, bot.on_state)
     server.start()
     log.info("Sims bot slusa na 127.0.0.1:%d. Pokreni Sims i ucitaj sejv. Ctrl+C za kraj.", port)
+    log.info(describe_brain(bot.brain))
     try:
         await bot.run()
     finally:

@@ -1,7 +1,8 @@
-"""M3: bot bira radnju prostim pravilima - gladan jede, umoran spava...
+"""Pravila: gladan jede, umoran spava, racuni se placaju...
 
-Cilj M3 nije pametna igra (to je M4, Claude), nego dokaz da Sim stvarno
-izvrsi radnju koju bot izabere. Bot bira samo iz liste koju je poslala igra.
+U M3 su pravila birala sve; od M4 bira LUMI (lumi.py), a pravila ostaju
+sigurnosna mreza za ono sto ne sme da zavisi od nje. Bot bira samo iz liste
+koju je poslala igra.
 """
 
 import random
@@ -28,7 +29,8 @@ WAKE_OTHER_NEED_BELOW = 20
 # kad ima SVE njene reci kao cele reci - "seating" nije "eat".
 NEED_KEYWORDS = {
     "bladder": [("toilet", "use")],
-    "hunger": [("snack",), ("quick", "meal"), ("meal",), ("serving",), ("eat",)],
+    # Prvo hrana koja je vec napravljena (tanjir na stolu), pa tek nova.
+    "hunger": [("consume", "food"), ("snack",), ("quick", "meal"), ("meal",), ("serving",), ("eat",)],
     "energy": [("sleep",), ("nap",)],  # danju se menja u dremku - vidi _need_groups
     "hygiene": [("shower",), ("bath",), ("bathe",), ("wash", "hands")],
     "fun": [("watch",), ("play",), ("dance",), ("listen",), ("read",), ("browse",)],
@@ -38,9 +40,9 @@ FUN_KEYWORDS = NEED_KEYWORDS["fun"]
 # Jako gladan -> pravi obrok za jednu osobu (kuvanje), a ne jos jedna uzina.
 # "1Serving" daje rec "serving"; porcija za 8 ("8Servings") daje "servings" i ne bira se.
 MEAL_BELOW = 30
-MEAL_KEYWORDS = [("cook", "serving"), ("quick", "meal"), ("eat",)]
+MEAL_KEYWORDS = [("consume", "food"), ("cook", "serving"), ("quick", "meal"), ("eat",)]
 # Radnje oko predmeta, a ne za Sima - ne zadovoljavaju nijednu potrebu.
-CHORE_WORDS = {"clean", "repair", "upgrade", "unclog", "tinker", "examine", "buy", "sell", "move"}
+CHORE_WORDS = {"clean", "repair", "replace", "upgrade", "unclog", "tinker", "examine", "buy", "sell", "move"}
 
 
 # Sim samo stoji, sedi ili drzi nesto - to je besposlica.
@@ -53,9 +55,41 @@ ESSENTIAL_WORDS = {
 # Potrebe zbog kojih sme da se prekine zabava (TV, knjiga...), i od kog praga.
 PHYSICAL_NEEDS = ("hunger", "bladder", "energy", "hygiene")
 INTERRUPT_BELOW = 35
+# Ispod ovoga telesna potreba je kriticna - resava se pre svega ostalog.
+CRITICAL_BELOW = 20
+# Kucni poslovi bez kojih igra propada, uvek pre LUMI-ja: neplaceni racuni ->
+# igra iskljuci struju, pa vodu; pokvaren vodovod -> nema kupanja ni WC-a.
+BILLS_GROUP = ("pay", "bills")
+BILLS_BLOCK_SECONDS = 600.0  # najvise jednom u 10 min, i ako opcija ostane u listi
+# Popravlja se samo vodovod - popravka elektronike sa niskom vestinom moze
+# da ubije Sima strujom.
+PLUMBING_WORDS = {"shower", "bath", "bathtub", "tub", "toilet", "sink"}
 # Ista radnja se ne bira ponovo ovoliko dugo - i ako je igra prihvati, Sim
 # mozda jos nije krenuo, a ponavljanje samo puni red.
 REPEAT_BLOCK_SECONDS = 45.0
+
+
+def is_plumbing_repair(option: dict) -> bool:
+    found = _words(option)
+    return "repair" in found and "hire" not in found and bool(found & PLUMBING_WORDS)
+
+
+def is_risky(option: dict) -> bool:
+    """Popravka/nadogradnja elektronike i slicnog - moze da ubije Sima strujom."""
+    found = _words(option)
+    return bool(found & {"repair", "upgrade", "tinker"}) and not is_plumbing_repair(option)
+
+
+def housekeeping(options: list[dict], recent: dict[str, float], now: float) -> tuple[dict | None, str]:
+    """Racuni, pa popravka vodovoda - ako postoje u listi."""
+    for option in options:
+        if all(w in words(option.get("action", "")) for w in BILLS_GROUP):
+            if now - recent.get(repeat_key(option), float("-inf")) >= BILLS_BLOCK_SECONDS:
+                return option, "racuni cekaju (inace igra iskljuci struju i vodu)"
+    for option in options:
+        if is_plumbing_repair(option):
+            return option, f"pokvaren vodovod: {option['object']}"
+    return None, ""
 
 
 def is_idle(doing: list[str] | None) -> bool:
@@ -161,11 +195,7 @@ class RuleBrain:
         if self.pending is not None or now < self.quiet_until:
             return None, True, messages
 
-        options = state.get("options")
-        if not options:
-            return None, True, messages
-
-        choice, reason = self._choose(needs, options, now, game_hour(state), physical_only=not idle)
+        choice, reason = self._pick(state, needs, state.get("options") or [], now, idle, messages)
         if choice is None:
             return None, True, messages
         self.pending, self.pending_at = choice, now
@@ -175,6 +205,39 @@ class RuleBrain:
         if not idle:
             action["interrupt"] = True  # mod prvo zaustavi zabavu, pa zada ovo
         return action, False, messages
+
+    def _pick(
+        self, state: dict, needs: dict, options: list[dict], now: float, idle: bool, messages: list[str]
+    ) -> tuple[dict | None, str]:
+        """Bira radnju iz liste. Ovde pravila; LumiBrain (M4) ovde pita LUMI."""
+        if not options:
+            return None, ""
+        if idle:
+            choice, reason = self._must_do(needs, options, now, game_hour(state))
+            if choice is not None:
+                return choice, reason
+        return self._choose(needs, options, now, game_hour(state), physical_only=not idle)
+
+    def _fresh(self, options: list[dict], now: float) -> list[dict]:
+        """Bez radnji izabranih u poslednjih REPEAT_BLOCK_SECONDS."""
+        return [o for o in options if now - self.recent.get(repeat_key(o), float("-inf")) >= REPEAT_BLOCK_SECONDS]
+
+    def _must_do(self, needs: dict, options: list[dict], now: float, hour: int | None) -> tuple[dict | None, str]:
+        """Ono sto ne ceka nikog: kriticna potreba (ako se moze resiti), pa racuni i vodovod.
+
+        Kriticna potreba koja trenutno nema resenja (npr. nema vode za tus) ne
+        blokira racune - bas oni mogu da vrate vodu.
+        """
+        fresh = self._fresh(options, now)
+        for need, value in sorted(needs.items(), key=lambda kv: kv[1]):
+            if value >= CRITICAL_BELOW:
+                break
+            if need not in PHYSICAL_NEEDS:
+                continue
+            option = find_option(fresh, self._need_groups(need, value, hour))
+            if option is not None:
+                return option, f"{need} {value}%"
+        return housekeeping(fresh, self.recent, now)
 
     def _check_confirmation(self, last: dict | None, now: float, messages: list[str]) -> None:
         if self.pending is None:
@@ -218,7 +281,7 @@ class RuleBrain:
     ) -> tuple[dict | None, str]:
         """physical_only: Sim se zabavlja - prekida se samo zbog hrane, WC-a, energije, higijene."""
         limit = INTERRUPT_BELOW if physical_only else URGENT_BELOW
-        options = [o for o in options if now - self.recent.get(repeat_key(o), float("-inf")) >= REPEAT_BLOCK_SECONDS]
+        options = self._fresh(options, now)
         for need, value in sorted(needs.items(), key=lambda kv: kv[1]):
             if value >= limit:
                 break

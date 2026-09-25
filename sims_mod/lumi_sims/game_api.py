@@ -142,6 +142,7 @@ def game_speed():
 
 SEARCH_RADIUS = 25.0        # metara oko Sima
 MAX_OBJECTS = 80            # najvise razlicitih predmeta koji se proveravaju
+MAX_FOOD_OBJECTS = 8        # tanjiri hrane se proveravaju svaki posebno, najvise ovoliko
 # Lista se pravi u delovima od ~15 ms (ticker ih zove na svakih 0.1 s), pa
 # nastavlja gde je stala. Igra ne zaseca, a lista obuhvata celu kucu - ne samo
 # predmete koje stigne za jedno merenje (tus u kupatilu, frizider u kuhinji).
@@ -311,7 +312,8 @@ class OptionScan:
     step() radi dok ne potrosi zadato vreme, pa na sledecem tiku nastavlja gde
     je stao; posle svake radnje sme da stane, pa ni frizider sa 74 radnje ne
     zaseca igru. Najblizi predmeti prvi, svaki tip predmeta samo jednom (deset
-    istih lampi = jedna provera), bez predmeta bez ijedne dozvoljene radnje.
+    istih lampi = jedna provera; tanjiri hrane ipak svaki posebno), bez
+    predmeta bez ijedne dozvoljene radnje.
 
     Svaka radnja ima id 'predmet:radnja[:stavka]' po kome se kasnije zadaje -
     igra ne cuva reference izmedju tikova.
@@ -365,16 +367,24 @@ class OptionScan:
         """Generator: jedan korak = jedna radnja jednog predmeta."""
         stats = self.stats
         seen_types = set()
+        food_seen = 0
         for distance, obj in nearby:
             if stats["checked"] >= MAX_OBJECTS:
                 return
             try:
                 kind = type(obj).__name__
-                if kind in seen_types:
-                    continue
-                seen_types.add(kind)
-                allowed = [a for a in _affordances(obj, context) if _allowed(a)]
                 name = object_name(obj)
+                if name.lower().startswith("food"):
+                    # Tanjiri hrane svaki posebno: svez obrok i prljav tanjir istog
+                    # recepta su iste vrste, a samo svez ima "pojedi".
+                    if food_seen >= MAX_FOOD_OBJECTS:
+                        continue
+                    food_seen += 1
+                elif kind in seen_types:
+                    continue
+                else:
+                    seen_types.add(kind)
+                allowed = [a for a in _affordances(obj, context) if _allowed(a)]
             except Exception:
                 continue  # predmet je nestao izmedju dva tika
             if not allowed:

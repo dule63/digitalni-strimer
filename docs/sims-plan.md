@@ -4,7 +4,9 @@ Faza sa igrom. Cilj iz feedbacka asistenta: igra iz koje dobijamo informacije, i
 **drugi bot koji igra** i šalje LUMI šta se dešava, dok ona komentariše i priča sa
 chatom.
 
-Status: **M0–M3 završeni** — bot bira radnje prostim pravilima, mod ih izvršava u igri. Sledi M4.
+Status: **M0–M3 završeni, M4 radi u igri** — odluke donosi LUMI (Claude Haiku 4.5 sa njenom
+ličnošću); pravila ostaju za hitne potrebe, buđenje, račune i pokvaren vodovod.
+Sledi: dorade M4 i druženje (Social).
 
 ---
 
@@ -103,11 +105,13 @@ odvojeni i razmenjuju malo podataka):
 - Sve beleži u `mod_logs/lumi_sims.log` (pored Mods foldera) — preko njega se debaguje.
 - Build skript kompajlira Pythonom 3.7 u `LumiSims.ts4script`.
 
-### 2. Sims bot — `src/sims/`
+### 2. Sims bot — `src/sims_bot.py`, `src/simsbot/`
 
 - Lokalni server na `127.0.0.1:8770` (8765 je avatar).
 - Za svako stanje odlučuje da li uopšte treba nova radnja:
   - Sim radi nešto dugo (spava, na poslu) i nema hitne potrebe → ne pita Claude
+  - kritična potreba (ispod 20%), prekid zabave zbog hitne potrebe, buđenje →
+    pravila iz M3, odmah
   - inače Claude (Haiku) dobija stanje i numerisanu listu i **bira iz liste** —
     ne može da izmisli nepostojeću radnju
 - Uz izbor vraća kratku **nameru** za LUMI ("idem da kuvam, umirem od gladi").
@@ -117,7 +121,7 @@ odvojeni i razmenjuju malo podataka):
   - najviše jedna odluka na ~8–10 s
   - zabranjene radnje (brisanje, varanje sa novcem, opasne radnje po Sima)
     filtriraju se u kodu, bez obzira šta Claude izabere
-- Log svake odluke u `logs/` (JSONL, kao chat).
+- Log svake odluke u `logs/sims-lumi-DATUM.jsonl` (izbor, rečenica, tokeni).
 
 ### 3. LUMI — dopuna postojećeg bota
 
@@ -148,7 +152,7 @@ Svaka faza se završava testom u igri, pa tek onda commitom.
 | **M1** | "Zdravo mod" | mod se učita, `lumi.status` ispiše potrebe aktivnog Sima, log fajl postoji — ✅ završeno (igra 1.128) |
 | **M2** | Stanje → bot | Sims bot prima stanje iz igre (bez Claude-a) — ✅ završeno |
 | **M3** | Radnje | bot bira prostim pravilima (gladan → jede) i **Sim to stvarno uradi** — ✅ završeno |
-| **M4** | Claude igra | Claude bira radnje, trošak u granicama |
+| **M4** | Claude igra | Claude bira radnje, trošak u granicama — ✅ radi u igri (~$0,25/h); sledi druženje |
 | **M5** | LUMI komentariše | namere i događaji stižu LUMI, novi OBS raspored, test strim |
 | M6 | Chat utiče (kasnije) | gledaoci predlažu radnje, imenuju Simove, glasaju o odlukama |
 
@@ -167,7 +171,7 @@ Svaka faza se završava testom u igri, pa tek onda commitom.
 
 | Stavka | Po satu |
 |---|---|
-| Sims bot (Haiku, ~2.500 tokena po odluci, ~360 odluka) | ~$1 |
+| Sims bot (Haiku 4.5, izmereno ~2.100–3.000 tokena po odluci ≈ $0,0026; najviše 240 odluka na sat) | ≤ $0,65 |
 | LUMI komentari | ~$0,10–0,30 |
 | ElevenLabs | više govora → više karaktera |
 | Simli | isto kao do sada (plaća se svaki minut) |
