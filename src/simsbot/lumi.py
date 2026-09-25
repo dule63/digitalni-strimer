@@ -48,7 +48,7 @@ PRICE_PER_MTOK = (1.00, 5.00)
 
 class LumiPick(BaseModel):
     choice: int = Field(description="The number of the chosen action from the list.")
-    thought: str = Field(description="The one short line LUMI says to chat about this choice.")
+    thought: str = Field(description="What LUMI says out loud to chat about this choice. Maximum 12 words.")
 
 
 def _needs_line(needs: dict) -> str:
@@ -139,7 +139,7 @@ class LumiPlayer:
             if picked is not None:
                 return picked
         if options and self._can_ask(now):
-            # fresh = bez skoro izabranih; popravke elektronike (strujni udar) LUMI ni ne vidi.
+            # fresh = bez skoro izabranih; opasno (popravka elektronike, pokvarena hrana) LUMI ni ne vidi.
             shown = [o for o in fresh if not is_risky(o)][:MAX_OPTIONS_SHOWN]
             if shown:
                 self._ask(state, shown, now)

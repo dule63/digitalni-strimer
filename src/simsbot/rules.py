@@ -47,6 +47,9 @@ CHORE_WORDS = {"clean", "repair", "replace", "upgrade", "unclog", "tinker", "exa
 
 # Sim samo stoji, sedi ili drzi nesto - to je besposlica.
 IDLE_WORDS = {"sim", "stand", "seating", "sit", "carry", "hold", "holdobject", "object"}
+# Stavke reda koje ne znace posao: pasivni deo trenutne radnje ('stand Passive',
+# 'watch-passive'), 'Idle ...', kratke reakcije i animacije nelagodnosti.
+QUEUE_IDLE_WORDS = {"passive", "idle", "reaction", "distress", "failure", "mixer"}
 # Radnje koje se ne prekidaju zbog druge potrebe (spavanje ima svoje budjenje).
 ESSENTIAL_WORDS = {
     "sleep", "nap", "snack", "eat", "meal", "cook", "toilet", "shower", "bath",
@@ -74,9 +77,16 @@ def is_plumbing_repair(option: dict) -> bool:
     return "repair" in found and "hire" not in found and bool(found & PLUMBING_WORDS)
 
 
+def is_spoiled_meal(option: dict) -> bool:
+    """Jelo sa pokvarenog tanjira (mod ga oznaci 'Food X (spoiled)') - Simu pozli."""
+    return {"consume", "spoiled"} <= _words(option)
+
+
 def is_risky(option: dict) -> bool:
-    """Popravka/nadogradnja elektronike i slicnog - moze da ubije Sima strujom."""
+    """Moze da naskodi Simu: popravka elektronike (struja) ili pokvarena hrana (mucnina)."""
     found = _words(option)
+    if is_spoiled_meal(option):
+        return True
     return bool(found & {"repair", "upgrade", "tinker"}) and not is_plumbing_repair(option)
 
 
@@ -92,14 +102,31 @@ def housekeeping(options: list[dict], recent: dict[str, float], now: float) -> t
     return None, ""
 
 
-def is_idle(doing: list[str] | None) -> bool:
-    """Sim stoji ili sedi i ne radi nista (ili nema radnji)."""
-    return all(words(action) <= IDLE_WORDS for action in doing or [])
+def is_idle(doing: list[str] | None, queue: list[str] | None = None) -> bool:
+    """Sim stoji ili sedi i ne radi nista - i nista ga ne ceka u redu.
+
+    Izmedju dva koraka (uzme tanjir, pa krene da jede) Sim na trenutak samo
+    stoji; tada je sledeci korak vec u redu, pa Sim nije slobodan.
+    """
+    return all(words(action) <= IDLE_WORDS for action in doing or []) and not queue_busy(queue)
 
 
-def is_interruptible(doing: list[str] | None) -> bool:
-    """Sim se zabavlja (TV, knjiga...) - to sme da se prekine zbog hitne potrebe."""
-    return not any(words(action) & ESSENTIAL_WORDS for action in doing or [])
+def queue_busy(queue: list[str] | None) -> bool:
+    """U redu ceka prava radnja (ne pasivni deo trenutne, stajanje ili kratka reakcija)."""
+    for item in queue or []:
+        found = words(item)
+        if found & QUEUE_IDLE_WORDS or found <= IDLE_WORDS:
+            continue
+        return True
+    return False
+
+
+def is_interruptible(doing: list[str] | None, queue: list[str] | None = None) -> bool:
+    """Sim se zabavlja (TV, knjiga...) - to sme da se prekine zbog hitne potrebe.
+
+    Ni ono sto ceka u redu ne sme biti vazno (npr. 'Food Eat Active' - krece da jede).
+    """
+    return not any(words(action) & ESSENTIAL_WORDS for action in (doing or []) + (queue or []))
 
 
 def words(text: str) -> set[str]:
@@ -113,7 +140,9 @@ def _words(option: dict) -> set[str]:
 
 def _matches(option: dict, group: tuple[str, ...]) -> bool:
     found = _words(option)
-    return not (found & CHORE_WORDS) and all(w in found for w in group)
+    if found & CHORE_WORDS or is_spoiled_meal(option):
+        return False
+    return all(w in found for w in group)
 
 
 def find_option(options: list[dict], groups: list[tuple[str, ...]]) -> dict | None:
@@ -182,15 +211,16 @@ class RuleBrain:
             return wake, False, messages
 
         doing = state.get("doing")
+        queue = state.get("queue")
         needs = state.get("needs") or {}
-        idle = is_idle(doing)
+        idle = is_idle(doing, queue)
         if idle:
             if self.idle_since is None:
                 self.idle_since = now
         else:
             self.idle_since = None
             urgent = any(needs.get(n, 100) < INTERRUPT_BELOW for n in PHYSICAL_NEEDS)
-            if not (urgent and is_interruptible(doing)):
+            if not (urgent and is_interruptible(doing, queue)):
                 return None, False, messages
         if self.pending is not None or now < self.quiet_until:
             return None, True, messages

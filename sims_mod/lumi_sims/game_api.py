@@ -288,6 +288,26 @@ def _picked_name(picked_ids):
     return "#%s" % item_id
 
 
+def food_tags(obj):
+    """Oznake tanjira iz stanja predmeta: ['empty plate'], ['spoiled'], ['stale'] ili [].
+
+    Igra ih drzi u state_component._states (provereno sa lumi.inspect):
+    Freshness = Freshness_Fresh/_Stale/_Spoiled, Consumable = Consumable_Empty.
+    """
+    comp = getattr(obj, "state_component", None)
+    table = getattr(comp, "_states", None) if comp is not None else None
+    if not isinstance(table, dict):
+        return []
+    values = {getattr(s, "__name__", str(s)): getattr(v, "__name__", str(v)) for s, v in table.items()}
+    if values.get("Consumable", "").endswith("_Empty"):
+        return ["empty plate"]  # svezina praznog tanjira nije bitna
+    freshness = values.get("Freshness", "")
+    for tag in ("Spoiled", "Stale"):
+        if freshness.endswith("_" + tag):
+            return [tag.lower()]
+    return []
+
+
 def _nearby_objects(sim):
     """(udaljenost, predmet) za vidljive predmete oko Sima, najblizi prvi."""
     nearby = []
@@ -380,6 +400,9 @@ class OptionScan:
                     if food_seen >= MAX_FOOD_OBJECTS:
                         continue
                     food_seen += 1
+                    tags = food_tags(obj)
+                    if tags:
+                        name = "%s (%s)" % (name, ", ".join(tags))  # npr. 'Food Cereal (spoiled)'
                 elif kind in seen_types:
                     continue
                 else:
@@ -765,6 +788,60 @@ def answer_dialog(dialog, response_id):
     return True, "respond"
 
 
+def object_details(obj):
+    """Dijagnostika: stanja predmeta (npr. svezina hrane), statistike i komponente.
+
+    Nazivi atributa se razlikuju po verzijama igre, pa se sve cita oprezno -
+    cilj je da iz loga vidimo gde igra drzi ono sto nam treba.
+    """
+    details = {"type": type(obj).__name__}
+    try:
+        details["attrs"] = sorted(k for k in dir(obj) if any(
+            w in k.lower() for w in ("fresh", "spoil", "consum", "serving", "state", "commodit")))[:40]
+    except Exception as exc:
+        details["attrs"] = "GRESKA: %s" % exc
+
+    comp = getattr(obj, "state_component", None)
+    if comp is not None:
+        states = {}
+        for attr in ("_states", "_state_values", "states"):
+            table = getattr(comp, attr, None)
+            if isinstance(table, dict):
+                try:
+                    for state, value in table.items():
+                        states[getattr(state, "__name__", str(state))[:60]] = getattr(value, "__name__", str(value))[:60]
+                except Exception as exc:
+                    states["GRESKA"] = str(exc)
+                details["states_from"] = attr
+                break
+        details["states"] = states
+        details["state_component_attrs"] = sorted(k for k in dir(comp) if not k.startswith("__"))[:40]
+
+    tracker = getattr(obj, "commodity_tracker", None)
+    if tracker is not None:
+        values = {}
+        for method in ("get_all_commodities", "all_statistics", "__iter__"):
+            getter = getattr(tracker, method, None)
+            if not callable(getter):
+                continue
+            try:
+                for stat in getter():
+                    value = stat.get_value() if hasattr(stat, "get_value") else getattr(stat, "value", None)
+                    values[type(stat).__name__[:60]] = round(float(value), 1) if value is not None else None
+                details["commodities_from"] = method
+            except Exception as exc:
+                values["GRESKA " + method] = str(exc)[:100]
+                continue
+            break
+        details["commodities"] = values
+
+    try:
+        details["components"] = [type(c).__name__ for c in getattr(obj, "components", ())][:30]
+    except Exception as exc:
+        details["components"] = "GRESKA: %s" % exc
+    return details
+
+
 def inspect_object(sim_info, word):
     """Dijagnostika: sve radnje najblizeg predmeta ciji naziv sadrzi rec.
 
@@ -789,7 +866,10 @@ def inspect_object(sim_info, word):
     matches.sort(key=lambda pair: pair[0])
     obj = matches[0][1]
 
-    report = []
+    # Stanja do 8 najblizih takvih predmeta (npr. svi tanjiri: svez/pokvaren/prljav),
+    # pa radnje samo najblizeg.
+    report = [{"object": object_name(o), "id": o.id, "distance": round(d, 1), "details": object_details(o)}
+              for d, o in matches[:8]]
     for affordance in _affordances(obj, context):
         entry = {
             "name": affordance.__name__,
