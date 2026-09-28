@@ -900,3 +900,140 @@ def inspect_object(sim_info, word):
                 entry["pairs"].append(item)
         report.append(entry)
     return object_name(obj), report
+
+
+# ---------------------------------------------------------------- istrazivanje (lumi.catalog)
+#
+# Samo cita: sta sve postoji u OVOJ instalaciji igre (paketi, karijere,
+# vestine, mesta...), sta nudi telefon aktivnog Sima i koji placevi postoje.
+# Sluzi za plan - ne menja nista u igri.
+
+# Vrste podesavanja (tuning) cija se imena upisuju cela; ostale samo prebrojane.
+CATALOG_NAMED_TYPES = (
+    "CAREER", "CAREER_TRACK", "ASPIRATION", "ASPIRATION_TRACK", "TRAIT", "VENUE", "RECIPE",
+    "ZONE_MODIFIER", "HOLIDAY_DEFINITION", "HOLIDAY_TRADITION", "WHIM", "CLUB_SEED",
+    "SICKNESS", "LOT_DECORATION", "SOCIAL_GROUP", "AWAY_ACTION", "REWARD",
+)
+CATALOG_MAX_NAMES = 3000
+
+
+def _tuning_classes(type_value):
+    manager = services.get_instance_manager(type_value)
+    if manager is None:
+        return []
+    table = getattr(manager, "types", None)
+    if isinstance(table, dict):
+        return list(table.values())
+    getter = getattr(manager, "get_ordered_types", None)
+    return list(getter()) if callable(getter) else []
+
+
+def _proto_fields(proto, depth=0):
+    """Protobuf poruka -> recnik prostih polja (za placeve u svetu)."""
+    out = {}
+    try:
+        for field, value in proto.ListFields():
+            if isinstance(value, (int, float, str, bool)):
+                out[field.name] = value
+            elif depth < 1 and hasattr(value, "ListFields"):
+                out[field.name] = _proto_fields(value, depth + 1)
+    except Exception as exc:
+        out["GRESKA"] = str(exc)[:100]
+    return out
+
+
+def catalog(sim_info):
+    """Recnik sa svim sto igra ima; svaki deo posebno, greska jednog ne rusi ostale."""
+    result = {"errors": {}}
+
+    def part(key, fn):
+        try:
+            result[key] = fn()
+        except Exception as exc:
+            result["errors"][key] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+
+    def packs():
+        import sims4.common
+        return sorted(getattr(p, "name", str(p)) for p in sims4.common.get_available_packs())
+
+    def tuning():
+        counts, names = {}, {}
+        for type_name in sorted(n for n in dir(Types) if n.isupper()):
+            try:
+                classes = _tuning_classes(getattr(Types, type_name))
+            except Exception:
+                continue
+            if not classes:
+                continue
+            counts[type_name] = len(classes)
+            if type_name in CATALOG_NAMED_TYPES:
+                names[type_name] = sorted(c.__name__ for c in classes)[:CATALOG_MAX_NAMES]
+        return {"counts": counts, "names": names}
+
+    def skills():
+        found = []
+        for cls in _tuning_classes(Types.STATISTIC):
+            name = cls.__name__
+            if "skill" in name.lower():
+                found.append({"name": name, "max_level": getattr(cls, "max_level", None)})
+        return sorted(found, key=lambda s: s["name"])
+
+    def phone():
+        sim = sim_info.get_sim_instance()
+        if sim is None:
+            return "Sim nije na lotu"
+        context = _context(sim)
+        rows = []
+        for aop in sim.potential_phone_interactions(context):
+            affordance = getattr(aop, "affordance", None)
+            row = {"name": getattr(affordance, "__name__", repr(aop))[:80],
+                   "picker": bool(affordance is not None and needs_player_choice(affordance))}
+            try:
+                test = aop.test(context)
+                row["ok"] = bool(test)
+                if not test:
+                    row["why"] = str(getattr(test, "reason", test))[:120]
+            except Exception as exc:
+                row["ok"], row["why"] = False, "GRESKA: %s" % str(exc)[:100]
+            rows.append(row)
+        return sorted(rows, key=lambda r: r["name"])
+
+    def world():
+        persistence = services.get_persistence_service()
+        zones = []
+        for proto in persistence.zone_proto_buffs_gen():
+            zones.append(_proto_fields(proto))
+            if len(zones) >= 300:
+                break
+        current = services.current_zone()
+        venue_service = services.venue_service()
+        active_venue = getattr(venue_service, "active_venue", None)
+        return {"current_zone_id": getattr(current, "id", None),
+                "active_venue": type(active_venue).__name__ if active_venue is not None else None,
+                "zones": zones}
+
+    def household():
+        home = sim_info.household
+        members = [{"name": sim_name(s), "age": str(getattr(s, "age", "?")),
+                    "career": [type(c).__name__ for c in getattr(getattr(s, "career_tracker", None), "careers", {}).values()]
+                    if getattr(s, "career_tracker", None) is not None else []}
+                   for s in home.sim_info_gen()]
+        return {"funds": home.funds.money, "home_zone_id": getattr(home, "home_zone_id", None),
+                "members": members}
+
+    def sims_here():
+        rows = []
+        for other in services.sim_info_manager().instanced_sims_gen():
+            info = other.sim_info
+            rows.append({"name": sim_name(info), "age": str(getattr(info, "age", "?")),
+                         "in_household": info.household is sim_info.household})
+        return rows
+
+    part("packs", packs)
+    part("tuning", tuning)
+    part("skills", skills)
+    part("phone", phone)
+    part("world", world)
+    part("household", household)
+    part("sims_on_lot", sims_here)
+    return result

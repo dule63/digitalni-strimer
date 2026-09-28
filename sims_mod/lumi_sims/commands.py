@@ -154,3 +154,29 @@ def lumi_reload(_connection=None):
     except Exception:
         log.exception("lumi.reload nije uspeo.")
         output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
+
+
+@sims4.commands.Command("lumi.catalog", command_type=sims4.commands.CommandType.Live)
+def lumi_catalog(_connection=None):
+    """Istrazivanje: sta sve postoji u ovoj igri -> mod_logs/lumi_catalog.json (traje par sekundi)."""
+    import os
+
+    from . import game_api
+
+    output = sims4.commands.CheatOutput(_connection)
+    try:
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            output("LUMI: nema aktivnog Sima.")
+            return
+        data = game_api.catalog(sim_info)
+        path = os.path.join(os.path.dirname(log.path()), "lumi_catalog.json")
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=1, default=str)
+        counts = (data.get("tuning") or {}).get("counts", {})
+        output("LUMI: katalog upisan (%d vrsta podesavanja, gresaka: %d) -> %s" % (
+            len(counts), len(data["errors"]), path))
+        log.info("lumi.catalog: %s; greske: %s", path, data["errors"])
+    except Exception:
+        log.exception("lumi.catalog nije uspeo.")
+        output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")

@@ -45,6 +45,7 @@ Ctrl+Shift+C otvara konzolu:
 | `lumi.do <broj>` | zada radnju broj N iz poslednjeg `lumi.options` — proba bez bota |
 | `lumi.inspect <reč>` | dijagnostika: u log upiše sve radnje najbližeg predmeta (npr. `lumi.inspect fridge`) |
 | `lumi.reload` | učita novu verziju moda bez izlaska iz igre (posle `build.py --install`) |
+| `lumi.catalog` | istraživanje: šta sve postoji u igri (paketi, karijere, veštine, mesta, telefon, placevi) → `mod_logs/lumi_catalog.json` |
 
 ## Sims bot
 

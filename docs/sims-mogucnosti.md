@@ -174,6 +174,70 @@ filtriramo popravku elektronike i pokvarenu hranu.
 
 ## Dodatak — tačni spiskovi iz ove instalacije
 
-Popunjava se iz `mod_logs/lumi_catalog.json` (komanda `lumi.catalog` u igri):
-paketi, broj radnji u igri, karijere, veštine, aspiracije, osobine, mesta, recepti,
-lot osobine, Andrewov telefon (šta nudi i šta je blokirano) i placevi u svetu.
+Iz `mod_logs/lumi_catalog.json` (komanda `lumi.catalog` u igri, 2026-09-28, bez
+grešaka). Ponovo pokrenuti posle zakrpe igre.
+
+**Paketi:** samo `BASE_GAME`.
+
+**Veličina igre (broj podešavanja):** 8.242 radnje (interakcije) · 1.927 predmeta ·
+2.310 recepata (sa varijantama) · 693 osobine · 642 aspiracije u 38 staza · 638
+želja/strahova · 4.691 raspoloženja (buff) · 315 situacija · 294 događaja (drama
+node) · 46 karijera u 70 staza · 18 vrsta mesta · 18 lot osobina.
+
+**Karijere:**
+- odrasli: Astronaut, Athletic, Business, Criminal, Culinary, Entertainer, Painter,
+  SecretAgent, StyleInfluencer, TechGuru, Writer; Freelancer (Artist, Programmer,
+  Writer, bez agencije); part-time: Babysitter, Barista, FastFood, ManualLabor,
+  Retail;
+- tinejdžer: **HighSchool** (Andrew) + part-time Babysitter, Barista, FastFood,
+  ManualLabor, Retail;
+- dete: GradeSchool; ostalo su NPC poslovi (poštar, policija, majstor, Grim Reaper…).
+
+**Veštine (sa najvišim nivoom):** Charisma, Comedy, Fishing, Gardening, Gourmet i
+Homestyle Cooking, Guitar, Handiness, Logic, Mischief, Painting, Piano, Programming,
+Rocket Science, Video Gaming, Violin, Writing, Bartending (= Mixology), Fitness (10);
+Photography (5); u podešavanjima i FlowerArranging, Knitting, Papercraft, Archery,
+DivingBoard (verovatno bez predmeta u osnovnoj igri — proveriti na terenu). Dete:
+Creativity, Mental, Motor, Social; malo dete: Communication, Imagination, Movement,
+Potty, Thinking; infant: motorika i društvenost (skrivene).
+
+**Aspiracije (staze):** Athletic, Creativity (A–C), Deviance (A, B, Heartbreaker),
+Family (A, B), Food (A, B, Grilled Cheese), Fortune (A, B), Knowledge (A–C), Love
+(A, B), Nature (A–C), Popularity (A–C, Friendly Neighbor), Sticky Fingers; dečije
+(Mental, Motor, Social) i izazovi (Positivity, događaji).
+
+**Vrste mesta:** residential, park, ForestPark (nacionalni park), Playground, pool,
+beach, gym, library, museum, bar, lounge, club (noćni klub), generic,
+VisitorsAllowed, wedding, rentable_vacation, skrivena: HiddenCave (Forgotten
+Grotto), HiddenGlade (Sylvan Glade).
+
+**Lot osobine:** BurglarTime, ClothingOptional, Convivial, FreshAir, GreatAcoustics,
+HighSpeedInternet, Homey, NaturalLight, NoTrespassing, OffTheGrid, ScienceLair,
+Teen Hang Out (+ skrivene za struju/bojler i događaje).
+
+**Svet (sejv):** 59 placeva u 3 sveta (Willow Creek, Oasis Springs, Newcrest), svaki
+sa imenom, opisom na engleskom i brojem soba/kupatila; **50 je praznih**
+(`household_id = 0`) — kandidati za selidbu. Andrew živi u **Crick Cabana** (Willow
+Creek, 2 spavaće sobe, 1 kupatilo). Javna mesta npr. Willow Creek Archive, Movers &
+Shakers, The Blue Velvet, Municipal Muses, Magnolia Blossom, Sylvan Glade, Forgotten
+Grotto. Cena placa nije u ovim podacima (S6).
+
+**Andrewov telefon (109 radnji):**
+- dozvoljeno sada (11): plaćanje računa (`phone_PayBills`), pozovi na događaj
+  (`phone_Picker_InviteTo_NEW` — picker), organizuj događaj (`phone_PlanEvent`),
+  igrice, slobodan dan u školi, fotografija/selfi, iseljenje (`phone_MoveOut`),
+  policija (provalnik), vatrogasci;
+- blokirano po uzrastu (igra sama): izlazak na sastanak za odrasle, pregovori o
+  povišici, dečiji posao;
+- blokirano jer **struja nije plaćena**: pregledanje weba, traženje posla
+  (`phone_JoinCareer`), usluge i usvajanje — računi su opet neplaćeni;
+- pickeri bez izbora: poziv u goste, ćaskanje, poruka, šaljivi poziv —
+  „This picker SI has no valid choices": **Andrew ne poznaje nikoga** (zato je
+  Social stalno 0).
+
+**Simovi u blizini (instancirani):** Mortimer Goth, Katie Goth, Nancy Landgraab, Rez
+Ely, Zach Guzman, Carlo McClellan — mete za upoznavanje (S3).
+
+**Pouka za plan:** testovi igre već sprovode „šta Sim može sada" (uzrast, struja,
+posao, poznanici) i daju razlog na engleskom — LUMI može da dobije i razlog zašto
+nešto ne može (npr. „prvo plati struju", „prvo upoznaj nekoga").
