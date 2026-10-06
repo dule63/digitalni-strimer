@@ -14,7 +14,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 DIST = os.path.join(REPO, "sims_mod", "dist")
-MARKER = "SEND_EVERY_SECONDS = 2.5"
+MARKER = "SEND_EVERY_SECONDS = 9.5"
 
 
 def prepare(case):
@@ -32,7 +32,7 @@ def prepare(case):
     shutil.copytree(os.path.join(DIST, "pyc", "lumi_sims"), dev)  # copy2 - cuva vremena kao build.py
     built_ticker = os.path.getmtime(os.path.join(dev, "ticker.pyc"))
     src = open(os.path.join(REPO, "sims_mod", "lumi_sims", "ticker.py"), encoding="utf-8").read()
-    changed = src.replace("SEND_EVERY_SECONDS = 5.0", MARKER)
+    changed = src.replace("SEND_EVERY_SECONDS = 2.5", MARKER)
     assert changed != src
     tmp = os.path.join(root, "ticker_new.py")
     open(tmp, "w", encoding="utf-8").write(changed)
@@ -84,10 +84,10 @@ def child(sims, script):
 
 
 EXPECT = {
-    "bez kopije": {"send_every": 5.0, "log_says_newer": False},
-    "isti build": {"send_every": 5.0, "log_says_newer": False},
-    "starija kopija": {"send_every": 5.0, "log_says_newer": False},
-    "novija kopija": {"send_every": 2.5, "log_says_newer": True, "log_reloaded": True},
+    "bez kopije": {"send_every": 2.5, "log_says_newer": False},
+    "isti build": {"send_every": 2.5, "log_says_newer": False},
+    "starija kopija": {"send_every": 2.5, "log_says_newer": False},
+    "novija kopija": {"send_every": 9.5, "log_says_newer": True, "log_reloaded": True},
 }
 COMMON = {"version": "0.3.1", "alarms_at_start": 0, "alarms_after_zone": 1,
           "alarm_owner_is_ticker": True, "status_ok": True, "log_errors": 0}

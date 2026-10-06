@@ -73,6 +73,7 @@ class SimsBot:
         reply = {"ok": True, "action": None, "want_options": want_options}
         if isinstance(self.brain, LumiLead):
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
+            reply["speed"] = self.brain.speed(payload.get("state") or {})
         else:
             reply["action"] = result
         return reply

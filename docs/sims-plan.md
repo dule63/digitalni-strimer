@@ -297,6 +297,9 @@ svoj život.
 - **Šporet po razlici veštine i recepta.** Šansa za požar zavisi od toga koliko je
   veština iznad nivoa recepta (isti nivo ~6%, +1 ~2%, +2 ~1%), pa mod uz svaki
   recept šalje potreban nivo (`Recipe.required_skill_level` [kod]).
+- **Brzina kao kad igra čovek.** Potez traje ~10 s stvarnog vremena, što je na brzini 3
+  skoro sat u igri. Zato LUMI drži brzinu 2 dok je Sim budan i kod kuće, a san i
+  školu premota na brzini 3; mod šalje stanje na ~2,5 s.
 - **Bot nestane → pauza.** Ako je bot bio povezan pa nestao duže od 60 s, mod
   pauzira igru i nastavlja je kad se bot vrati — Sim ne živi sam satima.
 

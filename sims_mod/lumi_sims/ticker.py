@@ -15,7 +15,9 @@ import time
 from . import VERSION, game_api, log, snapshot
 from .bridge import BotBridge
 
-SEND_EVERY_SECONDS = 5.0
+# Stanje ide botu na ovoliko stvarnih sekundi. Krace = LUMI brze reaguje (od
+# trenutka kad nesto treba odluciti do njene radnje prodju dva slanja + njen odgovor).
+SEND_EVERY_SECONDS = 2.5
 # Lista radnji se pravi u delovima na svakih 0.1 s stvarnog vremena (game_api.OptionScan).
 SCAN_EVERY_SECONDS = 0.1
 # Sta bot sme da prekine. Za sada samo spavanje - da ume da probudi Sima.
@@ -189,6 +191,7 @@ class Ticker:
         if not reply:
             return
         self.want_options = bool(reply.get("want_options", True))
+        self._set_speed(reply.get("speed"))
         actions = reply.get("actions")
         if actions:
             self.run_batch(reply.get("batch"), actions)
@@ -196,6 +199,16 @@ class Ticker:
         action = reply.get("action")
         if action:
             self._run(action)
+
+    def _set_speed(self, speed):
+        """LUMI upravlja brzinom kao igrac: sporije dok je Sim budan, brze dok spava ili je u skoli."""
+        if not speed:
+            return
+        try:
+            if game_api.set_game_speed(speed):
+                log.info("Brzina igre: %s (zadala LUMI).", speed)
+        except Exception:
+            log.exception("Brzina igre nije promenjena.")
 
     def _run(self, action):
         if action.get("cancel"):

@@ -49,7 +49,7 @@ Ctrl+Shift+C otvara konzolu:
 
 ## Sims bot
 
-Dok se igra, mod na svakih ~5 s šalje stanje Sims botu na `127.0.0.1:8770`
+Dok se igra, mod na svakih ~2,5 s šalje stanje Sims botu na `127.0.0.1:8770`
 (iz pozadinske niti - igra ne čeka). Bot se pokreće posebno, pre ili posle igre:
 
 ```bash
@@ -57,6 +57,11 @@ Dok se igra, mod na svakih ~5 s šalje stanje Sims botu na `127.0.0.1:8770`
 ```
 
 Dok je igra pauzirana, vreme u igri stoji, pa ni mod ne šalje ništa.
+
+**Brzina igre.** Kad igra LUMI, brzinom upravlja ona, kao igrač: brzina 2 dok je Sim
+budan i kod kuće, brzina 3 dok spava ili je u školi/na poslu (igra to sama premota).
+Pauziranu igru mod ne pokreće. Ako ručno promeniš brzinu, mod je vrati pri sledećem
+odgovoru bota; za ručno igranje ukucaj `lumi.pause`.
 
 **Bot nestane → pauza.** Ako je bot bio povezan pa nestao (ugašen, pao) duže od
 60 s, mod sam pauzira igru i prikaže obaveštenje, da Sim ne živi sam satima. Dok

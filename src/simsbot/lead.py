@@ -291,6 +291,10 @@ def build_turn_prompt(state: dict, shown: list[dict], history: list[dict], strin
 # ---------------------------------------------------------------- LUMI vodi
 
 HISTORY_SIZE = 6          # njeni poslednji potezi idu u pitanje (kontinuitet, bez ponavljanja)
+# Brzina igre, kao kad igra covek: dok je Sim budan i kod kuce igra se sporije
+# (na brzini 3 njen potez od ~10 s kasni skoro sat u igri), a san i skola se premotaju.
+AWAKE_SPEED = "SPEED2"
+AWAY_SPEED = "SPEED3"
 MAX_STEPS = 3
 MAX_OPTIONS_SHOWN = 80    # lista iz igre ima ~50-70 stavki
 # Kad Sim sam nesto zapocne: koliko to mora da traje da bi LUMI bila pitana, i
@@ -415,6 +419,13 @@ class LumiLead:
         self.player.ask(prompt, moment.shown, state.get("time"), now)
         self.asked = {"moment": moment, "happened": happened}
         return None, want_options, messages
+
+    def speed(self, state: dict) -> str | None:
+        """Brzina koju mod treba da drzi (pauziranu igru ne dira)."""
+        if not state.get("game_running"):
+            return None
+        away = sleeping(state.get("doing")) is not None or any(job.get("at_work") for job in state.get("jobs") or [])
+        return AWAY_SPEED if away else AWAKE_SPEED
 
     # ------------------------------------------------------------ zasto je na potezu
 

@@ -118,6 +118,25 @@ fg.BLOCKED_BY_GAME.discard(5011)
 T._handle_reply({"ok": True, "action": {"id": by_action["bed Sleep"], "reason": "stari nacin"}})
 check("jedna radnja i dalje radi po starom", fg.PUSHED[-1][0], "bed_Sleep")
 
+print("\n== LUMI upravlja brzinom igre ==")
+fg.GAME["speed"] = "SPEED3"
+T._handle_reply({"ok": True, "speed": "SPEED2"})
+check("budan i kod kuce: brzina 2", fg.GAME["speed"], "SPEED2")
+T._handle_reply({"ok": True, "speed": "SPEED3"})
+check("spava ili je u skoli: brzina 3", fg.GAME["speed"], "SPEED3")
+fg.GAME["speed"] = "SUPER_SPEED3"
+T._handle_reply({"ok": True, "speed": "SPEED3"})
+check("igra vec premotava san: ne dira", fg.GAME["speed"], "SUPER_SPEED3")
+fg.GAME["speed"] = "PAUSED"
+T._handle_reply({"ok": True, "speed": "SPEED2"})
+check("pauziranu igru ne pokrece", fg.GAME["speed"], "PAUSED")
+fg.GAME["speed"] = "NORMAL"
+T._handle_reply({"ok": True, "speed": "WARP9"})
+T._handle_reply({"ok": True})
+check("nepoznata brzina ili bez nje: nista", fg.GAME["speed"], "NORMAL")
+log_text = open(os.path.join(root, "The Sims 4", "mod_logs", "lumi_sims.log"), encoding="utf-8").read()
+check("u logu samo kad se brzina promeni", log_text.count("Brzina igre:"), 2)
+
 print("\n== bot nestane -> pauza, vrati se -> nastavak ==")
 ticker.BOT_LOST_PAUSE_SECONDS = 0.05
 ticker.PROBE_EVERY_SECONDS = 0.0

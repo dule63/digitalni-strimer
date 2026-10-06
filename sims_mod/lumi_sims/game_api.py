@@ -251,6 +251,24 @@ def resume_game(speed=None):
     return True
 
 
+def set_game_speed(name):
+    """Zadaje brzinu igre ('NORMAL', 'SPEED2', 'SPEED3'). True ako je promenjena.
+
+    Pauziranu igru ne dira (pauzirao ju je igrac ili mod). Kad se trazi brzina 3,
+    a igra je vec u svom ubrzanju dok svi spavaju (SUPER_SPEED3), ostaje tako.
+    """
+    from clock import ClockSpeedMode
+
+    if name not in PLAY_SPEEDS:
+        return False
+    service = services.game_clock_service()
+    current = getattr(service.clock_speed, "name", str(service.clock_speed))
+    if current == "PAUSED" or current == name or (name == "SPEED3" and current == "SUPER_SPEED3"):
+        return False
+    service.set_clock_speed(getattr(ClockSpeedMode, name))
+    return True
+
+
 def notify(title, text):
     """Obavestenje u igri (gore desno), kao u S4CL. Bez njega mod radi isto."""
     from sims4.localization import LocalizationHelperTuning

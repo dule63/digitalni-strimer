@@ -378,5 +378,15 @@ check("odgovor modu: radnje redom + lista se trazi stalno", ([a["id"] for a in r
       (["2:20:0", "3:30"], 1, True, True))
 check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-4-5): svaki potez je njen - prvo kaze, pa uradi.")
 
+print("\n== brzina igre, kao kad igra covek ==")
+check("budan kod kuce: brzina 2", reply["speed"], "SPEED2")
+later(20)
+check("spava: brzina 3", bot.on_state({"state": state(doing=["bed sleep", "generic Bed Sleep"], options=None)})["speed"], "SPEED3")
+check("dremka takodje", bot.brain.speed(state(doing=["sofa Nap"])), "SPEED3")
+check("u skoli: brzina 3", bot.brain.speed(state(doing=[], jobs=school(at_work=True, work_time=True))), "SPEED3")
+check("igra u meniju: nista", bot.brain.speed({"game_running": False}), None)
+rules_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+check("pravila ne diraju brzinu", "speed" in rules_bot.on_state({"state": state()}), False)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
