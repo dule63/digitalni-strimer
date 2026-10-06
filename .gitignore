@@ -33,3 +33,6 @@ Thumbs.db
 
 # Sims mod - napravljen fajl (pravi ga sims_mod/build.py)
 sims_mod/dist/
+
+# Kes tekstova igre (src/simsbot/strings.py)
+cache/

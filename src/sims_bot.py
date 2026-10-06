@@ -18,12 +18,13 @@ from pathlib import Path
 
 import anthropic
 
-from config import LOG_DIR
+from config import LOG_DIR, REPO_ROOT
 from simsbot import DEFAULT_PORT
 from simsbot.lumi import MODEL, LumiBrain, LumiPlayer
 from simsbot.monitor import StateMonitor
 from simsbot.rules import RuleBrain
 from simsbot.server import StateServer
+from simsbot.strings import GameStrings
 
 log = logging.getLogger("sims-bot")
 
@@ -31,13 +32,13 @@ log = logging.getLogger("sims-bot")
 SILENCE_SECONDS = 15.0
 
 
-def make_brain(kind: str, log_dir: Path) -> RuleBrain:
+def make_brain(kind: str, log_dir: Path, strings: GameStrings | None = None) -> RuleBrain:
     """'lumi' (podrazumevano) ili 'rules' - testovi nikad ne zovu pravi API."""
     if kind == "rules":
         return RuleBrain()
     key = os.getenv("ANTHROPIC_API_KEY", "").strip()
     client = anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=1) if key else None
-    return LumiBrain(LumiPlayer(client, log_dir=log_dir))
+    return LumiBrain(LumiPlayer(client, log_dir=log_dir, strings=strings))
 
 
 def describe_brain(brain: RuleBrain) -> str:
@@ -49,9 +50,9 @@ def describe_brain(brain: RuleBrain) -> str:
 
 
 class SimsBot:
-    def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi") -> None:
-        self.monitor = StateMonitor(log_dir)
-        self.brain = make_brain(brain, log_dir)
+    def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi", strings: GameStrings | None = None) -> None:
+        self.monitor = StateMonitor(log_dir, strings)
+        self.brain = make_brain(brain, log_dir, strings)
         self._messages: list[str] = []
         self._lock = threading.Lock()
         self._latest: dict | None = None
@@ -113,7 +114,9 @@ async def main() -> None:
     args = parser.parse_args()
     port = args.port
 
-    bot = SimsBot(args.log_dir, args.brain)
+    strings = GameStrings(REPO_ROOT / "cache")
+    log.info("Tekstovi igre: %d (prava imena radnji, predmeta i prozora).", len(strings.strings))
+    bot = SimsBot(args.log_dir, args.brain, strings)
     server = StateServer(port, bot.on_state)
     server.start()
     log.info("Sims bot slusa na 127.0.0.1:%d. Pokreni Sims i ucitaj sejv. Ctrl+C za kraj.", port)

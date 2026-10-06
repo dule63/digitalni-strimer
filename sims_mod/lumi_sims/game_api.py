@@ -121,6 +121,35 @@ def household_members(sim_info):
     return [sim_name(member) for member in household.sim_info_gen()]
 
 
+SKILL_PREFIXES = ("statistic_Skill_AdultMajor_", "statistic_Skill_AdultMinor_", "statistic_Skill_")
+
+
+def skills(sim_info):
+    """{'HomestyleCooking': 2, ...} - vestine od nivoa 1 navise."""
+    all_skills = getattr(sim_info, "all_skills", None)
+    if callable(all_skills):
+        stats = list(all_skills())
+    else:
+        stats = [s for s in (getattr(sim_info, "commodity_tracker", None) or []) if getattr(s, "is_skill", False)]
+    result = {}
+    for stat in stats:
+        stat_type = getattr(stat, "stat_type", type(stat))
+        name = _clean_name(getattr(stat_type, "__name__", str(stat_type)), SKILL_PREFIXES).replace(" ", "")
+        level = int(stat.get_user_value())
+        if level > 0:
+            result[name] = level
+    return result
+
+
+def fire_count():
+    """Koliko vatri sada gori (predmeti izvedeni iz klase Fire iz igre)."""
+    count = 0
+    for obj in services.object_manager().get_all():
+        if any(cls.__name__ == "Fire" for cls in type(obj).__mro__):
+            count += 1
+    return count
+
+
 def game_time():
     """('14:05', dan) po vremenu u igri."""
     now = services.time_service().sim_now
@@ -263,8 +292,21 @@ def _picked_ids(pair):
     return params.get("picked_item_ids") or ()
 
 
+def _pair_row(pair):
+    """Red pickera koji nosi stavka podmenija, ili None.
+
+    Za "...PieMenu" radnje igra za svaki red pravi posebnu radnju
+    (_PickerPieMenuProxyInteraction) i u nju upise red kao picker_row_data [kod igre].
+    """
+    return getattr(getattr(pair, "affordance", None), "picker_row_data", None)
+
+
 def _pair_choice(pair):
     """Ime izabrane stavke podmenija ako je igra negde pamti, inace None."""
+    row = _pair_row(pair)
+    tag = getattr(row, "tag", None)
+    if tag is not None and hasattr(tag, "__name__"):
+        return _clean_name(tag.__name__, ("recipe_",))  # npr. 'Food Snack Chips'
     params = getattr(pair, "interaction_parameters", None) or {}
     for key in ("recipe", "picked_recipe", "chosen_recipe"):
         value = params.get(key) or getattr(pair, key, None)
@@ -306,6 +348,18 @@ def food_tags(obj):
         if freshness.endswith("_" + tag):
             return [tag.lower()]
     return []
+
+
+def object_name_key(obj):
+    """Kljuc engleskog imena predmeta iz kataloga (GameObject.catalog_name)."""
+    for owner, attr in ((obj, "catalog_name"), (getattr(obj, "definition", None), "catalog_name_key")):
+        try:
+            key = getattr(owner, attr, None)
+        except Exception:
+            continue
+        if isinstance(key, int) and key > 0:
+            return "0x%08X" % (key & 0xFFFFFFFF)
+    return None
 
 
 def _nearby_objects(sim):
@@ -427,6 +481,11 @@ class OptionScan:
             # Vrsta radnje u igri - da iz logova ucimo koje otvaraju prozore.
             "kind": bases[0] if bases else "",
         }
+        # Kljucevi engleskih tekstova (bot ih prevodi iz fajla sa tekstovima igre).
+        for field, key in (("name_key", _loc_hash(getattr(affordance, "display_name", None))),
+                           ("object_key", object_name_key(obj))):
+            if key:
+                base_option[field] = key
         # Prvo brz test cele radnje - vecina odmah padne (radnje za bebe,
         # nadogradnje, obroci u pogresno doba dana), pa za njih ne pravimo
         # skupe stavke podmenija. Frizider ih ima 74, a prolazi ~17.
@@ -454,6 +513,9 @@ class OptionScan:
             self.pairs[option_id] = pair
             option = dict(base_option, id=option_id)
             choice = _pair_choice(pair)
+            choice_key = _loc_hash(getattr(_pair_row(pair), "name", None))
+            if choice_key:
+                option["choice_key"] = choice_key
             if choice:
                 option["action"] += ": " + choice
             elif _is_submenu(affordance):

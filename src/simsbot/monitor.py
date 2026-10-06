@@ -10,6 +10,9 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from simsbot.rules import cooking_level
+from simsbot.strings import option_text
+
 NEED_LABELS = {
     "hunger": "glad",
     "energy": "energija",
@@ -40,12 +43,17 @@ def describe(state: dict) -> str:
         parts.append(f"{clock} {state.get('speed', '')}".strip())
     if state.get("money") is not None:
         parts.append(f"{state['money']} simoleona")
+    if "skills" in state:
+        parts.append(f"kuvanje {cooking_level(state)}")
+    if state.get("fire"):
+        parts.append("POZAR")
     return " | ".join(parts)
 
 
 class StateMonitor:
-    def __init__(self, log_dir: Path) -> None:
+    def __init__(self, log_dir: Path, strings=None) -> None:
         self.log_dir = log_dir
+        self.strings = strings  # GameStrings - pravi tekst prozora igre
         self._printed: dict | None = None
         self._printed_at = 0.0
         self._seen_errors: set[str] = set()
@@ -66,13 +74,11 @@ class StateMonitor:
         if dialog and dialog.get("at") != self._last_dialog_at:
             new_dialog = True  # u JSONL ide i kad se nista drugo nije promenilo
             self._last_dialog_at = dialog.get("at")
-            ids = [c["id"] for c in dialog.get("choices", [])]
-            source = ", ".join(dialog.get("source") or []) or dialog.get("kind", "?")
-            lines.append(f"PROZOR IGRE ({source}): mod izabrao {dialog.get('chosen')} od {ids}")
+            lines.append(self._dialog_line(dialog))
 
         options = state.get("options")
         if options is not None:
-            labels = {f"{o['action']} ({o['object']})" for o in options}
+            labels = {option_text(o, self.strings) for o in options}
             if labels != self._option_labels:
                 self._option_labels = labels
                 stats = state.get("options_stats") or {}
@@ -88,6 +94,17 @@ class StateMonitor:
             self._printed_at = time.monotonic()
             self._write(payload)
         return lines
+
+    def _dialog_line(self, dialog: dict) -> str:
+        source = ", ".join(dialog.get("source") or []) or dialog.get("kind", "?")
+        choices = dialog.get("choices", [])
+        if self.strings is None:
+            return f"PROZOR IGRE ({source}): mod izabrao {dialog.get('chosen')} od {[c['id'] for c in choices]}"
+        title = self.strings.get(dialog.get("title")) or source
+        texts = {c["id"]: self.strings.get(c.get("text")) or str(c["id"]) for c in choices}
+        chosen = texts.get(dialog.get("chosen"), str(dialog.get("chosen")))
+        others = " / ".join(t for i, t in texts.items() if i != dialog.get("chosen"))
+        return f"PROZOR IGRE \"{title}\": izabrano \"{chosen}\"" + (f" (umesto: {others})" if others else "")
 
     def _should_print(self, state: dict) -> bool:
         old = self._printed

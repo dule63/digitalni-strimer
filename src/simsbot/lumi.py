@@ -23,7 +23,8 @@ from pydantic import BaseModel, Field
 
 from config import REPO_ROOT
 from persona import Persona
-from simsbot.rules import RuleBrain, game_hour, is_idle, is_risky, label
+from simsbot.rules import STOVE_MIN_COOKING, RuleBrain, cooking_level, game_hour, is_idle, is_risky, label
+from simsbot.strings import GameStrings, option_text
 
 log = logging.getLogger(__name__)
 
@@ -61,9 +62,11 @@ def _doing_line(doing: list[str] | None) -> str:
     return ", ".join(doing or [])
 
 
-def build_prompt(state: dict, options: list[dict], history: list[dict]) -> str:
-    """Stanje Sima, LUMI-ine skorasnje odluke i numerisana lista radnji."""
+def build_prompt(state: dict, options: list[dict], history: list[dict],
+                 strings: GameStrings | None = None) -> str:
+    """Stanje Sima, LUMI-ine skorasnje odluke i numerisana lista radnji (prava imena iz igre)."""
     name = state.get("name", "the Sim")
+    first_name = name.split()[0] if name else None
     lines = [f"Your Sim: {name}."]
     if state.get("traits"):
         lines.append("Traits: " + ", ".join(state["traits"]) + ".")
@@ -77,6 +80,12 @@ def build_prompt(state: dict, options: list[dict], history: list[dict]) -> str:
         lines.append(f"Time in game: {clock}, day {day}.")
     if state.get("money") is not None:
         lines.append(f"Money: {state['money']} simoleons.")
+    if "skills" in state:
+        skills = ", ".join(f"{k} {v}" for k, v in sorted((state.get("skills") or {}).items()))
+        lines.append(f"Skills: {skills or 'none yet'}.")
+        if cooking_level(state) < STOVE_MIN_COOKING:
+            lines.append(f"Cooking is below level {STOVE_MIN_COOKING}, so the stove is off-limits (fire risk) - "
+                         "stove recipes are not in the list until the Sim learns to cook.")
     household = [m for m in state.get("household") or [] if m != name]
     lines.append("Lives with: " + (", ".join(household) if household else "nobody, lives alone") + ".")
     lines.append(f"Doing right now: {_doing_line(state.get('doing'))}.")
@@ -90,8 +99,10 @@ def build_prompt(state: dict, options: list[dict], history: list[dict]) -> str:
 
     lines.append(f"What {name} can do right now (nearest first):")
     for number, option in enumerate(options, 1):
-        where = f", {option['distance']} m" if option.get("distance") is not None else ""
-        lines.append(f"{number}. {option['action']} ({option['object']}{where})")
+        text = option_text(option, strings, first_name)  # "Radnja (predmet)"
+        if option.get("distance") is not None:
+            text = f"{text[:-1]}, {option['distance']} m)"
+        lines.append(f"{number}. {text}")
     lines.append("")
     lines.append(f"Pick what {name} does next.")
     return "\n".join(lines)
@@ -101,8 +112,10 @@ class LumiPlayer:
     """Pita Claude-a (u pozadinskoj niti) i vodi racuna o trosku."""
 
     def __init__(self, client, model: str = MODEL, persona: Persona | None = None,
-                 log_dir: Path | None = None, clock=time.monotonic) -> None:
+                 log_dir: Path | None = None, clock=time.monotonic,
+                 strings: GameStrings | None = None) -> None:
         self.client = client
+        self.strings = strings
         self.model = model
         self.persona = persona or Persona(PERSONA_PATH)
         self.log_dir = log_dir
@@ -155,7 +168,7 @@ class LumiPlayer:
         return len(self._recent_calls) < MAX_CALLS_PER_HOUR
 
     def _ask(self, state: dict, shown: list[dict], now: float) -> None:
-        prompt = build_prompt(state, shown, list(self.history))
+        prompt = build_prompt(state, shown, list(self.history), self.strings)
         system = self.persona.text()
         self._asked_at = now
         self._recent_calls.append(now)
@@ -219,7 +232,8 @@ class LumiPlayer:
 
         option = self._current(shown[pick.choice - 1], options)
         thought = " ".join(pick.thought.split())
-        self.history.append({"time": (state.get("time") or ["?"])[0], "label": label(option), "thought": thought})
+        self.history.append({"time": (state.get("time") or ["?"])[0],
+                             "label": option_text(option, self.strings), "thought": thought})
         self._log(result, option, None)
         return option, f"LUMI: {thought}"
 
@@ -243,6 +257,7 @@ class LumiPlayer:
             "game_time": result.get("game_time"),
             "choice": pick.choice if pick else None,
             "action": label(option) if option else None,
+            "text": option_text(option, self.strings) if option else None,
             "id": option["id"] if option else None,
             "thought": pick.thought if pick else None,
             "skipped": skipped,
@@ -265,6 +280,7 @@ class LumiBrain(RuleBrain):
     def __init__(self, player: LumiPlayer) -> None:
         super().__init__()
         self.player = player
+        self.describe = lambda option: option_text(option, player.strings)
 
     def _pick(self, state: dict, needs: dict, options: list[dict], now: float, idle: bool,
               messages: list[str]) -> tuple[dict | None, str]:

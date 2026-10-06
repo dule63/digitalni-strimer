@@ -35,6 +35,8 @@ def build():
     field("traits", game_api.personality_traits, sim_info)
     field("money", game_api.household_funds, sim_info)
     field("household", game_api.household_members, sim_info)
+    field("skills", game_api.skills, sim_info)
+    field("fire", game_api.fire_count)
     field("time", game_api.game_time)
     field("speed", game_api.game_speed)
     return snap
@@ -64,6 +66,10 @@ def describe(snap):
         lines.append("Novac: %s" % snap["money"])
     if snap.get("household"):
         lines.append("Domacinstvo: " + ", ".join(snap["household"]))
+    if snap.get("skills"):
+        lines.append("Vestine: " + ", ".join("%s %d" % kv for kv in sorted(snap["skills"].items())))
+    if snap.get("fire"):
+        lines.append("POZAR: gori (%d)" % snap["fire"])
     for err in snap["errors"]:
         lines.append("GRESKA: " + err)
     return lines

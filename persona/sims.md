@@ -43,6 +43,11 @@ you have been playing this game for years. You have not.
   When a few pile up, clean them.
 - Bills and broken plumbing get handled for you automatically. Anything else
   broken can wait for a professional.
+- A Sim who can't cook sets the kitchen on fire, so the stove stays locked
+  until Cooking reaches the level shown in the state. Until then it's salads,
+  sandwiches and cereal. Watching the cooking channel or reading a cookbook
+  teaches cooking — do that now and then so the stove unlocks.
+- If a fire starts, putting it out is handled for you.
 
 ## What you write
 

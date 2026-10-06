@@ -51,9 +51,12 @@ IDLE_WORDS = {"sim", "stand", "seating", "sit", "carry", "hold", "holdobject", "
 # 'watch-passive'), 'Idle ...', kratke reakcije i animacije nelagodnosti.
 QUEUE_IDLE_WORDS = {"passive", "idle", "reaction", "distress", "failure", "mixer"}
 # Radnje koje se ne prekidaju zbog druge potrebe (spavanje ima svoje budjenje).
+# Popravka takodje - bas ona vraca pokvaren tus ili WC. Koraci kuvanja
+# ('stove MakeFood FryingPan Staging') - prekinuto kuvanje ostavi tiganj na sporetu.
+# I sklanjanje posudja - prekinuto ostavi gomilu prljavih tanjira usput.
 ESSENTIAL_WORDS = {
-    "sleep", "nap", "snack", "eat", "meal", "cook", "toilet", "shower", "bath",
-    "work", "career", "school", "homework", "travel",
+    "sleep", "nap", "snack", "eat", "meal", "cook", "food", "staging", "toilet", "shower", "bath",
+    "work", "career", "school", "homework", "travel", "repair", "unclog", "cleanup", "dish", "dishes",
 }
 # Potrebe zbog kojih sme da se prekine zabava (TV, knjiga...), i od kog praga.
 PHYSICAL_NEEDS = ("hunger", "bladder", "energy", "hygiene")
@@ -67,6 +70,29 @@ BILLS_BLOCK_SECONDS = 600.0  # najvise jednom u 10 min, i ako opcija ostane u li
 # Popravlja se samo vodovod - popravka elektronike sa niskom vestinom moze
 # da ubije Sima strujom.
 PLUMBING_WORDS = {"shower", "bath", "bathtub", "tub", "toilet", "sink"}
+# Pravi predmet za potrebu. Ako je pokvaren, prvo se popravlja - zamena (pranje
+# ruku umesto tusa) malo pomogne, ali potreba ostaje kriticna i Sim se vrti u krug.
+FIXTURE_WORDS = {"hygiene": {"shower", "bath", "bathtub", "tub"}, "bladder": {"toilet"}}
+FIXTURE_NAMES = {"hygiene": "tus/kada", "bladder": "WC"}
+WEAK_GROUPS = {"hygiene": [("wash", "hands")]}
+# Posudje od kuvanja koje je ostalo (tiganj ili serpa na sporetu, posude sa
+# sastojcima): dok tiganj stoji na sporetu, novo kuvanje propada - Sim izvadi
+# sastojke, spusti ih i ostane bez jela (a sastojci su placeni).
+COOKWARE_WORDS = {"pan", "pot", "wok", "ingredient", "tray"}
+STOVE_WARE_WORDS = {"pan", "pot", "wok"}
+KITCHEN_BLOCK_SECONDS = 300.0  # isti komad posudja najvise jednom u 5 min
+# Kuvanje koje ipak propadne (Sim posle par sekundi opet stoji, a nije poceo da
+# kuva) se ne nudi ovoliko dugo - bira se uzina.
+COOK_FAIL_AFTER_SECONDS = 8.0
+COOK_WATCH_SECONDS = 90.0
+COOK_FAIL_BLOCK_SECONDS = 600.0
+# Sporet (i rerna, rostilj) tek od ovog nivoa kuvanja: ispod je sansa za pozar
+# velika, narocito na jeftinom sporetu - a Sim moze da izgori.
+STOVE_MIN_COOKING = 3
+COOKING_SKILLS = ("HomestyleCooking", "GourmetCooking")
+STOVE_WORDS = {"stove", "oven", "grill"}
+# Pozar: dok gori, bot samo gasi ili zove vatrogasce. Ponovni pokusaj posle:
+FIRE_REPEAT_SECONDS = {"extinguish": 30.0, "call": 300.0}
 # Ista radnja se ne bira ponovo ovoliko dugo - i ako je igra prihvati, Sim
 # mozda jos nije krenuo, a ponavljanje samo puni red.
 REPEAT_BLOCK_SECONDS = 45.0
@@ -90,16 +116,116 @@ def is_risky(option: dict) -> bool:
     return bool(found & {"repair", "upgrade", "tinker"}) and not is_plumbing_repair(option)
 
 
-def housekeeping(options: list[dict], recent: dict[str, float], now: float) -> tuple[dict | None, str]:
-    """Racuni, pa popravka vodovoda - ako postoje u listi."""
+def pay_bills(options: list[dict], recent: dict[str, float], now: float) -> tuple[dict | None, str]:
     for option in options:
         if all(w in words(option.get("action", "")) for w in BILLS_GROUP):
             if now - recent.get(repeat_key(option), float("-inf")) >= BILLS_BLOCK_SECONDS:
                 return option, "racuni cekaju (inace igra iskljuci struju i vodu)"
+    return None, ""
+
+
+def plumbing_repair(options: list[dict]) -> tuple[dict | None, str]:
     for option in options:
         if is_plumbing_repair(option):
             return option, f"pokvaren vodovod: {option['object']}"
     return None, ""
+
+
+def broken_fixture(options: list[dict], need: str) -> dict | None:
+    """Popravka pravog predmeta za potrebu (tus/kada za higijenu, WC) - ako je pokvaren."""
+    fixture = FIXTURE_WORDS.get(need, set())
+    for option in options:
+        if is_plumbing_repair(option) and _words(option) & fixture:
+            return option
+    return None
+
+
+def is_weak(need: str, option: dict) -> bool:
+    """Zamena koja potrebu ne resava (pranje ruku za higijenu)."""
+    return any(_matches(option, group) for group in WEAK_GROUPS.get(need, []))
+
+
+def fix_first(need: str, value: int) -> str:
+    return f"{need} {value}%, a {FIXTURE_NAMES[need]} je pokvaren - prvo popravka"
+
+
+def is_cooking(option: dict) -> bool:
+    """'fridge Cook PieMenu ...', 'stove Cook ...' (a ne 'tv WatchCooking')."""
+    return "cook" in words(option.get("action", ""))
+
+
+def cooking_level(state: dict) -> int:
+    """Nivo kuvanja iz stanja (0 ako ga mod ne salje ili Sim ne ume)."""
+    skills = state.get("skills") or {}
+    return max((int(skills.get(name, 0)) for name in COOKING_SKILLS), default=0)
+
+
+def _recipe(option: dict) -> str:
+    """'fridge Cook PieMenu Lunch ...: Food Homestyle MacNCheese-Single' -> recept posle ':'."""
+    return option.get("action", "").partition(":")[2].strip()
+
+
+def stove_cooking(options: list[dict]) -> list[dict]:
+    """Kuvanje koje ide na sporet: sa samog sporeta, i isti recept kad se bira iz frizidera."""
+    on_stove = [o for o in options if is_cooking(o) and words(o.get("object", "")) & STOVE_WORDS]
+    recipes = {_recipe(o) for o in on_stove if _recipe(o)}
+    return on_stove + [o for o in options if is_cooking(o) and _recipe(o) in recipes and o not in on_stove]
+
+
+def on_fire(doing: list[str] | None, queue: list[str] | None = None) -> bool:
+    """Sam Sim gori ('fire OnFire') - tada ne moze nista, igra ga vodi."""
+    return any({"fire", "on"} <= words(a) for a in (doing or []) + (queue or []))
+
+
+def fire_action_kind(option: dict) -> str | None:
+    """'extinguish' (gasi), 'call' (zove vatrogasce) ili None."""
+    found = words(option.get("action", ""))
+    if "extinguish" in found:
+        return "extinguish"
+    if "call" in found and found & {"firefighter", "firefighters", "department"}:
+        return "call"
+    return None
+
+
+def pick_fire_action(options: list[dict], recent: dict[str, float], now: float) -> dict | None:
+    """Prvo gasi (brze), pa poziv vatrogascima - svako ne cesce od FIRE_REPEAT_SECONDS."""
+    for kind in ("extinguish", "call"):
+        for option in options:
+            if fire_action_kind(option) == kind and \
+                    now - recent.get(repeat_key(option), float("-inf")) >= FIRE_REPEAT_SECONDS[kind]:
+                return option
+    return None
+
+
+def is_cooking_step(action: str) -> bool:
+    """Sim stvarno kuva: 'stove MakeFood FryingPan Staging Basic', 'generic cook'."""
+    found = words(action)
+    return {"make", "food"} <= found or "staging" in found or found == {"generic", "cook"}
+
+
+def _cookware(option: dict) -> set[str]:
+    """Reci posudja u imenu predmeta ('FryingPan EggScrambled'); tanjir hrane nije posudje."""
+    found = words(option.get("object", ""))
+    return set() if "food" in found else found & COOKWARE_WORDS
+
+
+def is_cookware_cleanup(option: dict) -> bool:
+    return bool(words(option.get("action", "")) & {"cleanup", "clean"}) and bool(_cookware(option))
+
+
+def kitchen_blocked(options: list[dict]) -> bool:
+    """Tiganj ili serpa stoji (na sporetu) - kuvanje bi propalo."""
+    return any(is_cookware_cleanup(o) and _cookware(o) & STOVE_WARE_WORDS for o in options)
+
+
+def clear_cookware(options: list[dict], recent: dict[str, float], now: float) -> tuple[dict | None, str]:
+    """Sklanja posudje od kuvanja - prvo tiganj/serpu (drze sporet), pa posude sa sastojcima."""
+    found = [o for o in options if is_cookware_cleanup(o)
+             and now - recent.get(repeat_key(o), float("-inf")) >= KITCHEN_BLOCK_SECONDS]
+    if not found:
+        return None, ""
+    found.sort(key=lambda o: not _cookware(o) & STOVE_WARE_WORDS)
+    return found[0], f"kuhinja: ostalo posudje od kuvanja ({found[0]['object']}) - dok stoji, kuvanje propada"
 
 
 def is_idle(doing: list[str] | None, queue: list[str] | None = None) -> bool:
@@ -195,6 +321,13 @@ class RuleBrain:
         self.quiet_until = 0.0
         self.idle_since: float | None = None
         self.recent: dict[str, float] = {}
+        # Kuvanje: kad je zadato (prati se da li je Sim poceo) i do kad se ne nudi.
+        self.cook_watch: float | None = None
+        self.cook_blocked_until = 0.0
+        self.cooking_level = 0  # dok mod ne javi vestine - kao da ne ume (bez sporeta)
+        self.fire_since: float | None = None
+        # Kako se radnja ispisuje u "ODLUKA:" redovima (LumiBrain: pravo englesko ime).
+        self.describe = label
 
     def decide(self, state: dict) -> tuple[dict | None, bool, list[str]]:
         """(radnja ili None, da li treba lista radnji u sledecem stanju, poruke za ispis)."""
@@ -204,6 +337,13 @@ class RuleBrain:
             return None, False, messages
 
         self._check_confirmation(state.get("last_action"), now, messages)
+        self._watch_cooking(state, now, messages)
+        if "skills" in state:
+            self.cooking_level = cooking_level(state)
+
+        fire = self._fire(state, now, messages)
+        if fire is not None:
+            return fire
 
         wake = self._wake_up(state, now)
         if wake is not None:
@@ -230,7 +370,9 @@ class RuleBrain:
             return None, True, messages
         self.pending, self.pending_at = choice, now
         self.recent[repeat_key(choice)] = now
-        messages.append(f"ODLUKA: {label(choice)} - {reason}")
+        if is_cooking(choice):
+            self.cook_watch = now
+        messages.append(f"ODLUKA: {self.describe(choice)} - {reason}")
         action = {"id": choice["id"], "label": label(choice), "reason": reason}
         if not idle:
             action["interrupt"] = True  # mod prvo zaustavi zabavu, pa zada ovo
@@ -249,25 +391,96 @@ class RuleBrain:
         return self._choose(needs, options, now, game_hour(state), physical_only=not idle)
 
     def _fresh(self, options: list[dict], now: float) -> list[dict]:
-        """Bez radnji izabranih u poslednjih REPEAT_BLOCK_SECONDS."""
-        return [o for o in options if now - self.recent.get(repeat_key(o), float("-inf")) >= REPEAT_BLOCK_SECONDS]
+        """Bez radnji izabranih u poslednjih REPEAT_BLOCK_SECONDS, bez kuvanja koje bi propalo
+        i bez sporeta dok Sim ne ume da kuva (pozar)."""
+        no_cooking = now < self.cook_blocked_until or kitchen_blocked(options)
+        no_stove = stove_cooking(options) if self.cooking_level < STOVE_MIN_COOKING else []
+        return [o for o in options
+                if now - self.recent.get(repeat_key(o), float("-inf")) >= REPEAT_BLOCK_SECONDS
+                and not (no_cooking and is_cooking(o)) and o not in no_stove]
+
+    def _fire(self, state: dict, now: float, messages: list[str]) -> tuple[dict | None, bool, list[str]] | None:
+        """Pozar ima prednost nad svim: bot samo gasi ili zove vatrogasce. None = nema pozara."""
+        doing, queue = state.get("doing") or [], state.get("queue") or []
+        options = state.get("options") or []
+        burning = on_fire(doing, queue)
+        if "fire" in state:  # mod broji vatre; lista radnji ume da kasni par sekundi
+            fire = bool(state["fire"])
+        else:
+            fire = any(fire_action_kind(o) for o in options)
+        if not (fire or burning):
+            if self.fire_since is not None:
+                self.fire_since = None
+                messages.append("POZAR je ugasen - bot nastavlja normalno.")
+            return None
+        if self.fire_since is None:
+            self.fire_since = now
+            messages.append("POZAR! Dok gori, bot samo gasi ili zove vatrogasce.")
+        if burning or self.pending is not None:
+            return None, False, messages  # Sim sam gori (igra ga vodi) ili je gasenje vec zadato
+        choice = pick_fire_action(options, self.recent, now)
+        if choice is None:
+            return None, True, messages  # treba sveza lista radnji ('Extinguish', poziv)
+        reason = "POZAR: gasi" if fire_action_kind(choice) == "extinguish" else "POZAR: zove vatrogasce"
+        self.pending, self.pending_at = choice, now
+        self.recent[repeat_key(choice)] = now
+        messages.append(f"ODLUKA: {self.describe(choice)} - {reason}")
+        action = {"id": choice["id"], "label": label(choice), "reason": reason}
+        if not is_idle(doing, queue):
+            action["interrupt"] = True  # prekida paniku ili sta god radi
+        return action, False, messages
+
+    def _watch_cooking(self, state: dict, now: float, messages: list[str]) -> None:
+        """Kuvanje koje propadne (Sim izvadi sastojke, spusti ih i stoji) se ne ponavlja 10 min."""
+        if self.cook_watch is None:
+            return
+        doing, queue = state.get("doing") or [], state.get("queue") or []
+        if any(is_cooking_step(a) for a in doing + queue) or now - self.cook_watch > COOK_WATCH_SECONDS:
+            self.cook_watch = None  # kuva (ili se vise ne zna) - sve u redu
+        elif self.pending is None and is_idle(doing, queue) and now - self.cook_watch >= COOK_FAIL_AFTER_SECONDS:
+            self.cook_watch = None
+            self.cook_blocked_until = now + COOK_FAIL_BLOCK_SECONDS
+            messages.append(f"  -> kuvanje nije uspelo (Sim nije poceo da kuva) - "
+                            f"{int(COOK_FAIL_BLOCK_SECONDS // 60)} min bez kuvanja")
 
     def _must_do(self, needs: dict, options: list[dict], now: float, hour: int | None) -> tuple[dict | None, str]:
         """Ono sto ne ceka nikog: kriticna potreba (ako se moze resiti), pa racuni i vodovod.
 
         Kriticna potreba koja trenutno nema resenja (npr. nema vode za tus) ne
-        blokira racune - bas oni mogu da vrate vodu.
+        blokira racune - bas oni mogu da vrate vodu. Ako je pravi predmet
+        pokvaren (tus), posle racuna ide njegova popravka, a ne zamena (pranje ruku).
+        Na kraju posudje od kuvanja koje blokira sporet.
         """
         fresh = self._fresh(options, now)
+        broken: list[tuple[str, int]] = []
+        stopgap: tuple[dict | None, str] = (None, "")
         for need, value in sorted(needs.items(), key=lambda kv: kv[1]):
             if value >= CRITICAL_BELOW:
                 break
             if need not in PHYSICAL_NEEDS:
                 continue
             option = find_option(fresh, self._need_groups(need, value, hour))
+            if (option is None or is_weak(need, option)) and broken_fixture(options, need) is not None:
+                broken.append((need, value))
+                if option is not None and stopgap[0] is None:
+                    stopgap = option, f"{need} {value}%"
+                continue
             if option is not None:
                 return option, f"{need} {value}%"
-        return housekeeping(fresh, self.recent, now)
+        choice, reason = pay_bills(fresh, self.recent, now)
+        if choice is not None:
+            return choice, reason
+        for need, value in broken:
+            repair = broken_fixture(fresh, need)
+            if repair is not None:
+                return repair, fix_first(need, value)
+        choice, reason = plumbing_repair(fresh)
+        if choice is not None:
+            return choice, reason
+        choice, reason = clear_cookware(fresh, self.recent, now)
+        if choice is not None:
+            return choice, reason
+        return stopgap  # popravka je upravo zadata, a Sim je opet slobodan
 
     def _check_confirmation(self, last: dict | None, now: float, messages: list[str]) -> None:
         if self.pending is None:
@@ -276,6 +489,8 @@ class RuleBrain:
             done = "Sim se probudio" if str(last.get("id", "")).startswith("cancel:") else "Sim je krenuo"
             verdict = done if last.get("ok") else f"igra odbila: {last.get('result')}"
             messages.append(f"  -> {label(self.pending)}: {verdict}")
+            if not last.get("ok"):
+                self.cook_watch = None  # odbijeno (npr. rucak posle 16h) - kuhinja nije kriva
             self.pending = None
             self.quiet_until = now + AFTER_ACTION_SECONDS
         elif now - self.pending_at > CONFIRM_TIMEOUT_SECONDS:
@@ -317,9 +532,14 @@ class RuleBrain:
                 break
             if physical_only and need not in PHYSICAL_NEEDS:
                 continue
+            suffix = " (prekida zabavu)" if physical_only else ""
             option = find_option(options, self._need_groups(need, value, hour))
+            if option is None or is_weak(need, option):
+                repair = broken_fixture(options, need)
+                if repair is not None:
+                    return repair, fix_first(need, value) + suffix
             if option is not None:
-                return option, f"{need} {value}%" + (" (prekida zabavu)" if physical_only else "")
+                return option, f"{need} {value}%" + suffix
         if physical_only:
             return None, ""
         if self.idle_since is not None and now - self.idle_since >= IDLE_FUN_AFTER_SECONDS:
