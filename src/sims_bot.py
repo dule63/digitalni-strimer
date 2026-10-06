@@ -74,6 +74,9 @@ class SimsBot:
         if isinstance(self.brain, LumiLead):
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
             reply["speed"] = self.brain.speed(payload.get("state") or {})
+            hold = self.brain.hold()
+            if hold:
+                reply["hold"] = hold  # LUMI ne odgovara - mod drzi igru na pauzi
         else:
             reply["action"] = result
         return reply

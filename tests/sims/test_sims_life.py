@@ -192,9 +192,42 @@ tick.fire()
 check("lumi.pause: mod ne dira igru", fg.GAME["speed"], "NORMAL")
 fg.REGISTERED["lumi.resume"](_connection=1)
 
+print("\n== LUMI ne odgovara -> pauza, vrati se -> nastavak ==")
+HOLD = "LUMI is not answering, so the game is paused."
+T.bridge.connected = True
+tick.fire()
+T.offered = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
+fg.GAME["speed"] = "SPEED2"
+shown_before = len(fg.SHOWN_DIALOGS)
+T._handle_reply({"ok": True, "speed": "SPEED2", "hold": HOLD})
+check("bot javio da LUMI ne odgovara: pauza i obavestenje",
+      (fg.GAME["speed"], len(fg.SHOWN_DIALOGS) - shown_before, fg.SHOWN_DIALOGS[-1].text().raw), ("PAUSED", 1, HOLD))
+T.bridge._reply = {"ok": True, "hold": HOLD}
+sent = T.bridge._seq
+scan.fire()
+check("i dalje ne odgovara: igra stoji, stanje se i dalje salje", (fg.GAME["speed"], T.bridge._seq), ("PAUSED", sent + 1))
+fg.PUSHED.clear()
+T.bridge._reply = {"ok": True, "speed": "SPEED2", "batch": 9,
+                   "actions": [{"id": by_action["lamp TurnOn"], "reason": "LUMI: Back. Lights."}]}
+scan.fire()
+check("vratila se: igra nastavlja i njen potez se izvrsava", (fg.GAME["speed"], [name for name, *_ in fg.PUSHED]),
+      ("SPEED2", ["lamp_TurnOn"]))
+T._handle_reply({"ok": True, "hold": HOLD})
+fg.GAME["speed"] = "NORMAL"  # igrac sam pusti igru
+scan.fire()
+T._handle_reply({"ok": True, "hold": HOLD})
+check("igrac pustio sam dok LUMI ne odgovara: mod ne pauzira ponovo", fg.GAME["speed"], "NORMAL")
+T._handle_reply({"ok": True})
+T._handle_reply({"ok": True, "hold": HOLD})
+check("posle oporavka, nov prekid opet pauzira", fg.GAME["speed"], "PAUSED")
+T.bridge._reply = {"ok": True}
+scan.fire()
+check("i opet nastavlja", fg.GAME["speed"], "NORMAL")
+
 log_text = open(os.path.join(root, "The Sims 4", "mod_logs", "lumi_sims.log"), encoding="utf-8").read()
 check("u logu: pauza", "Sims bot je nestao - igra je PAUZIRANA" in log_text, True)
 check("u logu: povratak", "Sims bot se vratio - igra se nastavlja" in log_text, True)
+check("u logu: LUMI", ("LUMI ne odgovara - igra je PAUZIRANA" in log_text, "LUMI se vratila - igra se nastavlja" in log_text), (True, True))
 check("bez gresaka u logu", "Traceback" in log_text, False)
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))

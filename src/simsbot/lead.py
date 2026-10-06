@@ -295,6 +295,10 @@ HISTORY_SIZE = 6          # njeni poslednji potezi idu u pitanje (kontinuitet, b
 # (na brzini 3 njen potez od ~10 s kasni skoro sat u igri), a san i skola se premotaju.
 AWAKE_SPEED = "SPEED2"
 AWAY_SPEED = "SPEED3"
+# LUMI ne odgovara (internet, API) ovoliko dugo -> igra se pauzira dok se ne vrati.
+# Na strimu se nista ne desava bez nje; pre strima se sve proverava (scripts/preflight.py).
+LUMI_DOWN_PAUSE_SECONDS = 60.0
+HOLD_TEXT = "LUMI is not answering, so the game is paused. It resumes when she is back."
 MAX_STEPS = 3
 MAX_OPTIONS_SHOWN = 80    # lista iz igre ima ~50-70 stavki
 # Kad Sim sam nesto zapocne: koliko to mora da traje da bi LUMI bila pitana, i
@@ -376,6 +380,8 @@ class LumiLead:
         self.activity_since: int | None = None
         self.cook_watch: float | None = None
         self.cook_blocked_until = 0.0
+        self.down_since: float | None = None  # od kada LUMI ne odgovara
+        self.holding = False                  # igra je zbog toga na pauzi
         self._baseline = False               # prvo stanje samo postavlja polazno (bez dogadjaja)
         self._dialog_at = None
         self._was_at_work = False
@@ -389,6 +395,20 @@ class LumiLead:
         messages: list[str] = []
         if not state.get("game_running"):
             return None, False, messages
+        command, want_options = self._decide(state, now, messages)
+        holding = self.down_since is not None and now - self.down_since >= LUMI_DOWN_PAUSE_SECONDS
+        if holding and not self.holding:
+            messages.append(f"LUMI ne odgovara vise od {LUMI_DOWN_PAUSE_SECONDS:.0f} s - igra se pauzira dok se ne vrati.")
+        elif self.holding and not holding:
+            messages.append("LUMI se vratila - igra se nastavlja.")
+        self.holding = holding
+        return command, want_options, messages
+
+    def hold(self) -> str | None:
+        """Tekst obavestenja dok igra treba da stoji jer LUMI ne odgovara, inace None."""
+        return HOLD_TEXT if self.holding else None
+
+    def _decide(self, state: dict, now: float, messages: list[str]) -> tuple[dict | None, bool]:
         doing, queue = state.get("doing") or [], state.get("queue") or []
         if state.get("options") is not None:
             self.options = state["options"]
@@ -402,23 +422,26 @@ class LumiLead:
         if self.asked is not None:
             result = self.player.take(now, messages)
             if result is None:
-                return None, want_options, messages
+                return None, want_options
             asked, self.asked = self.asked, None
             if "failed" in result:
-                return None, want_options, messages  # sledece stanje pita ponovo
-            return self._apply(asked, result, state, doing, queue, now, messages), want_options, messages
+                if result.get("down") and self.down_since is None:
+                    self.down_since = now
+                return None, want_options  # sledece stanje pita ponovo
+            self.down_since = None
+            return self._apply(asked, result, state, doing, queue, now, messages), want_options
 
         if self.pending is not None or now < self.quiet_until or at_work or on_fire(doing, queue):
-            return None, want_options, messages
+            return None, want_options
         moment = self._moment(state, doing, queue, asleep, now)
         if moment is None or not self.player.can_ask(now):
-            return None, want_options, messages
+            return None, want_options
         happened = list(self.happened)
         prompt = build_turn_prompt(state, moment.shown, list(self.history), self.player.strings,
                                    moment.why, moment.notes, happened)
         self.player.ask(prompt, moment.shown, state.get("time"), now)
         self.asked = {"moment": moment, "happened": happened}
-        return None, want_options, messages
+        return None, want_options
 
     def speed(self, state: dict) -> str | None:
         """Brzina koju mod treba da drzi (pauziranu igru ne dira)."""

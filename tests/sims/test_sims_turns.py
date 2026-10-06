@@ -345,9 +345,34 @@ brain, fake = make()
 fake.error = anthropic.AuthenticationError("invalid x-api-key", response=httpx2.Response(401, request=request), body=None)
 _, (command, _, msgs) = turn(brain, state())
 check("los kljuc: LUMI nije dostupna", ("LUMI nije dostupna" in " ".join(msgs), brain.player.available), (True, False))
-later(60)
+later(30)
 action, _, _ = brain.decide(state(needs={"hunger": 15}))
 check("pravila ne preuzimaju igru", (action, len(fake.calls)), (None, 1))
+later(31)
+brain.decide(state())
+wait(brain)
+check("posle minut proba ponovo (kredit moze da se dopuni dok bot radi)", len(fake.calls), 2)
+
+print("\n== LUMI ne odgovara: posle 60 s igra se pauzira ==")
+brain, fake = make()
+fake.error = anthropic.APIConnectionError(request=request)
+turn(brain, state())
+check("prvi neuspeh: jos bez pauze", brain.hold(), None)
+later(31)
+turn(brain, state())
+later(30)
+_, _, msgs = brain.decide(state())
+check("ne odgovara vise od 60 s: pauza", (brain.hold(), "LUMI ne odgovara vise od 60 s - igra se pauzira dok se ne vrati." in msgs),
+      ("LUMI is not answering, so the game is paused. It resumes when she is back.", True))
+wait(brain)
+later(5)
+brain.decide(state())
+fake.error = None
+fake.say, fake.steps = "And we're back.", [1]
+later(31)
+_, (command, _, msgs) = turn(brain, state(speed="PAUSED"))
+check("vratila se: njen potez ide, pauza prestaje", (command["actions"][0]["id"], brain.hold(), msgs[-1]),
+      ("1:10", None, "LUMI se vratila - igra se nastavlja."))
 brain, fake = make()
 brain.decide(state())
 wait(brain)
@@ -387,6 +412,10 @@ check("u skoli: brzina 3", bot.brain.speed(state(doing=[], jobs=school(at_work=T
 check("igra u meniju: nista", bot.brain.speed({"game_running": False}), None)
 rules_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
 check("pravila ne diraju brzinu", "speed" in rules_bot.on_state({"state": state()}), False)
+check("dok LUMI radi, modu se ne salje 'hold'", "hold" in bot.on_state({"state": state()}), False)
+bot.brain.down_since = NOW[0] - 100
+check("LUMI ne odgovara: mod dobija 'hold' sa tekstom obavestenja", bot.on_state({"state": state()}).get("hold"),
+      "LUMI is not answering, so the game is paused. It resumes when she is back.")
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

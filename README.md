@@ -78,6 +78,18 @@ Pušta snimljeni chat iz `logs/` kroz personu i ispisuje odgovore — za doradu 
 
 Proba avatara bez Twitch-a i Claude-a — vidi [docs/avatar-simli.md](docs/avatar-simli.md).
 
+```bash
+.venv\Scripts\python.exe src\sims_bot.py
+```
+
+Sims bot: veza između igre The Sims 4 i LUMI, koja igra sama — prvo kaže, pa uradi. Vidi [docs/sims-plan.md](docs/sims-plan.md) i [sims_mod/README.md](sims_mod/README.md).
+
+```bash
+.venv\Scripts\python.exe scripts\preflight.py --hours 3
+```
+
+Provera pre strima: Claude, ElevenLabs, Twitch, Simli, igra i mod, i da li kredita ima za zadato trajanje. Ispiše `SPREMNO` ili spisak onoga što treba ispraviti. Ništa ne menja i ne ispisuje ključeve.
+
 ## Podešavanje
 
 Puno uputstvo je u [docs/nedelja-1.md](docs/nedelja-1.md). Ukratko:

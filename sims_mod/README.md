@@ -69,6 +69,11 @@ igra stoji, mod proverava vezu i nastavlja igru istom brzinom kad se bot vrati.
 Za igranje bez bota samo pusti igru dalje (mod je tada više ne dira) ili ukucaj
 `lumi.pause`. Ako bot u toj igri još nije ni bio povezan, mod ne pauzira ništa.
 
+**LUMI ne odgovara → pauza.** Ako bot radi, ali LUMI ne odgovara duže od 60 s (nema
+interneta, pao API, potrošen kredit), bot to javi modu i igra se pauzira uz obaveštenje
+— na strimu se ništa ne dešava bez nje. Bot nastavlja da je pita, a čim odgovori, igra
+kreće i njen potez se izvršava. I ovde važi: ako sam pustiš igru, mod je više ne dira.
+
 Bot stalno traži listu mogućih radnji, a LUMI na svom potezu kaže jednu rečenicu i
 zada do tri radnje redom (bez API ključa biraju pravila). Mod izvršava **samo radnje
 koje su bile u poslednjoj poslatoj listi**, u glavnom toku igre, istim putem kao klik

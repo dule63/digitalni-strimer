@@ -35,6 +35,9 @@ MAX_CALLS_PER_HOUR = 240
 RESULT_MAX_AGE_SECONDS = 20.0
 # Posle greske mreze/servera (429, 5xx) pauza pre novog pitanja.
 ERROR_BACKOFF_SECONDS = 30.0
+# Posle greske koja se ne popravlja sama (los kljuc, nema kredita) proba se redje -
+# kredit moze da se dopuni i dok bot radi.
+FATAL_BACKOFF_SECONDS = 60.0
 COST_REPORT_EVERY = 25  # ispis troska na svakih N poteza
 
 # Haiku 4.5, $ po milion tokena (ulaz, izlaz).
@@ -117,7 +120,7 @@ class LumiPlayer:
         return (self.input_tokens * price_in + self.output_tokens * price_out) / 1_000_000
 
     def can_ask(self, now: float) -> bool:
-        if not self.available or self._future is not None or now < self._not_before:
+        if self.client is None or self._future is not None or now < self._not_before:
             return False
         if now - self._asked_at < MIN_SECONDS_BETWEEN_CALLS:
             return False
@@ -136,6 +139,7 @@ class LumiPlayer:
 
         None = jos se ceka. Inace recnik: {'turn': LumiTurn, 'shown': [...], ...},
         ili {'failed': razlog} kad odgovora nema (greska, zakasnio, nerazumljiv).
+        Uz 'failed' ide 'down': True kad do LUMI uopste nije moglo da se dodje.
         """
         if self._future is None or not self._future.done():
             return None
@@ -143,13 +147,15 @@ class LumiPlayer:
         result = future.result()
         if "fatal" in result:
             self.disabled_reason = result["fatal"]
-            messages.append(f"LUMI nije dostupna ({self.disabled_reason}).")
-            return {"failed": self.disabled_reason}
+            self._not_before = now + FATAL_BACKOFF_SECONDS
+            messages.append(f"LUMI nije dostupna ({self.disabled_reason}) - nova proba za {FATAL_BACKOFF_SECONDS:.0f} s.")
+            return {"failed": self.disabled_reason, "down": True}
         if "retry" in result:
             self._not_before = now + ERROR_BACKOFF_SECONDS
             messages.append(f"LUMI nije odgovorila ({result['retry']}) - nova proba za {ERROR_BACKOFF_SECONDS:.0f} s.")
-            return {"failed": result["retry"]}
+            return {"failed": result["retry"], "down": True}
 
+        self.disabled_reason = None
         self.calls += 1
         self.input_tokens += result["usage"][0]
         self.output_tokens += result["usage"][1]

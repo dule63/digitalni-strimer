@@ -52,7 +52,8 @@ class Ticker:
     def _reset_guard(self):
         self._bot_lost_at = None     # kad je primeceno da bota nema
         self._guard_done = False     # u ovom prekidu je vec pauzirano (igrac sme da nastavi sam)
-        self._guard_paused = False   # mod je pauzirao igru i ceka bota
+        self._held = None            # mod je pauzirao igru: "bot" (bot nestao) ili "lumi" (LUMI ne odgovara)
+        self._hold_ignored = False   # igrac je sam pustio igru dok LUMI ne odgovara - ne pauziramo ponovo
         self._resume_speed = None
         self._last_probe = 0.0
 
@@ -133,24 +134,55 @@ class Ticker:
         speed = game_api.pause_game()
         if speed is None:
             return
-        self._guard_paused, self._resume_speed = True, speed
+        self._held, self._resume_speed = "bot", speed
         log.info("Sims bot je nestao - igra je PAUZIRANA. Nastavlja se sama kad se bot vrati; "
                  "za igranje bez bota samo pusti igru dalje.")
+        self._notify("Sims bot is gone, so the game is paused. It resumes when the bot is back.")
+
+    def _hold_for_lumi(self, reason):
+        """Bot javlja da LUMI ne odgovara: igra stoji dok se ne vrati - nista se ne desava bez nje."""
+        if not reason:
+            self._hold_ignored = False
+            return
+        if self._held or self._hold_ignored:
+            return
+        speed = game_api.pause_game()
+        if speed is None:
+            return
+        self._held, self._resume_speed = "lumi", speed
+        log.info("LUMI ne odgovara - igra je PAUZIRANA. Nastavlja se sama kad se LUMI vrati; "
+                 "za igranje bez nje samo pusti igru dalje.")
+        self._notify(reason)
+
+    def _notify(self, text):
         try:
-            game_api.notify("LUMI", "Sims bot is gone, so the game is paused. It resumes when the bot is back.")
+            game_api.notify("LUMI", text)
         except Exception:
             log.exception("Obavestenje u igri nije prikazano.")
 
-    def _probe_bot(self):
-        """Igra stoji jer je bot nestao: povremeno probaj vezu; kad se vrati - nastavi."""
-        if self.bridge.connected is True:
-            self._guard_paused = False
-            resumed = game_api.resume_game(self._resume_speed)
-            log.info("Sims bot se vratio - %s.", "igra se nastavlja" if resumed else "igrac je vec nastavio igru")
-            return
+    def _probe(self):
+        """Igra stoji zbog nas: povremeno posalji stanje botu; kad razlog nestane - nastavi."""
         if game_api.game_speed() != "PAUSED":
-            self._guard_paused = False  # igrac je sam pustio igru - igra bez bota
+            # Igrac je sam pustio igru - od sada igra po svom.
+            self._hold_ignored = self._held == "lumi"
+            self._held = None
             return
+        if self._held == "bot":
+            if self.bridge.connected is True:
+                self._held = None
+                game_api.resume_game(self._resume_speed)
+                log.info("Sims bot se vratio - igra se nastavlja.")
+                return
+        else:
+            reply = self.bridge.take_reply()
+            if reply is not None and not reply.get("hold"):
+                self._held = None
+                game_api.resume_game(self._resume_speed)
+                log.info("LUMI se vratila - igra se nastavlja.")
+                self._handle_reply(reply)  # njen potez koji je upravo stigao
+                return
+            if self.bridge.connected is False:
+                self._held = "bot"  # u medjuvremenu je nestao i bot - ceka se on
         now = time.monotonic()
         if now - self._last_probe >= PROBE_EVERY_SECONDS:
             self._last_probe = now
@@ -159,11 +191,11 @@ class Ticker:
     def _scan_tick(self):
         if not self.enabled:
             return
-        if self._guard_paused:
+        if self._held:
             try:
-                self._probe_bot()
+                self._probe()
             except Exception:
-                log.exception("Provera veze sa botom nije uspela.")
+                log.exception("Provera dok igra stoji nije uspela.")
             return
         try:
             self._advance_scan()
@@ -191,6 +223,7 @@ class Ticker:
         if not reply:
             return
         self.want_options = bool(reply.get("want_options", True))
+        self._hold_for_lumi(reply.get("hold"))
         self._set_speed(reply.get("speed"))
         actions = reply.get("actions")
         if actions:
