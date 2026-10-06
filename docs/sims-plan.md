@@ -4,10 +4,11 @@ Faza sa igrom. Cilj iz feedbacka asistenta: igra iz koje dobijamo informacije, i
 **drugi bot koji igra** i šalje LUMI šta se dešava, dok ona komentariše i priča sa
 chatom.
 
-Status: **M0–M4 završeni** — LUMI (Claude Haiku 4.5 sa njenom ličnošću) bira šta Sim
-radi, pravila čuvaju Sima (potrebe, računi, vodovod, prozori). Sledi plan
-„LUMI igra celu igru" (S0–S8), prvo **S0** (katalog i prava imena iz igre).
-Istraživanje mogućnosti: `docs/sims-mogucnosti.md`.
+Status: **M0–M4 i S0 završeni** — LUMI (Claude Haiku 4.5 sa njenom ličnošću) bira šta
+Sim radi, pravila čuvaju Sima (potrebe, računi, vodovod, kuhinja, požar, prozori), a
+sve se ispisuje pravim engleskim imenima iz igre. U toku je faza **L — „LUMI vodi"**
+(odluka 2026-10-06): LUMI odlučuje o skoro svemu i zna raspored, pravila ostaju samo
+sigurnosna mreža. Istraživanje mogućnosti: `docs/sims-mogucnosti.md`.
 ---
 
 ## Zašto Sims 4
@@ -154,8 +155,9 @@ osnovu; S-faze su plan „LUMI igra celu igru" (odobren 2026-09-28).
 | **M2** | Stanje → bot | Sims bot prima stanje iz igre (bez Claude-a) — ✅ završeno |
 | **M3** | Radnje | bot bira prostim pravilima (gladan → jede) i **Sim to stvarno uradi** — ✅ završeno |
 | **M4** | Claude igra | Claude bira radnje, trošak u granicama — ✅ završeno (~$0,25/h) |
-| **S0** | Temelj istine: `lumi.catalog` u igri + čitanje engleskih imena iz `Strings_ENG_US.package` | tačni spiskovi u `docs/sims-mogucnosti.md`; LUMI vidi prava imena radnji/recepata/placeva |
-| **S1** | Profil Sima u stanju i promptu | LUMI obrazlaže izbor profilom („teen bez para → posao") |
+| **S0** | Temelj istine: `lumi.catalog` u igri + čitanje engleskih imena iz `Strings_ENG_US.package` | tačni spiskovi u `docs/sims-mogucnosti.md`; LUMI vidi prava imena radnji/recepata/placeva — ✅ završeno |
+| **L** | **LUMI vodi** (spoj dela S1 i S4, pre S2): LUMI bira skoro sve — i hitno; zna raspored škole/posla; preuzima i ono što Sim sam započne; komentariše i radnje pravila. Korak 1: mod (raspored, „sam izabrao", nivo recepta, pauza kad bot nestane). Korak 2: bot i persona | dan u igri u kom LUMI donosi ~90% odluka: Sim ustane za školu, jede u normalno vreme, ne propusti školu; pravila uskaču samo na ivici opasnosti |
+| **S1** | Ostatak profila Sima u stanju i promptu (osobine, odnosi, želje i strahovi, mesto) | LUMI obrazlaže izbor profilom („teen bez para → posao") |
 | **S2** | **Pickeri i polja za tekst, vidljivo**: provera u igri (spike) → pitanje LUMI dok se picker vidi → vidljiv izbor (strelice ili oznaka) → predaja i zatvaranje; „ruke" kucaju imena; rezerva; prozori događaja takođe vidljivi | na strimu se vidi: picker se otvori, LUMI izabere recept / Sima / posao, prozor se zatvori; ime se ukuca slovo po slovo |
 | **S3** | Novi izvori: telefon, drugi Simovi (društvene + mixeri), panel odnosa, inventar (domaći!) | Social raste; Andrew radi domaći; zove prijatelja telefonom |
 | **S4** | Slojevi odlučivanja: ciljevi + oblasti + budžet | 1 dan u igri sa ciljem koji LUMI sama izabere, trošak u granici |
@@ -268,6 +270,35 @@ ocene) · odnosi (top N Simova: prijateljstvo, romansa, status) · aspiracija i
 napredak · **želje i strahovi (Wants & Fears)** — igra sama kaže šta Sim želi ·
 gde je (kuća / javno mesto / tuđa kuća, svet) · vreme i dan · domaćinstvo ·
 skorašnji događaji (unapređenje, upozorenje iz škole, poziv…).
+
+### LUMI vodi, pravila čuvaju (faza L)
+
+Probe su pokazale da je bilo obrnuto: pravila su rešavala sve hitno, a kad je Sim
+slobodan, njegova slobodna volja izabere nešto pre nego što LUMI stigne na red — pa
+LUMI skoro ništa nije birala. Na strimu mora da izgleda (i da bude) kao da LUMI
+igra: ona odlučuje o ~90% stvari i o tome *kada* se šta radi, kao čovek koji vodi
+svoj život.
+
+- **LUMI bira skoro sve, i hitno.** Kad je potreba niska, dobija napomenu („glad
+  15% — jedi uskoro") i sama odlučuje šta i kako. Pravila uskaču samo na ivici
+  opasnosti i ako LUMI ne reaguje na vreme: glad ispod 10%, WC ispod 5%, energija
+  ispod 5%, požar, računi koji kasne. Bez API-ja pravila rade sve, kao do sada.
+- **LUMI zna raspored.** Mod šalje školu i posao (`jobs`: da li je Sim tamo, kad je
+  sledeći put — `CareerBase.get_next_work_time` [kod]). Škola i posao se ne
+  propuštaju: LUMI budi Sima na vreme (i ako je legao u 5), a ako ne stigne, budi
+  ga pravilo. Obroci u normalno vreme, spavanje noću.
+- **LUMI preuzima i ono što Sim sam započne.** Mod javlja koje je radnje Sim sam
+  izabrao (`auto`: `Interaction.is_autonomous` [kod]); LUMI ga pusti ili prebaci na
+  drugo, kao igrač koji klikne. Slobodna volja ostaje rezerva kad bot ne radi.
+- **Sve ima njen komentar** — i ono što uradi pravilo (LUMI dobije kratko pitanje
+  da to prokomentariše). U M5 se te rečenice izgovaraju na strimu.
+- **Šporet po razlici veštine i recepta.** Šansa za požar zavisi od toga koliko je
+  veština iznad nivoa recepta (isti nivo ~6%, +1 ~2%, +2 ~1%), pa mod uz svaki
+  recept šalje potreban nivo (`Recipe.required_skill_level` [kod]).
+- **Bot nestane → pauza.** Ako je bot bio povezan pa nestao duže od 15 s, mod
+  pauzira igru i nastavlja je kad se bot vrati — Sim ne živi sam satima.
+
+Trošak: više pitanja LUMI-ju, cilj ostaje ≤ ~$0,5/h.
 
 ### Odlučivanje u slojevima
 
@@ -387,7 +418,11 @@ lažnu igru (telefon, Simovi, picker prozori, putovanje). Testovi bota uvek
     nikad ne zovu pravi API i ne pišu u pravi `logs/`;
   - mod se proverava u pravoj igri, a **log fajl** (`mod_logs/lumi_sims.log`) i
     dijagnostika (`lumi.inspect`, `lumi.catalog`) su izvor za popravke.
-- Testovi se prebacuju u repo (`tests/sims/…`) u okviru S-faza.
+- Testovi su u repou (`tests/sims/`), svi jednom komandom:
+  `.venv\Scripts\python.exe tests\sims\run_all.py` (mod na Pythonu 3.7 uz lažnu
+  igru `fake_game.py`, bot na Pythonu iz `.venv`).
+- Šta u ovoj verziji igre stvarno postoji (funkcije, polja) čita se iz koda igre:
+  `py -3.7 sims_mod\tools\game_code.py` (`find`, `show`, `grep`, `dis`).
 
 ## Troškovi (procena)
 
