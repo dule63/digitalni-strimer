@@ -10,7 +10,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from simsbot import lead, rules  # noqa: E402
-from simsbot.lumi import LumiTurn, build_turn_prompt, tidy_say  # noqa: E402
+from simsbot.lead import build_turn_prompt  # noqa: E402
+from simsbot.lumi import LumiTurn, tidy_say  # noqa: E402
 
 ok = True
 

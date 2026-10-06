@@ -20,6 +20,8 @@ SEND_EVERY_SECONDS = 5.0
 SCAN_EVERY_SECONDS = 0.1
 # Sta bot sme da prekine. Za sada samo spavanje - da ume da probudi Sima.
 CANCELLABLE = ("sleep", "nap")
+# LUMI sme da zada vise radnji odjednom (kao igrac koji naklika nekoliko stvari).
+MAX_BATCH = 3
 # Bot je bio povezan pa nestao (ugasen, pao): posle ovoliko sekundi mod pauzira
 # igru, da Sim ne zivi sam satima. Dok igra stoji, veza se proverava na
 # PROBE_EVERY_SECONDS; kad se bot vrati, igra se nastavlja sama.
@@ -41,6 +43,7 @@ class Ticker:
         # Bot sme da zada samo radnju koja je bila u poslednjoj poslatoj listi.
         self.offered = {}
         self.last_action = None
+        self.last_batch = None   # ishod poslednje grupe radnji: {"batch": broj, "results": [...]}
         self.last_dialog = None
         self._reset_guard()
 
@@ -105,6 +108,8 @@ class Ticker:
                 self.offered = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
             if self.last_action is not None:
                 snap["last_action"] = self.last_action
+            if self.last_batch is not None:
+                snap["last_batch"] = self.last_batch
             if self.last_dialog is not None:
                 snap["last_dialog"] = self.last_dialog
             self.bridge.offer(snap)
@@ -184,13 +189,30 @@ class Ticker:
         if not reply:
             return
         self.want_options = bool(reply.get("want_options", True))
-        action = reply.get("action")
-        if not action:
+        actions = reply.get("actions")
+        if actions:
+            self.run_batch(reply.get("batch"), actions)
             return
+        action = reply.get("action")
+        if action:
+            self._run(action)
+
+    def _run(self, action):
         if action.get("cancel"):
             self.cancel(action["cancel"], action.get("reason", ""))
         else:
             self.execute(action.get("id", ""), action.get("reason", ""), bool(action.get("interrupt")))
+
+    def run_batch(self, batch, actions):
+        """Vise radnji redom - idu u red igre (ikonice gore levo), kao kad ih igrac naklika.
+
+        Svaka se proverava i zadaje posebno; ishod svake ide botu u 'last_batch'.
+        """
+        results = []
+        for action in list(actions)[:MAX_BATCH]:
+            self._run(action)
+            results.append(self.last_action)
+        self.last_batch = {"batch": batch, "results": results}
 
     def cancel(self, word, reason=""):
         """Prekida trenutnu radnju (npr. budjenje). Samo reci sa spiska CANCELLABLE."""

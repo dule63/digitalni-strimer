@@ -64,9 +64,10 @@ igra stoji, mod proverava vezu i nastavlja igru istom brzinom kad se bot vrati.
 Za igranje bez bota samo pusti igru dalje (mod je tada više ne dira) ili ukucaj
 `lumi.pause`. Ako bot u toj igri još nije ni bio povezan, mod ne pauzira ništa.
 
-Kad je Sim besposlen, bot traži listu mogućih radnji i bira jednu (M3: prostim
-pravilima - gladan jede, umoran spava). Mod izvršava **samo radnju koja je bila
-u poslednjoj poslatoj listi**, i to u glavnom toku igre, istim putem kao klik igrača.
+Bot stalno traži listu mogućih radnji, a LUMI na svom potezu kaže jednu rečenicu i
+zada do tri radnje redom (bez API ključa biraju pravila). Mod izvršava **samo radnje
+koje su bile u poslednjoj poslatoj listi**, u glavnom toku igre, istim putem kao klik
+igrača: više radnji ide u red igre (ikonice gore levo), kao kad ih igrač naklika.
 
 Lista se pravi **u delovima**: na svakih 0.1 s stvarnog vremena ~15 ms, pa nastavlja
 gde je stala. Igra ne zaseca, a lista obuhvata celu kuću (tuš u kupatilu i kad je

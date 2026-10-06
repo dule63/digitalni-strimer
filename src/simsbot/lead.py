@@ -5,21 +5,40 @@ Pravila ovde nista ne rade sama. Ona samo (a) kazu zasto je LUMI na potezu,
 na ono sto resava problem. Bira i komentarise uvek LUMI.
 """
 
+import time
+from collections import deque
 from dataclasses import dataclass, field
 
+from simsbot.lumi import LumiPlayer, tidy_say
 from simsbot.rules import (
+    AFTER_ACTION_SECONDS,
+    CONFIRM_TIMEOUT_SECONDS,
+    COOK_FAIL_AFTER_SECONDS,
+    COOK_FAIL_BLOCK_SECONDS,
+    COOK_WATCH_SECONDS,
+    IDLE_WORDS,
     PHYSICAL_NEEDS,
+    QUEUE_IDLE_WORDS,
     broken_fixture,
     fire_action_kind,
     fire_risk_cooking,
     game_hour,
     is_bills,
     is_cooking,
+    is_cooking_step,
+    is_idle,
+    is_interruptible,
     is_night,
     is_risky,
     kitchen_blocked,
+    label,
+    on_fire,
     options_for_need,
+    queue_busy,
+    sleeping,
+    words,
 )
+from simsbot.strings import GameStrings, option_text
 
 # Telesna potreba ispod ovoga dobija napomenu (i LUMI sme da prekine nebitno).
 LOW_BELOW = 35
@@ -178,9 +197,434 @@ def wake_options() -> list[dict]:
 
 def why_wake(name: str, job: dict, minutes: int) -> tuple[str, bool]:
     """(tekst, da li je budjenje jedini izbor)."""
-    label, left = job_label(job), minutes_text(minutes)
+    what, left = job_label(job).lower(), minutes_text(minutes)
     if minutes <= WAKE_FORCE_MINUTES:
-        return (f"{name} is asleep and {label.lower()} starts in {left}. Out of time: wake them up now (step 1). "
+        return (f"{name} is asleep and {what} starts in {left}. Out of time: wake them up now (step 1). "
                 "They go tired today."), True
-    return (f"{name} is asleep and {label.lower()} starts in {left} ({job.get('next_start', '?')}). "
+    return (f"{name} is asleep and {what} starts in {left} ({job.get('next_start', '?')}). "
             "Wake them up now (step 1) so there is time to eat and wash, or give them a little longer (no steps)."), False
+
+
+# ---------------------------------------------------------------- pitanje za LUMI
+
+def _needs_line(needs: dict) -> str:
+    return ", ".join(f"{k} {v}" for k, v in needs.items())
+
+
+def _doing_line(doing: list[str] | None) -> str:
+    if is_idle(doing):
+        return "nothing - just standing around"
+    return ", ".join(doing or [])
+
+
+def build_turn_prompt(state: dict, shown: list[dict], history: list[dict], strings: GameStrings | None = None,
+                      why: str = "", notes: list[str] | tuple = (), happened: list[str] | tuple = ()) -> str:
+    """Pitanje za jedan potez: stanje, raspored, sta se desilo, zasto je na potezu, napomene, lista.
+
+    history: [{'time': '14:05', 'say': '...', 'did': 'Read Something (Bookshelf)'}]
+    """
+    name = state.get("name", "the Sim")
+    first_name = name.split()[0] if name else None
+    lines = [f"Your Sim: {name}."]
+    if state.get("traits"):
+        lines.append("Traits: " + ", ".join(state["traits"]) + ".")
+    if state.get("time"):
+        clock, day = state["time"]
+        lines.append(f"Time in game: {clock}, day {day}.")
+    if state.get("mood"):
+        mood, intensity = state["mood"]
+        lines.append(f"Mood: {mood} ({intensity}/3).")
+    if state.get("needs"):
+        lines.append(f"Needs (0 = empty, 100 = full): {_needs_line(state['needs'])}.")
+    if state.get("money") is not None:
+        lines.append(f"Money: {state['money']} simoleons.")
+    if "skills" in state:
+        skills = ", ".join(f"{k} {v}" for k, v in sorted((state.get("skills") or {}).items()))
+        lines.append(f"Skills: {skills or 'none yet'}.")
+    schedule = schedule_line(state)
+    if schedule:
+        lines.append(f"Schedule: {schedule}.")
+    household = [m for m in state.get("household") or [] if m != name]
+    lines.append("Lives with: " + (", ".join(household) if household else "nobody, lives alone") + ".")
+    doing = f"Doing right now: {_doing_line(state.get('doing'))}."
+    if state.get("auto"):
+        doing += f" Started on their own: {', '.join(state['auto'])}."
+    lines.append(doing)
+    # Red igre sadrzi i ono sto se vec izvodi i pasivne delove - LUMI treba samo ono sto stvarno ceka.
+    running = {item.lower() for item in state.get("doing") or []}
+    waiting = [item for item in state.get("queue") or [] if item.lower() not in running and queue_busy([item])]
+    if waiting:
+        lines.append("Still queued: " + ", ".join(waiting) + ".")
+    lines.append("")
+
+    if happened:
+        lines.append("What just happened:")
+        lines += [f"- {item}" for item in happened]
+        lines.append("")
+    if history:
+        lines.append("Your recent turns, oldest first:")
+        for item in history:
+            said = f'"{item["say"]}"' if item.get("say") else "(said nothing)"
+            lines.append(f"- {item['time']} {said} -> {item.get('did') or 'left them to it'}")
+        lines.append("")
+
+    lines.append(f"Why you are up: {why}")
+    if notes:
+        lines.append("Keep in mind:")
+        lines += [f"- {note}" for note in notes]
+    lines.append("")
+
+    if shown:
+        lines.append(f"What {first_name or name} can do right now (nearest first):")
+        for number, option in enumerate(shown, 1):
+            text = option.get("text") or option_text(option, strings, first_name)  # "Radnja (predmet)"
+            if option.get("distance") is not None:
+                text = f"{text[:-1]}, {option['distance']} m)"
+            lines.append(f"{number}. {text}")
+    else:
+        lines.append("There is no list this time: you can only react (no steps).")
+    lines.append("")
+    lines.append("Say your line, then give the steps.")
+    return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- LUMI vodi
+
+HISTORY_SIZE = 6          # njeni poslednji potezi idu u pitanje (kontinuitet, bez ponavljanja)
+MAX_STEPS = 3
+MAX_OPTIONS_SHOWN = 80    # lista iz igre ima ~50-70 stavki
+# Kad Sim sam nesto zapocne: koliko to mora da traje da bi LUMI bila pitana, i
+# koliko se ceka pre nego sto se za istu radnju pita ponovo.
+OWN_AFTER_SECONDS = 8.0
+OWN_REPEAT_SECONDS = 300.0
+# Ista zabava duze od ovoliko minuta igre -> LUMI sme da promeni.
+LONG_GAME_MINUTES = 120
+# Sitnice koje prolaze cutke i kad ih Sim sam zapocne.
+TRIVIAL_WORDS = {"wash", "hands", "flush", "put", "down", "cleanup", "dish", "dishes", "brush", "teeth",
+                 "puddle", "mop", "trash"}
+
+
+@dataclass
+class Moment:
+    """Zasto je LUMI na potezu i sta tada vidi."""
+
+    kind: str                  # free, own, need, edge, wake, event, long
+    why: str
+    shown: list[dict]
+    notes: list[str]
+    must: bool = False         # izbor je suzen - nesto mora da se izabere
+    key: object = None         # po cemu se pamti da je za ovo vec pitana
+
+
+def is_trivial(activity: str) -> bool:
+    found = words(activity)
+    return found <= IDLE_WORDS or bool(found & TRIVIAL_WORDS) or bool(found & QUEUE_IDLE_WORDS)
+
+
+def main_activity(doing: list[str]) -> str | None:
+    """Ono sto Sim stvarno radi ('tv WatchNews'), bez stajanja i sedenja."""
+    return next((a for a in doing if not words(a) <= IDLE_WORDS), None)
+
+
+def game_minutes(state: dict) -> int | None:
+    """Vreme u igri kao broj minuta od pocetka (dan * 1440 + minuti u danu)."""
+    try:
+        clock, day = state["time"]
+        hours, minutes = str(clock).split(":")
+        return int(day) * 1440 + int(hours) * 60 + int(minutes)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def current(option: dict, options: list[dict]) -> dict:
+    """Ista radnja iz najnovije liste (id moze da se promeni), ako je tu."""
+    if any(o.get("id") == option.get("id") for o in options):
+        return option
+    for other in options:
+        if other.get("action") == option.get("action") and other.get("object") == option.get("object"):
+            return other
+    return option  # mod ce je odbiti ako vise nije ponudjena
+
+
+class LumiLead:
+    """LUMI vodi igru: svaki potez je njen - prvo recenica, pa do tri radnje.
+
+    decide() se zove za svako stanje iz igre i mora biti brz: pitanje Claude-u
+    ide u pozadini, a odgovor se primenjuje na nekom od sledecih stanja.
+    """
+
+    def __init__(self, player: LumiPlayer, clock=time.monotonic) -> None:
+        self.player = player
+        self.clock = clock
+        self.describe = lambda option: option.get("text") or option_text(option, player.strings)
+        self.history: deque[dict] = deque(maxlen=HISTORY_SIZE)
+        self.happened: list[str] = []        # dogadjaji od njenog poslednjeg poteza
+        self.asked: dict | None = None       # pitanje na koje se ceka odgovor
+        self.pending: dict | None = None     # zadato, ceka potvrdu igre
+        self.batch = 0
+        self.quiet_until = 0.0
+        self.options: list[dict] = []        # poslednja lista iz igre
+        self.own_seen: dict[str, float] = {}
+        self.own_asked: dict[str, float] = {}
+        self.need_asked: dict[str, str] = {}
+        self.wake_asked: dict[tuple, str] = {}
+        self.activity: str | None = None
+        self.activity_since: int | None = None
+        self.cook_watch: float | None = None
+        self.cook_blocked_until = 0.0
+        self._baseline = False               # prvo stanje samo postavlja polazno (bez dogadjaja)
+        self._dialog_at = None
+        self._was_at_work = False
+        self._fire_was = False
+
+    # ------------------------------------------------------------ glavni tok
+
+    def decide(self, state: dict) -> tuple[dict | None, bool, list[str]]:
+        """(sta se salje modu ili None, da li treba lista radnji, poruke za ispis)."""
+        now = self.clock()
+        messages: list[str] = []
+        if not state.get("game_running"):
+            return None, False, messages
+        doing, queue = state.get("doing") or [], state.get("queue") or []
+        if state.get("options") is not None:
+            self.options = state["options"]
+        at_work = any(job.get("at_work") for job in state.get("jobs") or [])
+        asleep = sleeping(doing) is not None
+        want_options = not (at_work or asleep)
+
+        self._confirm(state, now, messages)
+        self._notice(state, doing, queue, at_work, now, messages)
+
+        if self.asked is not None:
+            result = self.player.take(now, messages)
+            if result is None:
+                return None, want_options, messages
+            asked, self.asked = self.asked, None
+            if "failed" in result:
+                return None, want_options, messages  # sledece stanje pita ponovo
+            return self._apply(asked, result, state, doing, queue, now, messages), want_options, messages
+
+        if self.pending is not None or now < self.quiet_until or at_work or on_fire(doing, queue):
+            return None, want_options, messages
+        moment = self._moment(state, doing, queue, asleep, now)
+        if moment is None or not self.player.can_ask(now):
+            return None, want_options, messages
+        happened = list(self.happened)
+        prompt = build_turn_prompt(state, moment.shown, list(self.history), self.player.strings,
+                                   moment.why, moment.notes, happened)
+        self.player.ask(prompt, moment.shown, state.get("time"), now)
+        self.asked = {"moment": moment, "happened": happened}
+        return None, want_options, messages
+
+    # ------------------------------------------------------------ zasto je na potezu
+
+    def _moment(self, state: dict, doing: list[str], queue: list[str], asleep: bool, now: float) -> Moment | None:
+        name = (state.get("name") or "Your Sim").split()[0]
+        activity, minutes = main_activity(doing), game_minutes(state)
+        if activity != self.activity:
+            self.activity, self.activity_since = activity, minutes
+        if asleep:
+            return self._wake_moment(state, name)
+        if state.get("options") is None:
+            return None  # lista stize sa nekim od sledecih stanja
+
+        options = state["options"]
+        cooking_failed = now < self.cook_blocked_until
+        if cooking_failed:
+            options = [o for o in options if not is_cooking(o)]
+        guarded = guard(state, options)
+        shown, notes = guarded.shown[:MAX_OPTIONS_SHOWN], list(guarded.notes)
+        if cooking_failed:
+            notes.insert(0, "Cooking just failed (the ingredients came out and nothing got made), "
+                            "so it is off the list for a while.")
+        idle = is_idle(doing, queue)
+        can_switch = is_interruptible(doing, queue)
+
+        if guarded.forced:
+            # Ako vec resava problem (jede, na WC-u je), nema sta da se pita.
+            return Moment("edge", guarded.forced, shown, notes, must=True) if idle or can_switch else None
+        if idle:
+            return Moment("free", why_free(name), shown, notes)
+
+        own = [a for a in state.get("auto") or [] if not is_trivial(a)]
+        for seen in list(self.own_seen):
+            if seen not in own:
+                del self.own_seen[seen]
+        for started in own:
+            first = self.own_seen.setdefault(started, now)
+            if now - first >= OWN_AFTER_SECONDS and now - self.own_asked.get(started, float("-inf")) >= OWN_REPEAT_SECONDS:
+                # Jelo, tus, san... se ne prekidaju: tada LUMI sme samo da prokomentarise.
+                return Moment("own", why_own(name, started), shown if is_interruptible([started]) else [], notes,
+                              key=started)
+        if not can_switch:
+            return None
+
+        needs = state.get("needs") or {}
+        for need in list(self.need_asked):
+            if needs.get(need, 100) >= LOW_BELOW:
+                del self.need_asked[need]
+        for need, value in sorted(needs.items(), key=lambda kv: kv[1]):
+            if need not in PHYSICAL_NEEDS or value >= LOW_BELOW:
+                continue
+            level = "very low" if value < VERY_LOW_BELOW else "low"
+            if self.need_asked.get(need) in (level, "very low"):
+                continue
+            return Moment("need", why_need(name, ", ".join(doing)), shown, notes, key=(need, level))
+
+        if self.happened:
+            return Moment("event", why_event(" ".join(self.happened)), shown, notes)
+        if activity and minutes is not None and self.activity_since is not None \
+                and minutes - self.activity_since >= LONG_GAME_MINUTES:
+            return Moment("long", why_long(name, activity), shown, notes, key=minutes)
+        return None
+
+    def _wake_moment(self, state: dict, name: str) -> Moment | None:
+        shift = next_shift(state)
+        if shift is None:
+            return None
+        job, minutes = shift
+        if minutes > WAKE_ASK_MINUTES:
+            return None
+        key = (job.get("name"), job.get("next_day"), job.get("next_start"))
+        must = minutes <= WAKE_FORCE_MINUTES
+        before = self.wake_asked.get(key)
+        if before == "must" or (before == "asked" and not must):
+            return None
+        why, _ = why_wake(name, job, minutes)
+        return Moment("wake", why, wake_options(), guard(state, []).notes, must=must, key=key)
+
+    def _mark(self, moment: Moment, state: dict, now: float) -> None:
+        """Na ovo je odgovorila - ne pita se ponovo dok se nesto ne promeni."""
+        if moment.kind == "own":
+            self.own_asked[moment.key] = now
+        elif moment.kind == "need":
+            self.need_asked[moment.key[0]] = moment.key[1]
+        elif moment.kind == "long":
+            self.activity_since = game_minutes(state)  # sledece pitanje za jos LONG_GAME_MINUTES
+        elif moment.kind == "wake":
+            self.wake_asked = {moment.key: "must" if moment.must else "asked"}
+
+    # ------------------------------------------------------------ njen odgovor
+
+    def _apply(self, asked: dict, result: dict, state: dict, doing: list[str], queue: list[str],
+               now: float, messages: list[str]) -> dict | None:
+        moment: Moment = asked["moment"]
+        turn, shown = result["turn"], result["shown"]
+        say = tidy_say(turn.say)
+        numbers: list[int] = []
+        for number in turn.steps:
+            if 1 <= number <= len(shown) and number not in numbers:
+                numbers.append(number)
+        numbers = numbers[:MAX_STEPS]
+        self._mark(moment, state, now)
+        self.happened = [item for item in self.happened if item not in asked["happened"]]
+        clock = (state.get("time") or ["?"])[0]
+        messages.append(f'LUMI: "{say}"' if say else "LUMI: (cuti)")
+
+        if moment.kind == "wake":
+            if not numbers and not moment.must:
+                messages.append("  -> pusta ga da jos malo spava")
+                return self._done(result, moment, clock, say, [], "let them sleep a little longer")
+            note = None
+            if not numbers:
+                note = "nije izabrala budjenje, a vremena vise nema"
+                messages.append("  (LUMI ga nije probudila, a vremena vise nema - budi se svakako: skola se ne propusta)")
+            messages.append("  -> budjenje")
+            self.pending = {"cancel": WAKE_ID, "at": now}
+            self._done(result, moment, clock, say, ["Wake up"], "woke them up", note)
+            return {"action": {"cancel": "sleep", "label": "budjenje", "reason": f"LUMI: {say}" if say else "LUMI"}}
+
+        chosen = [current(shown[number - 1], self.options) for number in numbers]
+        note = None
+        if not chosen and moment.must and shown:
+            chosen = [current(shown[0], self.options)]
+            note = "nista nije izabrala iz suzenog izbora - prva stavka"
+            messages.append("  (LUMI nije izabrala nista iz suzenog izbora - ide prva stavka, opasnost ne ceka)")
+        if not chosen:
+            messages.append("  -> pusta ga da nastavi")
+            return self._done(result, moment, clock, say, [], None)
+
+        texts = [self.describe(option) for option in chosen]
+        for order, text in enumerate(texts, 1):
+            messages.append(f"  -> {order}. {text}" if len(texts) > 1 else f"  -> {text}")
+        interrupt = not is_idle(doing, queue) and is_interruptible(doing, queue)
+        self.batch += 1
+        actions = [{"id": option["id"], "label": label(option),
+                    "reason": (f"LUMI: {say}" if say else "LUMI") if index == 0 else "LUMI: sledeci korak",
+                    "interrupt": interrupt and index == 0}
+                   for index, option in enumerate(chosen)]
+        self.pending = {"batch": self.batch, "texts": texts, "at": now}
+        if any(is_cooking(option) for option in chosen):
+            self.cook_watch = now
+        self._done(result, moment, clock, say, texts, "; ".join(texts), note)
+        # 'action' je za stariji mod koji ne zna za vise radnji odjednom.
+        return {"batch": self.batch, "actions": actions, "action": actions[0]}
+
+    def _done(self, result: dict, moment: Moment, clock: str, say: str, did: list[str],
+              summary: str | None, note: str | None = None) -> None:
+        self.history.append({"time": clock, "say": say, "did": summary})
+        self.quiet_until = self.clock() + AFTER_ACTION_SECONDS
+        self.player.log_turn(result, moment.kind, say, did, note)
+
+    # ------------------------------------------------------------ sta se desilo u igri
+
+    def _confirm(self, state: dict, now: float, messages: list[str]) -> None:
+        """Da li je igra prihvatila ono sto je LUMI zadala."""
+        pending = self.pending
+        if pending is None:
+            return
+        if "cancel" in pending:
+            last = state.get("last_action") or {}
+            if last.get("id") == pending["cancel"]:
+                messages.append("  -> Sim se probudio" if last.get("ok") else f"  -> budjenje nije uspelo: {last.get('result')}")
+                self.pending = None
+        else:
+            batch = state.get("last_batch") or {}
+            if batch.get("batch") == pending["batch"]:
+                for text, outcome in zip(pending["texts"], batch.get("results") or []):
+                    if outcome.get("ok"):
+                        messages.append(f"  -> {text}: krenulo")
+                        continue
+                    reason = str(outcome.get("result", "")).replace("igra ne dozvoljava: ", "")
+                    messages.append(f"  -> {text}: igra odbila ({reason})")
+                    self.happened.append(f'"{text}" did not start - the game refused: {reason[:160]}')
+                    self.cook_watch = None  # odbijeno kuvanje nije propalo kuvanje
+                self.pending = None
+        if self.pending is None:
+            self.quiet_until = now + AFTER_ACTION_SECONDS
+        elif now - pending["at"] > CONFIRM_TIMEOUT_SECONDS:
+            messages.append("  -> igra nije potvrdila zadato - idem dalje")
+            self.pending = None
+
+    def _notice(self, state: dict, doing: list[str], queue: list[str], at_work: bool, now: float,
+                messages: list[str]) -> None:
+        """Dogadjaji koje LUMI treba da zna na sledecem potezu."""
+        if self.cook_watch is not None:
+            if any(is_cooking_step(a) for a in doing + queue) or now - self.cook_watch > COOK_WATCH_SECONDS:
+                self.cook_watch = None  # kuva (ili se vise ne zna) - sve u redu
+            elif self.pending is None and is_idle(doing, queue) and now - self.cook_watch >= COOK_FAIL_AFTER_SECONDS:
+                self.cook_watch = None
+                self.cook_blocked_until = now + COOK_FAIL_BLOCK_SECONDS
+                self.happened.append("Cooking did not work out: the ingredients came out, then nothing got made.")
+                messages.append("  -> kuvanje nije uspelo (Sim nije poceo da kuva) - neko vreme se ne nudi")
+
+        dialog = state.get("last_dialog") or {}
+        fire = bool(state.get("fire"))
+        if self._baseline:
+            name = (state.get("name") or "Your Sim").split()[0]
+            if dialog.get("at") and dialog.get("at") != self._dialog_at:
+                self.happened.append(self._dialog_text(dialog))
+            if self._was_at_work and not at_work:
+                self.happened.append(f"{name} just got back from school or work.")
+            if self._fire_was and not fire:
+                self.happened.append("The fire is out.")
+        self._baseline = True
+        self._dialog_at, self._was_at_work, self._fire_was = dialog.get("at"), at_work, fire
+
+    def _dialog_text(self, dialog: dict) -> str:
+        strings = self.player.strings
+        title = strings.get(dialog.get("title")) if strings else None
+        chosen = next((c for c in dialog.get("choices") or [] if c.get("id") == dialog.get("chosen")), {})
+        answer = strings.get(chosen.get("text")) if strings else None
+        text = f'A game window popped up ("{title}")' if title else "A game window popped up"
+        return text + (f' and it was answered with "{answer}".' if answer else " and it was answered.")

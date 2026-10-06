@@ -7,8 +7,10 @@ chatom.
 Status: **M0–M4 i S0 završeni** — LUMI (Claude Haiku 4.5 sa njenom ličnošću) bira šta
 Sim radi, pravila čuvaju Sima (potrebe, računi, vodovod, kuhinja, požar, prozori), a
 sve se ispisuje pravim engleskim imenima iz igre. U toku je faza **L — „LUMI vodi"**
-(odluka 2026-10-06): LUMI odlučuje o skoro svemu i zna raspored, pravila ostaju samo
-sigurnosna mreža. Istraživanje mogućnosti: `docs/sims-mogucnosti.md`.
+(odluka 2026-10-06): svaki potez je LUMI-in — prvo kaže, pa uradi; pravila je samo
+pitaju, napominju i na ivici opasnosti suze izbor. Koraci 0 (mod) i 1 (potez, proba
+na suvo) su gotovi, korak 2 (LUMI vodi u igri) je u probi, sledi korak 3 (pauza kad
+LUMI nije dostupna i provera pre strima). Istraživanje mogućnosti: `docs/sims-mogucnosti.md`.
 ---
 
 ## Zašto Sims 4

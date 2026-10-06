@@ -95,6 +95,29 @@ check("nivo i vestina uz svaki recept", cooked, [
 check("obicne radnje nemaju nivo", any("recipe_level" in o for o in options if "Cook" not in o["action"]), False)
 fg.OBJECTS.remove(stove)
 
+print("\n== LUMI zada vise radnji odjednom ==")
+fg.LUMI_SIM.doing = "tv_WatchNews"
+options, _ = game_api.available_actions(fg.LUMI_SIM)
+T.offered = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
+by_action = {o["action"]: o["id"] for o in options}
+fg.PUSHED.clear()
+fg.CANCELLED.clear()
+fg.BLOCKED_BY_GAME.add(5011)  # igra u medjuvremenu vise ne dozvoljava spavanje
+T._handle_reply({"ok": True, "want_options": True, "batch": 7, "action": {"id": by_action["fridge GrabSnack"]}, "actions": [
+    {"id": by_action["lamp TurnOn"], "reason": "LUMI: Lights.", "interrupt": True},
+    {"id": by_action["bed Sleep"], "reason": "LUMI: sledeci korak"},
+    {"id": by_action["toilet Use Sitting"], "reason": "LUMI: sledeci korak"},
+    {"id": by_action["fridge GrabSnack"], "reason": "cetvrta - previse"}]})
+check("zadate redom, najvise tri", [name for name, *_ in fg.PUSHED], ["lamp_TurnOn", "toilet_Use_Sitting"])
+check("samo prva prekida ono sto je radio", [name for name, *_ in fg.CANCELLED], ["tv_WatchNews"])
+check("ishod svake ide botu, sa brojem grupe", (T.last_batch["batch"], [r["ok"] for r in T.last_batch["results"]],
+                                                [r["id"] for r in T.last_batch["results"]]),
+      (7, [True, False, True], [by_action["lamp TurnOn"], by_action["bed Sleep"], by_action["toilet Use Sitting"]]))
+check("'action' se ne izvrsava kad stigne 'actions'", len(fg.PUSHED), 2)
+fg.BLOCKED_BY_GAME.discard(5011)
+T._handle_reply({"ok": True, "action": {"id": by_action["bed Sleep"], "reason": "stari nacin"}})
+check("jedna radnja i dalje radi po starom", fg.PUSHED[-1][0], "bed_Sleep")
+
 print("\n== bot nestane -> pauza, vrati se -> nastavak ==")
 ticker.BOT_LOST_PAUSE_SECONDS = 0.05
 ticker.PROBE_EVERY_SECONDS = 0.0

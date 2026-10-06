@@ -13,7 +13,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 from simsbot import strings as S  # noqa: E402
-from simsbot.lumi import build_prompt  # noqa: E402
+from simsbot.lead import build_turn_prompt  # noqa: E402
 from simsbot.monitor import StateMonitor  # noqa: E402
 
 ok = True
@@ -138,7 +138,7 @@ check("ime hrane je samo token -> tehnicko ime", S.option_text(dish, tokens), "C
 check("radnja samo token -> tehnicko", S.option_text(dict(dish, name_key="0x6"), tokens),
       "cleanup Dishes Aggregate (Food Cereal (empty plate))")
 state = {"name": "Andrew Lewandowski", "needs": {"hunger": 40}, "doing": ["sim-stand"]}
-prompt = build_prompt(state, [snack], [], names)
+prompt = build_turn_prompt(state, [snack], [], names, "Andrew is free.")
 check("u promptu za LUMI", "1. Grab a Snack...: Chips (Fridgerator Classic, 1.7 m)" in prompt, True)
 
 print("\n== prozor igre u ispisu bota ==")

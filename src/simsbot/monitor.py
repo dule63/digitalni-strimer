@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from simsbot.lead import SCHEDULE_NOTE_MINUTES, minutes_text
 from simsbot.rules import cooking_level
 from simsbot.strings import option_text
 
@@ -38,6 +39,11 @@ def describe(state: dict) -> str:
         parts.append(" ".join(f"{NEED_LABELS.get(k, k)} {v}" for k, v in needs.items()))
     doing = state.get("doing")
     parts.append("radi: " + (", ".join(doing) if doing else "nista"))
+    if state.get("auto"):
+        parts.append("sam poceo: " + ", ".join(state["auto"]))
+    schedule = _schedule(state)
+    if schedule:
+        parts.append(schedule)
     if state.get("time"):
         clock, _day = state["time"]
         parts.append(f"{clock} {state.get('speed', '')}".strip())
@@ -50,10 +56,27 @@ def describe(state: dict) -> str:
     return " | ".join(parts)
 
 
+def _schedule(state: dict) -> str:
+    """'u skoli (jos 2 h 10 min)' ili 'skola za 1 h 35 min' kad je blizu; inace prazno."""
+    for job in state.get("jobs") or []:
+        what = "skola" if job.get("category") == "School" else "posao"
+        if job.get("at_work"):
+            left = f" (jos {minutes_text(job['ends_in'])})" if job.get("ends_in") is not None else ""
+            return f"u {'skoli' if what == 'skola' else 'poslu'}{left}"
+        if job.get("work_time"):
+            return f"{what} traje, a Sim nije tamo"
+        if job.get("next_in") is not None and job["next_in"] <= SCHEDULE_NOTE_MINUTES:
+            return f"{what} za {minutes_text(job['next_in'])}"
+    return ""
+
+
 class StateMonitor:
-    def __init__(self, log_dir: Path, strings=None) -> None:
+    def __init__(self, log_dir: Path, strings=None, show_options: bool = True) -> None:
         self.log_dir = log_dir
         self.strings = strings  # GameStrings - pravi tekst prozora igre
+        # Kad igra LUMI, lista se trazi stalno - u prozoru bota bi zatrpala njene poteze
+        # (cela lista je i dalje u logs/sims-DATUM.jsonl).
+        self.show_options = show_options
         self._printed: dict | None = None
         self._printed_at = 0.0
         self._seen_errors: set[str] = set()
@@ -77,7 +100,7 @@ class StateMonitor:
             lines.append(self._dialog_line(dialog))
 
         options = state.get("options")
-        if options is not None:
+        if options is not None and self.show_options:
             labels = {option_text(o, self.strings) for o in options}
             if labels != self._option_labels:
                 self._option_labels = labels

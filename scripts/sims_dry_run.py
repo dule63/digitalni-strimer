@@ -26,10 +26,11 @@ import anthropic  # noqa: E402
 from config import LOG_DIR  # noqa: E402  (ucitava i .env)
 from persona import Persona  # noqa: E402
 from simsbot import lead  # noqa: E402
-from simsbot.lumi import LumiPlayer, LumiTurn, build_turn_prompt, tidy_say  # noqa: E402
+from simsbot.lead import build_turn_prompt  # noqa: E402
+from simsbot.lumi import LumiPlayer, tidy_say  # noqa: E402
 from simsbot.strings import GameStrings, option_text  # noqa: E402
 
-PERSONA_PATH = REPO_ROOT / "persona" / "sims-lead.md"
+PERSONA_PATH = REPO_ROOT / "persona" / "sims.md"
 DEFAULT_LOG = LOG_DIR / "sims-2026-09-28.jsonl"
 
 
@@ -163,7 +164,7 @@ def main() -> int:
             continue
         state, shown, why, notes, happened = prepare(scenario, states)
         prompt = build_turn_prompt(state, shown, [], strings, why, notes, happened)
-        result = player._call(player.persona.text(), prompt, shown, state.get("time"), output_format=LumiTurn)
+        result = player._call(player.persona.text(), prompt, shown, state.get("time"))
         print(f"\n[{number}] {scenario['title']}")
         print(f"    {summary(state)}")
         print(f"    Zasto je na potezu: {why}")
@@ -171,10 +172,10 @@ def main() -> int:
             print(f"    Napomena: {note}")
         for item in happened:
             print(f"    Desilo se: {item}")
-        if "pick" not in result:
+        if "turn" not in result:
             print(f"    GRESKA: {result}")
             continue
-        turn = result["pick"]
+        turn = result["turn"]
         tokens_in += result["usage"][0]
         tokens_out += result["usage"][1]
         print(f"    Lista: {len(shown)} radnji")
