@@ -20,6 +20,11 @@ SEND_EVERY_SECONDS = 5.0
 SCAN_EVERY_SECONDS = 0.1
 # Sta bot sme da prekine. Za sada samo spavanje - da ume da probudi Sima.
 CANCELLABLE = ("sleep", "nap")
+# Bot je bio povezan pa nestao (ugasen, pao): posle ovoliko sekundi mod pauzira
+# igru, da Sim ne zivi sam satima. Dok igra stoji, veza se proverava na
+# PROBE_EVERY_SECONDS; kad se bot vrati, igra se nastavlja sama.
+BOT_LOST_PAUSE_SECONDS = 60.0
+PROBE_EVERY_SECONDS = 5.0
 
 
 class Ticker:
@@ -37,12 +42,21 @@ class Ticker:
         self.offered = {}
         self.last_action = None
         self.last_dialog = None
+        self._reset_guard()
+
+    def _reset_guard(self):
+        self._bot_lost_at = None     # kad je primeceno da bota nema
+        self._guard_done = False     # u ovom prekidu je vec pauzirano (igrac sme da nastavi sam)
+        self._guard_paused = False   # mod je pauzirao igru i ceka bota
+        self._resume_speed = None
+        self._last_probe = 0.0
 
     def start(self):
         """Posle svakog ucitavanja zone - stari tajmer (ako ga ima) se gasi."""
         self.stop()
         self.offered = {}
         self._scan = self._ready = None
+        self._reset_guard()
         _hook_dialogs()  # posle lumi.reload kuka mozda jos ne postoji
         self._timer = game_api.start_repeating_timer(self, self._tick, sim_minutes=1)
         try:
@@ -74,6 +88,10 @@ class Ticker:
             self._scan_tick()
 
         now = time.monotonic()
+        try:
+            self._guard_bot(now)
+        except Exception:
+            log.exception("Provera da li je bot tu nije uspela.")
         if now - self._last_sent < SEND_EVERY_SECONDS:
             return
         self._last_sent = now
@@ -93,8 +111,52 @@ class Ticker:
         except Exception:
             log.exception("Stanje nije poslato.")
 
+    def _guard_bot(self, now):
+        """Bot je bio tu pa nestao: posle BOT_LOST_PAUSE_SECONDS igra se pauzira."""
+        bridge = self.bridge
+        if bridge.connected is not False or bridge.last_ok_at is None:
+            # Povezan - ili bot u ovoj igri jos nije ni bio tu (igrac igra sam).
+            self._bot_lost_at, self._guard_done = None, False
+            return
+        if self._bot_lost_at is None:
+            self._bot_lost_at = now
+        if self._guard_done or now - self._bot_lost_at < BOT_LOST_PAUSE_SECONDS:
+            return
+        self._guard_done = True  # jednom po prekidu - ako igrac sam nastavi, ne diramo vise
+        speed = game_api.pause_game()
+        if speed is None:
+            return
+        self._guard_paused, self._resume_speed = True, speed
+        log.info("Sims bot je nestao - igra je PAUZIRANA. Nastavlja se sama kad se bot vrati; "
+                 "za igranje bez bota samo pusti igru dalje.")
+        try:
+            game_api.notify("LUMI", "Sims bot is gone, so the game is paused. It resumes when the bot is back.")
+        except Exception:
+            log.exception("Obavestenje u igri nije prikazano.")
+
+    def _probe_bot(self):
+        """Igra stoji jer je bot nestao: povremeno probaj vezu; kad se vrati - nastavi."""
+        if self.bridge.connected is True:
+            self._guard_paused = False
+            resumed = game_api.resume_game(self._resume_speed)
+            log.info("Sims bot se vratio - %s.", "igra se nastavlja" if resumed else "igrac je vec nastavio igru")
+            return
+        if game_api.game_speed() != "PAUSED":
+            self._guard_paused = False  # igrac je sam pustio igru - igra bez bota
+            return
+        now = time.monotonic()
+        if now - self._last_probe >= PROBE_EVERY_SECONDS:
+            self._last_probe = now
+            self.bridge.offer(snapshot.build())
+
     def _scan_tick(self):
         if not self.enabled:
+            return
+        if self._guard_paused:
+            try:
+                self._probe_bot()
+            except Exception:
+                log.exception("Provera veze sa botom nije uspela.")
             return
         try:
             self._advance_scan()

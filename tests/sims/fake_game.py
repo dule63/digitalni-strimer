@@ -95,9 +95,32 @@ def add_alarm_real_time(owner, span, callback, repeating=False, use_sleep_time=T
     return alarm
 
 
+class _Speed:
+    def __init__(self, name):
+        self.name = name
+
+    def __repr__(self):
+        return "ClockSpeedMode." + self.name
+
+
+class ClockSpeedMode:
+    PAUSED, NORMAL, SPEED2, SPEED3, SUPER_SPEED3 = (_Speed(n) for n in ("PAUSED", "NORMAL", "SPEED2", "SPEED3", "SUPER_SPEED3"))
+
+
+class GameClock:
+    """Brzina igre: citanje i zadavanje kao u igri (GameClock.set_clock_speed)."""
+
+    @property
+    def clock_speed(self):
+        return getattr(ClockSpeedMode, GAME["speed"])
+
+    def set_clock_speed(self, speed, *args, **kwargs):
+        GAME["speed"] = speed.name
+
+
 module("alarms", add_alarm=add_alarm, cancel_alarm=cancel_alarm, add_alarm_real_time=add_alarm_real_time)
 module("clock", interval_in_sim_minutes=lambda n: ("sim_minutes", n),
-       interval_in_real_seconds=lambda n: ("real_seconds", n))
+       interval_in_real_seconds=lambda n: ("real_seconds", n), ClockSpeedMode=ClockSpeedMode)
 
 
 class Zone:
@@ -180,8 +203,9 @@ module(
     get_instance_manager=lambda t: Manager(STATS) if t == Types.STATISTIC else (Manager(AFFORDANCES) if t == Types.INTERACTION else (Manager(RECIPES) if t == Types.RECIPE else Manager({}))),
     object_manager=lambda: OBJECT_MANAGER,
     time_service=lambda: types.SimpleNamespace(sim_now=Now()),
-    game_clock_service=lambda: types.SimpleNamespace(clock_speed=types.SimpleNamespace(name=GAME["speed"])),
+    game_clock_service=lambda: GAME_CLOCK,
 )
+GAME_CLOCK = GameClock()
 
 
 # ---------------------------------------------------------------- M3: predmeti i radnje
@@ -355,9 +379,16 @@ module("interactions.interaction_finisher", FinishingType=types.SimpleNamespace(
 CANCELLED = []
 
 
+AUTONOMOUS = set()  # imena radnji koje je Sim "sam izabrao" (slobodna volja)
+
+
 class RunningInteraction:
     def __init__(self, name):
         self.affordance = type(name, (), {})
+
+    @property
+    def is_autonomous(self):
+        return self.affordance.__name__ in AUTONOMOUS
 
     def cancel(self, finishing_type, reason):
         CANCELLED.append((self.affordance.__name__, finishing_type, reason))
@@ -442,7 +473,11 @@ class UiDialogOkCancel(UiDialog):
 
 
 class UiDialogNotification(UiDialog):
-    pass
+    @classmethod
+    def TunableFactory(cls):
+        """Kao u igri: TunableFactory().default(vlasnik, title=..., text=...) -> obavestenje."""
+        return types.SimpleNamespace(default=lambda owner, **kwargs: cls(
+            owner=owner, title=kwargs.get("title"), text=kwargs.get("text")))
 
 
 class UiObjectPicker(UiDialogOkCancel):
@@ -475,4 +510,45 @@ module("ui")
 module("ui.ui_dialog", ButtonType=ButtonType, UiDialog=UiDialog, UiDialogOkCancel=UiDialogOkCancel,
        UiDialogResponse=UiDialogResponse)
 module("ui.ui_dialog_service", UiDialogService=UiDialogService)
+module("ui.ui_dialog_notification", UiDialogNotification=UiDialogNotification)
+sims4.localization = module("sims4.localization", LocalizationHelperTuning=types.SimpleNamespace(
+    get_raw_text=lambda text: types.SimpleNamespace(hash=0, raw=text)))
 sys.modules["services"].ui_dialog_service = lambda: UI_DIALOG_SERVICE
+
+
+# ---------------------------------------------------------------- skola i posao
+class TimeSpan:
+    def __init__(self, minutes):
+        self.minutes = minutes
+
+    def in_minutes(self):
+        return self.minutes
+
+
+class Moment:
+    def __init__(self, hour, minute, day):
+        self._hour, self._minute, self._day = hour, minute, day
+
+    def hour(self):
+        return self._hour
+
+    def minute(self):
+        return self._minute
+
+    def day(self):
+        return self._day
+
+
+def career(name, category="School", at_work=False, work_time=False, next_in=95, start=(8, 0), end=(15, 0), day=4,
+           ends_in=None, level=3, performance=41.6, day_off=False):
+    """Posao kao u igri (careers.career_base.CareerBase): polja i get_next_work_time."""
+    cls = type(name, (), {
+        "career_category": types.SimpleNamespace(name=category),
+        "currently_at_work": at_work, "is_work_time": work_time, "taking_day_off": day_off,
+        "user_level": level, "work_performance": performance,
+        "get_next_work_time": lambda self, offset_time=None, check_if_can_go_now=False, consider_skipped_shifts=True,
+        ignore_pto=False: ((None, None, None) if next_in is None else
+                           (TimeSpan(next_in), Moment(start[0], start[1], day), Moment(end[0], end[1], day))),
+        "time_until_end_of_work": lambda self: TimeSpan(ends_in),
+    })
+    return cls()

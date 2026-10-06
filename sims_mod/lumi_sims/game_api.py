@@ -147,7 +147,119 @@ def fire_count():
     for obj in services.object_manager().get_all():
         if any(cls.__name__ == "Fire" for cls in type(obj).__mro__):
             count += 1
+    if count == 0:
+        # Igra i sama vodi racuna o pozaru (FireService.fire_is_active) [kod igre].
+        get_service = getattr(services, "get_fire_service", None)
+        if callable(get_service) and _read(get_service(), "fire_is_active"):
+            count = 1
     return count
+
+
+def _read(owner, name):
+    """Polje ili metoda bez argumenata - u raznim verzijama igre je jedno ili drugo."""
+    value = getattr(owner, name, None)
+    return value() if callable(value) else value
+
+
+def autonomous_actions(sim_info):
+    """Radnje koje je Sim sam izabrao (slobodna volja), a nije ih zadao igrac ili bot.
+
+    Igra to pamti kao izvor radnje: Interaction.is_autonomous [kod igre].
+    """
+    sim = sim_info.get_sim_instance()
+    if sim is None or sim.si_state is None:
+        return []
+    result = []
+    for interaction in tuple(sim.si_state):
+        try:
+            if _read(interaction, "is_autonomous"):
+                result.append(_clean_name(interaction.affordance.__name__))
+        except Exception:
+            continue
+    return result
+
+
+def _clock(moment):
+    return "%02d:%02d" % (moment.hour(), moment.minute())
+
+
+def jobs(sim_info):
+    """Skola i poslovi Sima: da li je sada tamo i kada je sledeci put.
+
+    [{'name': 'Teen HighSchool', 'category': 'School', 'at_work': False,
+      'work_time': False, 'next_in': 95, 'next_start': '08:00', 'next_end': '15:00', ...}]
+    'next_in' su minuti igre do pocetka (CareerBase.get_next_work_time [kod igre]).
+    """
+    tracker = getattr(sim_info, "career_tracker", None)
+    if tracker is None:
+        return []
+    result = []
+    for career in tuple(tracker):
+        job = {"name": _clean_name(type(career).__name__, ("career_",))}
+        try:
+            category = getattr(career, "career_category", None)
+            if category is not None:
+                job["category"] = getattr(category, "name", str(category))
+            job["at_work"] = bool(_read(career, "currently_at_work"))
+            job["work_time"] = bool(_read(career, "is_work_time"))
+            job["day_off"] = bool(_read(career, "taking_day_off"))
+            level, performance = _read(career, "user_level"), _read(career, "work_performance")
+            if level is not None:
+                job["level"] = int(level)
+            if performance is not None:
+                job["performance"] = int(round(performance))
+            until, start, end = career.get_next_work_time(
+                offset_time=None, check_if_can_go_now=False, consider_skipped_shifts=True, ignore_pto=False)
+            if until is not None:
+                job["next_in"] = int(until.in_minutes())
+                job["next_start"], job["next_end"], job["next_day"] = _clock(start), _clock(end), int(start.day())
+            if job["work_time"]:
+                job["ends_in"] = int(career.time_until_end_of_work().in_minutes())
+        except Exception as exc:
+            job["error"] = "%s: %s" % (type(exc).__name__, exc)
+        result.append(job)
+    return result
+
+
+# ---------------------------------------------------------------- pauza i obavestenja
+
+PLAY_SPEEDS = ("NORMAL", "SPEED2", "SPEED3")
+
+
+def pause_game():
+    """Pauzira igru. Vraca brzinu koja je bila, ili None ako je vec stajala."""
+    from clock import ClockSpeedMode
+
+    service = services.game_clock_service()
+    previous = service.clock_speed
+    if previous == ClockSpeedMode.PAUSED:
+        return None
+    service.set_clock_speed(ClockSpeedMode.PAUSED)
+    return previous
+
+
+def resume_game(speed=None):
+    """Nastavlja igru koju je pauzirao mod. False ako ju je igrac vec sam pokrenuo."""
+    from clock import ClockSpeedMode
+
+    service = services.game_clock_service()
+    if service.clock_speed != ClockSpeedMode.PAUSED:
+        return False
+    if getattr(speed, "name", None) not in PLAY_SPEEDS:
+        speed = ClockSpeedMode.NORMAL  # npr. ubrzanje dok svi spavaju ne sme da se zada rucno
+    service.set_clock_speed(speed)
+    return True
+
+
+def notify(title, text):
+    """Obavestenje u igri (gore desno), kao u S4CL. Bez njega mod radi isto."""
+    from sims4.localization import LocalizationHelperTuning
+    from ui.ui_dialog_notification import UiDialogNotification
+
+    def raw(value):
+        return lambda *_, **__: LocalizationHelperTuning.get_raw_text(value)
+
+    UiDialogNotification.TunableFactory().default(None, title=raw(title), text=raw(text)).show_dialog()
 
 
 def game_time():
@@ -316,6 +428,34 @@ def _pair_choice(pair):
     if picked:
         return _picked_name(picked)
     return None
+
+
+def recipe_requirement(pair):
+    """(potreban nivo vestine, vestina) za recept iz stavke podmenija, ili (None, None).
+
+    Recipe.required_skill_level / required_skill, tj. skill_test [kod igre]. Sansa
+    za pozar pri kuvanju zavisi od razlike izmedju vestine Sima i ovog nivoa.
+    """
+    recipe = getattr(_pair_row(pair), "tag", None)
+    if recipe is None:
+        return None, None
+    level = skill = None
+    try:
+        level = getattr(recipe, "required_skill_level", None)
+        if not isinstance(level, (int, float)):
+            level = getattr(getattr(recipe, "skill_test", None), "skill_range_min", None)
+        level = int(level) if isinstance(level, (int, float)) else None
+    except Exception:
+        level = None
+    try:
+        stat = getattr(recipe, "required_skill", None)
+        if not hasattr(stat, "__name__"):
+            stat = getattr(getattr(recipe, "skill_test", None), "skill", None)
+        if hasattr(stat, "__name__"):
+            skill = _clean_name(stat.__name__, SKILL_PREFIXES).replace(" ", "")
+    except Exception:
+        skill = None
+    return level, skill
 
 
 def _picked_name(picked_ids):
@@ -516,6 +656,11 @@ class OptionScan:
             choice_key = _loc_hash(getattr(_pair_row(pair), "name", None))
             if choice_key:
                 option["choice_key"] = choice_key
+            recipe_level, recipe_skill = recipe_requirement(pair)
+            if recipe_level is not None:
+                option["recipe_level"] = recipe_level
+            if recipe_skill:
+                option["recipe_skill"] = recipe_skill
             if choice:
                 option["action"] += ": " + choice
             elif _is_submenu(affordance):

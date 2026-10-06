@@ -32,6 +32,8 @@ def build():
     field("mood", game_api.mood, sim_info)
     field("doing", game_api.current_actions, sim_info)
     field("queue", game_api.queued_actions, sim_info)
+    field("auto", game_api.autonomous_actions, sim_info)
+    field("jobs", game_api.jobs, sim_info)
     field("traits", game_api.personality_traits, sim_info)
     field("money", game_api.household_funds, sim_info)
     field("household", game_api.household_members, sim_info)
@@ -40,6 +42,26 @@ def build():
     field("time", game_api.game_time)
     field("speed", game_api.game_speed)
     return snap
+
+
+def describe_job(job):
+    """'Teen HighSchool (School): sledeci put za 1 h 35 min (08:00-15:00)'."""
+    text = job.get("name", "?")
+    if job.get("category"):
+        text += " (%s)" % job["category"]
+    if job.get("error"):
+        return text + ": GRESKA %s" % job["error"]
+    if job.get("at_work"):
+        text += ": sada je tamo"
+    elif job.get("work_time"):
+        text += ": TRAJE, a Sim nije tamo"
+    if job.get("ends_in") is not None:
+        text += ", jos %d h %02d min" % divmod(job["ends_in"], 60)
+    if job.get("day_off"):
+        text += "; slobodan dan"
+    if job.get("next_in") is not None:
+        text += "; sledeci put za %d h %02d min (%s-%s)" % (divmod(job["next_in"], 60) + (job["next_start"], job["next_end"]))
+    return text
 
 
 def describe(snap):
@@ -60,6 +82,10 @@ def describe(snap):
         lines.append("Potrebe: " + ", ".join("%s %d%%" % kv for kv in snap["needs"].items()))
     if "doing" in snap:
         lines.append("Radi: " + (", ".join(snap["doing"]) or "nista"))
+    if snap.get("auto"):
+        lines.append("Sam izabrao: " + ", ".join(snap["auto"]))
+    for job in snap.get("jobs") or []:
+        lines.append("Raspored: " + describe_job(job))
     if snap.get("traits"):
         lines.append("Osobine: " + ", ".join(snap["traits"]))
     if snap.get("money") is not None:

@@ -38,7 +38,7 @@ Ctrl+Shift+C otvara konzolu:
 | Komanda | Šta radi |
 |---|---|
 | `lumi.ping` | proveri da li je mod učitan i gde piše log |
-| `lumi.status` | ispiše stanje aktivnog Sima: potrebe, raspoloženje, radnju, novac... |
+| `lumi.status` | ispiše stanje aktivnog Sima: potrebe, raspoloženje, radnju, šta je sam izabrao, raspored škole/posla, veštine, novac... |
 | `lumi.bot` | da li je Sims bot povezan i koliko je stanja poslato |
 | `lumi.pause` / `lumi.resume` | zaustavi / nastavi slanje botu i odgovaranje na prozore igre |
 | `lumi.options` | ispiše radnje koje Sim sada može da uradi (isto što dobija bot) |
@@ -57,6 +57,12 @@ Dok se igra, mod na svakih ~5 s šalje stanje Sims botu na `127.0.0.1:8770`
 ```
 
 Dok je igra pauzirana, vreme u igri stoji, pa ni mod ne šalje ništa.
+
+**Bot nestane → pauza.** Ako je bot bio povezan pa nestao (ugašen, pao) duže od
+60 s, mod sam pauzira igru i prikaže obaveštenje, da Sim ne živi sam satima. Dok
+igra stoji, mod proverava vezu i nastavlja igru istom brzinom kad se bot vrati.
+Za igranje bez bota samo pusti igru dalje (mod je tada više ne dira) ili ukucaj
+`lumi.pause`. Ako bot u toj igri još nije ni bio povezan, mod ne pauzira ništa.
 
 Kad je Sim besposlen, bot traži listu mogućih radnji i bira jednu (M3: prostim
 pravilima - gladan jede, umoran spava). Mod izvršava **samo radnju koja je bila
@@ -92,6 +98,9 @@ Igra ne prikazuje greške script modova — sve ide u ovaj fajl.
 | `lumi_sims/bridge.py` | slanje botu iz pozadinske niti |
 | `lumi_sims/log.py` | log fajl |
 | `build.py` | kompajlira Pythonom 3.7 i pakuje u `.ts4script` |
+| `tools/game_code.py` | razvojni alat: čita iz koda igre koje funkcije i polja postoje (`py -3.7 sims_mod\tools\game_code.py find career`) |
+
+Testovi (lažna igra, bez pokretanja Simsa): `.venv\Scripts\python.exe tests\sims\run_all.py`
 
 Pozivi API-ja igre su prilagođeni iz
 [Sims 4 Community Library](https://github.com/DeviantGameMods/Sims4CommunityLibrary)

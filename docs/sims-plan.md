@@ -295,7 +295,7 @@ svoj život.
 - **Šporet po razlici veštine i recepta.** Šansa za požar zavisi od toga koliko je
   veština iznad nivoa recepta (isti nivo ~6%, +1 ~2%, +2 ~1%), pa mod uz svaki
   recept šalje potreban nivo (`Recipe.required_skill_level` [kod]).
-- **Bot nestane → pauza.** Ako je bot bio povezan pa nestao duže od 15 s, mod
+- **Bot nestane → pauza.** Ako je bot bio povezan pa nestao duže od 60 s, mod
   pauzira igru i nastavlja je kad se bot vrati — Sim ne živi sam satima.
 
 Trošak: više pitanja LUMI-ju, cilj ostaje ≤ ~$0,5/h.
