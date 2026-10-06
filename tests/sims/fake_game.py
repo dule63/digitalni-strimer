@@ -1,0 +1,478 @@
+"""Lazna igra za testiranje LUMI Sims moda (Python 3.7). Samo moduli koje mod koristi."""
+
+import os
+import sys
+import types
+
+# Koren repoa i napravljen mod - testovi ne zavise od toga gde je repo.
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TS4SCRIPT = os.path.join(REPO, "sims_mod", "dist", "LumiSims.ts4script")
+
+REGISTERED = {}
+CONSOLE = []
+ALARMS = []
+
+
+def module(name, **attrs):
+    mod = types.ModuleType(name)
+    mod.__dict__.update(attrs)
+    sys.modules[name] = mod
+    return mod
+
+
+class CommandType:
+    Live = "Live"
+
+
+def Command(*aliases, command_type=None):
+    def deco(fn):
+        for alias in aliases:
+            REGISTERED[alias] = fn
+        return fn
+    return deco
+
+
+class CheatOutput:
+    def __init__(self, connection):
+        self.connection = connection
+
+    def __call__(self, text):
+        CONSOLE.append(text)
+
+
+sims4 = module("sims4")
+sims4.commands = module("sims4.commands", Command=Command, CommandType=CommandType, CheatOutput=CheatOutput)
+
+
+class Types:
+    STATISTIC = "STATISTIC"
+    STATIC_COMMODITY = "STATIC_COMMODITY"
+    INTERACTION = "INTERACTION"
+    RECIPE = "RECIPE"
+
+
+sims4.resources = module("sims4.resources", Types=Types)
+objects = module("objects")
+objects.components = module("objects.components")
+objects.components.types = module("objects.components.types", STATISTIC_COMPONENT="STAT_COMP")
+
+
+class TraitType:
+    PERSONALITY = "PERSONALITY"
+    GAMEPLAY = "GAMEPLAY"
+
+
+traits = module("traits")
+traits.trait_type = module("traits.trait_type", TraitType=TraitType)
+
+
+class Alarm:
+    def __init__(self, owner, span, callback, repeating):
+        self.owner, self.span, self.callback, self.repeating = owner, span, callback, repeating
+        self.cancelled = False
+
+    def fire(self):
+        if not self.cancelled:
+            self.callback(self)
+
+
+def add_alarm(owner, span, callback, repeating=False, **kwargs):
+    alarm = Alarm(owner, span, callback, repeating)
+    ALARMS.append(alarm)
+    return alarm
+
+
+def cancel_alarm(handle):
+    handle.cancelled = True
+
+
+REAL_ALARMS = []  # tajmeri po stvarnom vremenu - posebno, da ALARMS[-1] ostane tik igre
+
+
+def add_alarm_real_time(owner, span, callback, repeating=False, use_sleep_time=True, cross_zone=False):
+    alarm = Alarm(owner, span, callback, repeating)
+    REAL_ALARMS.append(alarm)
+    return alarm
+
+
+module("alarms", add_alarm=add_alarm, cancel_alarm=cancel_alarm, add_alarm_real_time=add_alarm_real_time)
+module("clock", interval_in_sim_minutes=lambda n: ("sim_minutes", n),
+       interval_in_real_seconds=lambda n: ("real_seconds", n))
+
+
+class Zone:
+    def on_loading_screen_animation_finished(self):
+        return "zone-ok"
+
+
+module("zone", Zone=Zone)
+
+STATS = {i: type(n, (), {}) for i, n in [
+    (16656, "motive_Hunger"), (16654, "motive_Energy"), (16655, "motive_Fun"),
+    (16658, "motive_Social"), (16657, "motive_Hygiene"), (16652, "motive_Bladder")]}
+VALUES = {"motive_Hunger": -60.0, "motive_Energy": 100.0, "motive_Fun": 0.0,
+          "motive_Social": 20.0, "motive_Hygiene": -100.0, "motive_Bladder": 50.0}
+
+
+class Manager:
+    def __init__(self, items):
+        self.items = items
+
+    def get(self, key):
+        return self.items.get(key)
+
+
+class StatComponent:
+    def get_stat_value(self, stat):
+        return VALUES.get(stat.__name__)
+
+
+class Household:
+    funds = types.SimpleNamespace(money=20450)
+
+    def sim_info_gen(self):
+        return iter([LUMI_SIM])
+
+
+class SimInfo:
+    def __init__(self, first, last):
+        self.first_name, self.last_name = first, last
+        self.household = Household()
+        self.trait_tracker = types.SimpleNamespace(equipped_traits=[
+            type("trait_Cheerful", (), {"trait_type": TraitType.PERSONALITY})])
+        self.doing = "stereo_Dance"
+
+    def get_component(self, kind):
+        return StatComponent() if kind == "STAT_COMP" else None
+
+    def get_mood(self):
+        return type("Mood_Happy", (), {})
+
+    def get_mood_intensity(self):
+        return 2
+
+    def get_sim_instance(self):
+        return SIM_INSTANCE if self is LUMI_SIM else None
+
+
+LUMI_SIM = SimInfo("Lumi", "Lovelace")
+
+
+class Now:
+    def hour(self):
+        return 14
+
+    def minute(self):
+        return 5
+
+    def day(self):
+        return 3
+
+
+GAME = {"zone": types.SimpleNamespace(is_zone_running=True),
+        "client": types.SimpleNamespace(active_sim_info=LUMI_SIM),
+        "speed": "NORMAL"}
+
+module(
+    "services",
+    current_zone=lambda: GAME["zone"],
+    client_manager=lambda: types.SimpleNamespace(get_first_client=lambda: GAME["client"]),
+    get_instance_manager=lambda t: Manager(STATS) if t == Types.STATISTIC else (Manager(AFFORDANCES) if t == Types.INTERACTION else (Manager(RECIPES) if t == Types.RECIPE else Manager({}))),
+    object_manager=lambda: OBJECT_MANAGER,
+    time_service=lambda: types.SimpleNamespace(sim_now=Now()),
+    game_clock_service=lambda: types.SimpleNamespace(clock_speed=types.SimpleNamespace(name=GAME["speed"])),
+)
+
+
+# ---------------------------------------------------------------- M3: predmeti i radnje
+class InteractionContext:
+    SOURCE_SCRIPT_WITH_USER_INTENT = "SCRIPT_WITH_USER_INTENT"
+
+    def __init__(self, sim, source, priority, run_priority=None, insert_strategy=None):
+        self.sim, self.source, self.priority = sim, source, priority
+        self.run_priority, self.insert_strategy = run_priority, insert_strategy
+
+
+module("interactions")
+module("interactions.context", InteractionContext=InteractionContext,
+       QueueInsertStrategy=types.SimpleNamespace(LAST="LAST", NEXT="NEXT"))
+module("interactions.priority", Priority=types.SimpleNamespace(High="High"))
+
+
+def pos(x, z, y=0.0):
+    return types.SimpleNamespace(x=x, y=y, z=z)
+
+
+class PickerSuperInteraction:
+    pass
+
+
+class ObjectPickerInteraction(PickerSuperInteraction):
+    pass
+
+
+def aff(name, guid, user=True, base=object):
+    return type(name, (base,), {"guid64": guid, "allow_user_directed": user})
+
+
+AFFORDANCES = {}
+
+
+def register(*affs):
+    for a in affs:
+        AFFORDANCES[a.guid64] = a
+    return affs
+
+
+class GameObject:
+    def __init__(self, oid, cls_name, position, affs, hidden=False, definition_name=None):
+        self.id, self.position, self._super_affordances, self._hidden = oid, position, register(*affs), hidden
+        self.definition = types.SimpleNamespace(name=definition_name) if definition_name else None
+        self.__class__ = type(cls_name, (GameObject,), {})
+
+    def is_hidden(self):
+        return self._hidden
+
+
+class FakeAOP:
+    """Stavka menija igre: radnja + predmet (+ izabrana stavka podmenija)."""
+
+    def __init__(self, affordance, target, picked=()):
+        self.affordance, self.target = affordance, target
+        self.interaction_parameters = {"picked_item_ids": picked} if picked else {}
+
+    def test(self, context):
+        if self.affordance.guid64 in BLOCKED_BY_GAME:
+            return TestResult(False, "not tired enough")
+        return TestResult(True)
+
+    def test_and_execute(self, context):
+        result = self.test(context)
+        if not result:
+            return result
+        PUSHED.append((self.affordance.__name__, self.target.id, context.insert_strategy,
+                       tuple(self.interaction_parameters.get("picked_item_ids", ()))))
+        LUMI_SIM.doing = self.affordance.__name__
+        return TestResult(True)
+
+
+RECIPES = {9001: type("recipe_Snack_Chips", (), {}), 9002: type("recipe_Snack_Fruit", (), {}),
+           9003: type("recipe_Snack_Cheese", (), {}), 9004: type("recipe_Snack_Cookies", (), {})}
+
+
+def snack_menu(cls, target, context):
+    yield FakeAOP(cls, target)  # bez izabrane uzine - ne sme u listu
+    for recipe_id in (9001, 9002, 9003, 9004):
+        yield FakeAOP(cls, target, (recipe_id,))
+
+
+def single_menu(cls, target, context):
+    yield FakeAOP(cls, target)
+
+
+def menu_aff(name, guid, menu, base=object):
+    return type(name, (base,), {"guid64": guid, "allow_user_directed": True,
+                                "potential_interactions": classmethod(menu)})
+
+
+FRIDGE = GameObject(101, "object_fridge", pos(2, 0), [aff("fridge_GrabSnack", 5001), aff("fridge_Clean", 5002),
+                                                    aff("fridge_Debug_Refill", 5003),
+                                                    menu_aff("fridge_GrabSnack_PieMenu", 5004, snack_menu,
+                                                             base=PickerSuperInteraction)],
+                    definition_name="fridgeCheap")
+LAMP1 = GameObject(107, "object_lamp", pos(1, 0), [aff("lamp_TurnOn", 5061)])
+LAMP2 = GameObject(108, "object_lamp", pos(1.2, 0), [aff("lamp_TurnOn", 5061)])
+COUNTER = GameObject(109, "object_counter", pos(1.5, 0), [aff("simPickerInteraction_GroupCooking_Counter", 5071)])
+DRESSER = GameObject(110, "object_dresser", pos(2.5, 0), [aff("dresser_ChangeSim", 5081),
+                                                        aff("dresser_PickOutfit", 5082, base=ObjectPickerInteraction)])
+BED = GameObject(102, "object_bed", pos(6, 1), [aff("bed_Sleep", 5011), aff("bed_Nap", 5012)])
+TOILET = GameObject(103, "object_toilet", pos(4, 4), [aff("toilet_Use_Sitting", 5021)])
+TV = GameObject(104, "object_tv", pos(3, -2), [menu_aff("tv_WatchKids", 5031, single_menu),
+                                              aff("tv_AutonomousOnly", 5032, user=False)])
+FAR_STEREO = GameObject(105, "object_stereo", pos(80, 80), [aff("stereo_Dance", 5041)])
+HIDDEN_BOX = GameObject(106, "object_box", pos(1, 1), [aff("box_Open", 5051)], hidden=True)
+OBJECTS = [FAR_STEREO, TV, TOILET, BED, FRIDGE, HIDDEN_BOX, LAMP1, LAMP2, COUNTER, DRESSER]
+# Radnje koje test igre trenutno odbija (npr. Sim nije dovoljno umoran za dremku).
+BLOCKED_BY_GAME = {5012}
+
+
+class ObjectManager:
+    def get_all(self):
+        return list(OBJECTS) + [SIM_INSTANCE]
+
+    def get(self, oid):
+        for o in OBJECTS:
+            if o.id == oid:
+                return o
+        return None
+
+
+OBJECT_MANAGER = ObjectManager()
+
+
+class TestResult:
+    def __init__(self, ok, reason=None):
+        self.ok, self.reason = ok, reason
+
+    def __bool__(self):
+        return self.ok
+
+    def __str__(self):
+        return "TestResult(%s)" % self.ok
+
+
+PUSHED = []
+
+
+class FakeSim:
+    is_sim = True
+    position = pos(0, 0)
+    queue = []  # radnje koje cekaju u redu (imaju guid64)
+
+    def is_hidden(self):
+        return False
+
+    @property
+    def si_state(self):
+        return [RunningInteraction(LUMI_SIM.doing)]
+
+    def test_super_affordance(self, affordance, target, context, picked_object=None):
+        assert context.source == InteractionContext.SOURCE_SCRIPT_WITH_USER_INTENT
+        if affordance.guid64 in BLOCKED_BY_GAME:
+            return TestResult(False, "not tired enough")
+        return TestResult(True)
+
+    def push_super_affordance(self, affordance, target, context, picked_object=None):
+        PUSHED.append((affordance.__name__, target.id, context.insert_strategy))
+        LUMI_SIM.doing = affordance.__name__
+        return TestResult(True)
+
+
+SIM_INSTANCE = FakeSim()
+
+
+module("interactions.interaction_finisher", FinishingType=types.SimpleNamespace(USER_CANCEL="USER_CANCEL"))
+CANCELLED = []
+
+
+class RunningInteraction:
+    def __init__(self, name):
+        self.affordance = type(name, (), {})
+
+    def cancel(self, finishing_type, reason):
+        CANCELLED.append((self.affordance.__name__, finishing_type, reason))
+        LUMI_SIM.doing = "sim-stand"
+
+
+# ---------------------------------------------------------------- prozori igre (M3+)
+# Po uzoru na ui.ui_dialog / ui.ui_dialog_service iz igre: prozor se prikaze
+# kroz servis (dialog_show), a klik igraca stize kao dialog_respond(id, odgovor).
+class ButtonType:
+    DIALOG_RESPONSE_OK = -1
+    DIALOG_RESPONSE_CANCEL = -2
+
+
+class LocalizedString:
+    def __init__(self, key):
+        self.hash = key
+
+
+def loc(key):
+    return lambda *tokens: LocalizedString(key)
+
+
+class UiDialogResponse:
+    def __init__(self, dialog_response_id, text=None):
+        self.dialog_response_id = dialog_response_id
+        self.text = text
+
+
+class CallableList(list):
+    def __call__(self, *args):
+        for fn in list(self):
+            fn(*args)
+
+
+_NEXT_DIALOG_ID = [1000]
+
+
+class UiDialogBase:
+    def __init__(self, owner=None, title=None, text=None):
+        _NEXT_DIALOG_ID[0] += 1
+        self.dialog_id = _NEXT_DIALOG_ID[0]
+        self.owner, self.title, self.text = owner, title, text
+        self._listeners = CallableList()
+        self.response = None
+
+    def add_listener(self, fn):
+        self._listeners.append(fn)
+
+    def show_dialog(self, on_response=None, **kwargs):
+        if on_response is not None:
+            self.add_listener(on_response)
+        sys.modules["services"].ui_dialog_service().dialog_show(self, None, **kwargs)
+
+    def respond(self, response):
+        self.response = response
+        self._listeners(self)
+        return True
+
+    def _get_responses_gen(self):
+        return iter(())
+
+
+class UiDialog(UiDialogBase):
+    def __init__(self, responses=(), **kwargs):
+        super().__init__(**kwargs)
+        self._responses = list(responses)
+
+    def _get_responses_gen(self):
+        yield from self._responses
+
+
+class UiDialogOkCancel(UiDialog):
+    def _get_responses_gen(self):
+        yield from super()._get_responses_gen()
+        yield UiDialogResponse(ButtonType.DIALOG_RESPONSE_OK, loc(0x111))
+        yield UiDialogResponse(ButtonType.DIALOG_RESPONSE_CANCEL, loc(0x222))
+
+    @property
+    def accepted(self):
+        return self.response == ButtonType.DIALOG_RESPONSE_OK
+
+
+class UiDialogNotification(UiDialog):
+    pass
+
+
+class UiObjectPicker(UiDialogOkCancel):
+    pass
+
+
+SHOWN_DIALOGS = []  # prozori koje bi igrac video (igra stoji)
+
+
+class UiDialogService:
+    def __init__(self):
+        self._active_dialogs = {}
+
+    def dialog_show(self, dialog, phone_ringtone_type, **kwargs):
+        self._active_dialogs[dialog.dialog_id] = dialog
+        SHOWN_DIALOGS.append(dialog)
+
+    def dialog_respond(self, dialog_id, response, resolver=None):
+        dialog = self._active_dialogs.get(dialog_id)
+        if dialog is None:
+            return False
+        if dialog.respond(response):
+            del self._active_dialogs[dialog_id]
+            return True
+        return False
+
+
+UI_DIALOG_SERVICE = UiDialogService()
+module("ui")
+module("ui.ui_dialog", ButtonType=ButtonType, UiDialog=UiDialog, UiDialogOkCancel=UiDialogOkCancel,
+       UiDialogResponse=UiDialogResponse)
+module("ui.ui_dialog_service", UiDialogService=UiDialogService)
+sys.modules["services"].ui_dialog_service = lambda: UI_DIALOG_SERVICE
