@@ -250,8 +250,24 @@ def option_text(option: dict, strings: "GameStrings | None", sim_name: str | Non
         action = f"{action}: {choice}"
     # Ime hrane je samo token ('{0.String}' -> '…'): igra ga popuni receptom, mi ne.
     obj = _readable(strings.get(option.get("object_key"), sim_name))
-    obj = (obj + _tag(option.get("object", ""))) if obj else option.get("object", "?")
-    return f"{action} ({obj})"
+    if not obj:
+        return f"{action} ({option.get('object', '?')})"
+    # Kataloska imena su cesto samo brend ('The Ambassador' je WC solja) - uz njih ide vrsta predmeta.
+    kind = object_kind(option.get("object", ""))
+    if kind and kind not in obj.lower():
+        obj = f"{obj}, {kind}"
+    return f"{action} ({obj}{_tag(option.get('object', ''))})"
+
+
+# Prva rec tehnickog imena je vrsta predmeta ('toiletC 02' -> 'toilet'); ove ne govore nista.
+_NO_KIND = {"food", "drink", "object", "generic", "ingredient", "frying", "gardening", "puddle", "sim", "sit", "inviseractable"}
+
+
+def object_kind(technical_object: str) -> str:
+    """'toiletC 02' -> 'toilet', 'ShowerSC1x1 01' -> 'shower', 'tvSurfaceLOW1x1 01' -> 'tv'."""
+    match = re.match(r"[A-Za-z]?[a-z]+", technical_object or "")
+    kind = match.group(0).lower() if match else ""
+    return "" if kind in _NO_KIND or len(kind) < 2 else kind
 
 
 def _readable(text: str | None) -> str | None:

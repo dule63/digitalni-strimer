@@ -88,7 +88,8 @@ COOK_WATCH_SECONDS = 90.0
 COOK_FAIL_BLOCK_SECONDS = 600.0
 # Sporet (i rerna, rostilj) tek od ovog nivoa kuvanja: ispod je sansa za pozar
 # velika, narocito na jeftinom sporetu - a Sim moze da izgori.
-STOVE_MIN_COOKING = 3
+STOVE_MIN_COOKING = 3  # samo kad mod ne salje nivo recepta
+FIRE_SAFE_MARGIN = 2   # vestina mora biti bar ovoliko iznad nivoa recepta
 COOKING_SKILLS = ("HomestyleCooking", "GourmetCooking")
 STOVE_WORDS = {"stove", "oven", "grill"}
 # Pozar: dok gori, bot samo gasi ili zove vatrogasce. Ponovni pokusaj posle:
@@ -116,9 +117,14 @@ def is_risky(option: dict) -> bool:
     return bool(found & {"repair", "upgrade", "tinker"}) and not is_plumbing_repair(option)
 
 
+def is_bills(option: dict) -> bool:
+    """Placanje racuna ('mailbox PayBills')."""
+    return all(w in words(option.get("action", "")) for w in BILLS_GROUP)
+
+
 def pay_bills(options: list[dict], recent: dict[str, float], now: float) -> tuple[dict | None, str]:
     for option in options:
-        if all(w in words(option.get("action", "")) for w in BILLS_GROUP):
+        if is_bills(option):
             if now - recent.get(repeat_key(option), float("-inf")) >= BILLS_BLOCK_SECONDS:
                 return option, "racuni cekaju (inace igra iskljuci struju i vodu)"
     return None, ""
@@ -170,6 +176,33 @@ def stove_cooking(options: list[dict]) -> list[dict]:
     on_stove = [o for o in options if is_cooking(o) and words(o.get("object", "")) & STOVE_WORDS]
     recipes = {_recipe(o) for o in on_stove if _recipe(o)}
     return on_stove + [o for o in options if is_cooking(o) and _recipe(o) in recipes and o not in on_stove]
+
+
+def fire_risk_cooking(options: list[dict], skills: dict | None) -> list[dict]:
+    """Kuvanje na sporetu koje je za ovog Sima rizicno (pozar).
+
+    Sansa za pozar zavisi od razlike vestine i nivoa recepta: isti nivo ~6%,
+    jedan iznad ~2%, dva i vise ~1%. Bezbedno je tek od FIRE_SAFE_MARGIN iznad.
+    Mod salje nivo uz recept ('recipe_level'); bez njega (stariji mod) vazi
+    stari prag STOVE_MIN_COOKING.
+    """
+    skills = skills or {}
+    best = max((int(skills.get(name, 0)) for name in COOKING_SKILLS), default=0)
+    risky = []
+    for option in stove_cooking(options):
+        level = option.get("recipe_level")
+        if level is None:
+            if best < STOVE_MIN_COOKING:
+                risky.append(option)
+        elif int(skills.get(option.get("recipe_skill") or COOKING_SKILLS[0], 0)) < level + FIRE_SAFE_MARGIN:
+            risky.append(option)
+    return risky
+
+
+def options_for_need(options: list[dict], need: str) -> list[dict]:
+    """Sve radnje koje stvarno resavaju potrebu (bez slabih zamena kao sto je pranje ruku)."""
+    groups = NEED_KEYWORDS.get(need, []) + (MEAL_KEYWORDS if need == "hunger" else [])
+    return [o for o in options if any(_matches(o, g) for g in groups) and not is_weak(need, o)]
 
 
 def on_fire(doing: list[str] | None, queue: list[str] | None = None) -> bool:
@@ -324,7 +357,7 @@ class RuleBrain:
         # Kuvanje: kad je zadato (prati se da li je Sim poceo) i do kad se ne nudi.
         self.cook_watch: float | None = None
         self.cook_blocked_until = 0.0
-        self.cooking_level = 0  # dok mod ne javi vestine - kao da ne ume (bez sporeta)
+        self.skills: dict = {}  # dok mod ne javi vestine - kao da ne ume (bez sporeta)
         self.fire_since: float | None = None
         # Kako se radnja ispisuje u "ODLUKA:" redovima (LumiBrain: pravo englesko ime).
         self.describe = label
@@ -339,7 +372,7 @@ class RuleBrain:
         self._check_confirmation(state.get("last_action"), now, messages)
         self._watch_cooking(state, now, messages)
         if "skills" in state:
-            self.cooking_level = cooking_level(state)
+            self.skills = state.get("skills") or {}
 
         fire = self._fire(state, now, messages)
         if fire is not None:
@@ -394,7 +427,7 @@ class RuleBrain:
         """Bez radnji izabranih u poslednjih REPEAT_BLOCK_SECONDS, bez kuvanja koje bi propalo
         i bez sporeta dok Sim ne ume da kuva (pozar)."""
         no_cooking = now < self.cook_blocked_until or kitchen_blocked(options)
-        no_stove = stove_cooking(options) if self.cooking_level < STOVE_MIN_COOKING else []
+        no_stove = fire_risk_cooking(options, self.skills)
         return [o for o in options
                 if now - self.recent.get(repeat_key(o), float("-inf")) >= REPEAT_BLOCK_SECONDS
                 and not (no_cooking and is_cooking(o)) and o not in no_stove]

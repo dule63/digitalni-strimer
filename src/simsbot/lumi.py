@@ -12,6 +12,7 @@ LUMI-in izbor ide uz odgovor na neko od sledecih stanja (~5 s kasnije).
 
 import json
 import logging
+import re
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -23,7 +24,9 @@ from pydantic import BaseModel, Field
 
 from config import REPO_ROOT
 from persona import Persona
-from simsbot.rules import STOVE_MIN_COOKING, RuleBrain, cooking_level, game_hour, is_idle, is_risky, label
+from simsbot.lead import schedule_line
+from simsbot.rules import (STOVE_MIN_COOKING, RuleBrain, cooking_level, game_hour, is_idle, is_risky, label,
+                           queue_busy)
 from simsbot.strings import GameStrings, option_text
 
 log = logging.getLogger(__name__)
@@ -108,6 +111,114 @@ def build_prompt(state: dict, options: list[dict], history: list[dict],
     return "\n".join(lines)
 
 
+class LumiTurn(BaseModel):
+    """Jedan LUMI-in potez u fazi L: prvo kaze, pa uradi."""
+
+    say: str = Field(description=(
+        "What LUMI says out loud right before it happens. One short line, at most 12 words, "
+        "about the first step. Empty string when it is not worth a comment."))
+    steps: list[int] = Field(description=(
+        "Numbers of the actions to do next, in order - like queuing clicks. One to three numbers. "
+        "Empty list = leave the Sim doing what they are doing."))
+
+
+SAY_MAX_WORDS = 15
+# Haiku voli da pocne ovako bez obzira na uputstvo; na strimu to zvuci kao postapalica.
+_FILLER_OPENERS = ("right", "alright", "all right", "okay", "ok", "so", "well")
+
+
+def tidy_say(text: str) -> str:
+    """LUMI-ina recenica spremna za izgovor: bez postapalice na pocetku i ne duza od SAY_MAX_WORDS.
+
+    Predugacka se skracuje na cele recenice (nikad usred recenice), a ako je i
+    prva predugacka, ostaje cela - bolje duza nego odsecena.
+    """
+    text = " ".join((text or "").split())
+    lowered = text.lower()
+    for opener in _FILLER_OPENERS:
+        for mark in (", ", ". ", "! "):
+            if lowered.startswith(opener + mark):
+                text = text[len(opener) + len(mark):]
+                text = text[:1].upper() + text[1:]
+                lowered = text.lower()
+    if len(text.split()) <= SAY_MAX_WORDS:
+        return text
+    kept: list[str] = []
+    for sentence in re.findall(r"[^.!?]+[.!?]+|[^.!?]+$", text):
+        if kept and len(" ".join(kept + [sentence.strip()]).split()) > SAY_MAX_WORDS:
+            break
+        kept.append(sentence.strip())
+    return " ".join(kept)
+
+
+def build_turn_prompt(state: dict, shown: list[dict], history: list[dict], strings: GameStrings | None = None,
+                      why: str = "", notes: list[str] | tuple = (), happened: list[str] | tuple = ()) -> str:
+    """Pitanje za jedan potez: stanje, raspored, sta se desilo, zasto je na potezu, napomene, lista.
+
+    history: [{'time': '14:05', 'say': '...', 'did': 'Read Something (Bookshelf)'}]
+    """
+    name = state.get("name", "the Sim")
+    first_name = name.split()[0] if name else None
+    lines = [f"Your Sim: {name}."]
+    if state.get("traits"):
+        lines.append("Traits: " + ", ".join(state["traits"]) + ".")
+    if state.get("time"):
+        clock, day = state["time"]
+        lines.append(f"Time in game: {clock}, day {day}.")
+    if state.get("mood"):
+        mood, intensity = state["mood"]
+        lines.append(f"Mood: {mood} ({intensity}/3).")
+    if state.get("needs"):
+        lines.append(f"Needs (0 = empty, 100 = full): {_needs_line(state['needs'])}.")
+    if state.get("money") is not None:
+        lines.append(f"Money: {state['money']} simoleons.")
+    if "skills" in state:
+        skills = ", ".join(f"{k} {v}" for k, v in sorted((state.get("skills") or {}).items()))
+        lines.append(f"Skills: {skills or 'none yet'}.")
+    schedule = schedule_line(state)
+    if schedule:
+        lines.append(f"Schedule: {schedule}.")
+    household = [m for m in state.get("household") or [] if m != name]
+    lines.append("Lives with: " + (", ".join(household) if household else "nobody, lives alone") + ".")
+    doing = f"Doing right now: {_doing_line(state.get('doing'))}."
+    if state.get("auto"):
+        doing += f" Started on their own: {', '.join(state['auto'])}."
+    lines.append(doing)
+    if queue_busy(state.get("queue")):
+        lines.append("Still queued: " + ", ".join(state["queue"]) + ".")
+    lines.append("")
+
+    if happened:
+        lines.append("What just happened:")
+        lines += [f"- {item}" for item in happened]
+        lines.append("")
+    if history:
+        lines.append("Your recent turns, oldest first:")
+        for item in history:
+            said = f'"{item["say"]}"' if item.get("say") else "(said nothing)"
+            lines.append(f"- {item['time']} {said} -> {item.get('did') or 'left them to it'}")
+        lines.append("")
+
+    lines.append(f"Why you are up: {why}")
+    if notes:
+        lines.append("Keep in mind:")
+        lines += [f"- {note}" for note in notes]
+    lines.append("")
+
+    if shown:
+        lines.append(f"What {first_name or name} can do right now (nearest first):")
+        for number, option in enumerate(shown, 1):
+            text = option.get("text") or option_text(option, strings, first_name)  # "Radnja (predmet)"
+            if option.get("distance") is not None:
+                text = f"{text[:-1]}, {option['distance']} m)"
+            lines.append(f"{number}. {text}")
+    else:
+        lines.append("There is no list this time: you can only react (no steps).")
+    lines.append("")
+    lines.append("Say your line, then give the steps.")
+    return "\n".join(lines)
+
+
 class LumiPlayer:
     """Pita Claude-a (u pozadinskoj niti) i vodi racuna o trosku."""
 
@@ -174,7 +285,7 @@ class LumiPlayer:
         self._recent_calls.append(now)
         self._future = self._executor.submit(self._call, system, prompt, shown, state.get("time"))
 
-    def _call(self, system: str, prompt: str, shown: list[dict], game_time) -> dict:
+    def _call(self, system: str, prompt: str, shown: list[dict], game_time, output_format=None) -> dict:
         """U pozadinskoj niti. Vraca recnik - izuzeci ostaju ovde."""
         started = time.perf_counter()
         try:
@@ -183,7 +294,7 @@ class LumiPlayer:
                 max_tokens=MAX_TOKENS,
                 system=system,
                 messages=[{"role": "user", "content": prompt}],
-                output_format=LumiPick,
+                output_format=output_format or LumiPick,
             )
         except (anthropic.AuthenticationError, anthropic.PermissionDeniedError,
                 anthropic.NotFoundError, anthropic.BadRequestError) as exc:

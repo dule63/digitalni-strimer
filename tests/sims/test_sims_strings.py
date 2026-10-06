@@ -120,6 +120,18 @@ check("bez teksta radnje -> tehnicko", S.option_text(plate, names), "generic con
 plate["name_key"] = "0x1"
 check("oznaka tanjira ostaje", S.option_text(plate, names), "Grab a Snack... (Plate (spoiled))")
 check("bez tekstova uopste", S.option_text(snack, None), "fridge GrabSnack PieMenu: Food Snack Chips (fridgeLOW 01)")
+brands = FakeStrings({"0xU": "Use", "0xA": "The Ambassador", "0xS": "Post Modern Shower Stall", "0xC": "Clean Up", "0xP": "Plate"})
+check("brend bez vrste -> dodata vrsta predmeta",
+      S.option_text({"action": "toilet-use-sitting", "object": "toiletC 02", "name_key": "0xU", "object_key": "0xA"}, brands),
+      "Use (The Ambassador, toilet)")
+check("vrsta je vec u imenu -> bez dodatka",
+      S.option_text({"action": "shower TakeShower", "object": "ShowerSC1x1 01", "name_key": "0xU", "object_key": "0xS"}, brands),
+      "Use (Post Modern Shower Stall)")
+check("hrana: bez vrste, oznaka ostaje",
+      S.option_text({"action": "cleanup Dishes", "object": "Food Cereal (spoiled)", "name_key": "0xC", "object_key": "0xP"}, brands),
+      "Clean Up (Plate (spoiled))")
+check("vrsta iz tehnickog imena", [S.object_kind(n) for n in ("tvSurfaceLOW1x1 01", "bedSingleSC 01", "Mailbox", "Food Chips", "")],
+      ["tv", "bed", "mailbox", "", ""])
 tokens = FakeStrings({"0x1": "Clean Up", "0x5": "……", "0x6": "…"})
 dish = {"action": "cleanup Dishes Aggregate", "object": "Food Cereal (empty plate)", "name_key": "0x1", "object_key": "0x5"}
 check("ime hrane je samo token -> tehnicko ime", S.option_text(dish, tokens), "Clean Up (Food Cereal (empty plate))")

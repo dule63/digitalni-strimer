@@ -1,0 +1,185 @@
+"""Faza L: sta LUMI vidi na potezu - napomene, suzavanje izbora, raspored, pitanje (bez igre i bez API-ja).
+
+    .venv\\Scripts\\python.exe tests\\sims\\test_sims_lead.py
+"""
+
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+
+from simsbot import lead, rules  # noqa: E402
+from simsbot.lumi import LumiTurn, build_turn_prompt, tidy_say  # noqa: E402
+
+ok = True
+
+
+def check(label, got, want):
+    global ok
+    passed = got == want
+    ok = ok and passed
+    print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
+
+
+TV = {"id": "1:10", "action": "tv-watch-comedy", "object": "tvSurfaceLOW1x1 01", "distance": 1.8}
+SNACK = {"id": "2:20:0", "action": "fridge GrabSnack PieMenu: Food Snack Cereal", "object": "fridgeLOW 01", "distance": 4.8}
+SHOWER = {"id": "3:30", "action": "shower TakeShower", "object": "ShowerSC1x1 01", "distance": 1.7}
+TOILET = {"id": "5:50", "action": "toilet-use-sitting", "object": "toiletC 02", "distance": 1.2}
+BED = {"id": "6:60", "action": "bed sleep", "object": "bedSingleSC 01", "distance": 5.4}
+SINK = {"id": "7:70", "action": "sink washHands", "object": "sinkPedC 01", "distance": 0.6}
+BILLS = {"id": "8:80", "action": "mailbox PayBills", "object": "Mailbox", "distance": 9.1}
+FIX_SHOWER = {"id": "3:31", "action": "object Repair Shower", "object": "ShowerSC1x1 01", "distance": 1.7}
+FIX_TV = {"id": "1:11", "action": "object Repair Electronics", "object": "tvSurfaceLOW1x1 01", "distance": 1.8}
+SPOILED = {"id": "9:91", "action": "generic consume food", "object": "Food Cereal (spoiled)", "distance": 1.0}
+PAN = {"id": "10:1", "action": "cleanup Dishes Aggregate", "object": "FryingPan EggScrambled", "distance": 2.0}
+MAC = "Food Homestyle MacNCheese-Single"
+STOVE_MAC = {"id": "11:1", "action": "stove Cook PieMenu Lunch 1Serving Ingredients: " + MAC, "object": "stoveMinorLOW 01",
+             "distance": 1.9, "recipe_level": 2, "recipe_skill": "HomestyleCooking"}
+FRIDGE_MAC = dict(STOVE_MAC, id="11:2", action="fridge Cook PieMenu Lunch 1Serving Ingredients: " + MAC, object="fridgeLOW 01")
+SALAD = {"id": "11:3", "action": "fridge Cook PieMenu Lunch 1Serving Ingredients: Food Homestyle GardenSalad-Single",
+         "object": "fridgeLOW 01", "distance": 0.8, "recipe_level": 0, "recipe_skill": "HomestyleCooking"}
+EXT = {"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}
+CALL = {"id": "12:1", "action": "fire CallFirefighter", "object": "fire", "distance": 2.0}
+HOME = [TV, SNACK, SHOWER, TOILET, BED, SINK]
+NEEDS = {"hunger": 60, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
+
+
+def state(needs=None, **extra):
+    s = {"game_running": True, "name": "Andrew Lewandowski", "needs": dict(NEEDS, **(needs or {})),
+         "doing": ["sim-stand"], "time": ["14:05", 2], "traits": ["Lazy"], "mood": ["Sad", 1], "money": 6500,
+         "household": ["Andrew Lewandowski"]}
+    s.update(extra)
+    return s
+
+
+def school(**fields):
+    job = {"name": "Teen HighSchool", "category": "School", "at_work": False, "work_time": False, "day_off": False}
+    job.update(fields)
+    return [job]
+
+
+def ids(options):
+    return [o["id"] for o in options]
+
+
+print("\n== mirno stanje: cela lista, bez napomena ==")
+g = lead.guard(state(), HOME)
+check("sve se nudi", (ids(g.shown), g.notes, g.forced), (ids(HOME), [], None))
+
+print("\n== recenica spremna za izgovor ==")
+check("bez postapalice na pocetku", [tidy_say(t) for t in ("Right, let's fix the shower.", "Alright, okay, breakfast.", "So. Dishes.")],
+      ["Let's fix the shower.", "Breakfast.", "Dishes."])
+check("'Rightfully so' nije postapalica", tidy_say("Rightfully annoyed about this."), "Rightfully annoyed about this.")
+long_line = "Of course the stove exploded. Of course it did. Bathroom, then we are eating something before school kills us tomorrow."
+check("predugacka: samo cele recenice do 15 reci", tidy_say(long_line), "Of course the stove exploded. Of course it did.")
+one = "Three hours of sleep and a news binge are not cutting it so nap first and we will see"
+check("jedna predugacka recenica ostaje cela", tidy_say(one), one)
+check("prazno ostaje prazno", (tidy_say(""), tidy_say("   ")), ("", ""))
+
+print("\n== opasno se ne nudi ==")
+g = lead.guard(state(), HOME + [FIX_TV, SPOILED])
+check("popravka elektronike i pokvarena hrana", ("1:11" in ids(g.shown), "9:91" in ids(g.shown)), (False, False))
+
+print("\n== napomene umesto autopilota ==")
+g = lead.guard(state(needs={"hunger": 30, "hygiene": 12}), HOME + [BILLS])
+check("potrebe: najniza prva, sa recima", g.notes[-2:], ["Hygiene is very low (12).", "Hunger is low (30)."])
+check("racuni", g.notes[0], "Bills are due at the mailbox. Unpaid bills get the power and the water cut.")
+check("nista nije suzeno - bira LUMI", (g.forced, len(g.shown)), (None, 7))
+g = lead.guard(state(needs={"energy": 30}, time=["00:28", 3]), HOME)
+check("umor nocu: krevet, ne dremka", g.notes, ["Energy is low (30). It is night: that means the bed (Sleep), not a nap."])
+g = lead.guard(state(needs={"energy": 30}, time=["15:10", 3]), HOME)
+check("umor danju: dremka", g.notes, ["Energy is low (30). It is daytime: a nap is fine, a full sleep now would wreck the night."])
+g = lead.guard(state(needs={"fun": 12, "social": 0}), HOME)
+check("dosada dobija napomenu, druzenje jos ne (do S3 nema cime da se popravi)", g.notes, ["Fun is very low (12)."])
+broken = [o for o in HOME if o is not SHOWER] + [FIX_SHOWER]
+g = lead.guard(state(needs={"hygiene": 5}), broken)
+check("pokvaren tus: napomena, popravka je u listi", ("The shower or bath is broken. 'Repair' fixes it; until then it cannot be used." in g.notes,
+                                                     "3:31" in ids(g.shown)), (True, True))
+g = lead.guard(state(), HOME + [PAN, FRIDGE_MAC, SALAD])
+check("tiganj na sporetu: kuvanje se ne nudi, ciscenje da", ("11:2" in ids(g.shown), "11:3" in ids(g.shown), "10:1" in ids(g.shown)),
+      (False, False, True))
+check("i pise zasto", g.notes[0].startswith("A dirty pan is still sitting on the stove"), True)
+
+print("\n== sporet po razlici vestine i recepta ==")
+kitchen = HOME + [STOVE_MAC, FRIDGE_MAC, SALAD]
+risky = [o["id"] for o in rules.fire_risk_cooking(kitchen, {"HomestyleCooking": 3})]
+check("vestina 3, recept 2: rizicno (i sa sporeta i iz frizidera)", risky, ["11:1", "11:2"])
+check("vestina 4, recept 2: bezbedno", rules.fire_risk_cooking(kitchen, {"HomestyleCooking": 4}), [])
+check("salata se ne kuva na sporetu", "11:3" in risky, False)
+old_mod = [dict(o) for o in kitchen]
+for o in old_mod:
+    o.pop("recipe_level", None)
+check("stari mod bez nivoa recepta: prag 3", ([o["id"] for o in rules.fire_risk_cooking(old_mod, {"HomestyleCooking": 2})],
+                                              rules.fire_risk_cooking(old_mod, {"HomestyleCooking": 3})), (["11:1", "11:2"], []))
+g = lead.guard(state(skills={"HomestyleCooking": 3}), kitchen)
+check("LUMI ne vidi rizicno, salatu vidi", ("11:1" in ids(g.shown), "11:2" in ids(g.shown), "11:3" in ids(g.shown)), (False, False, True))
+check("napomena o sporetu", g.notes[0].startswith("Stove recipes above your Sim's cooking skill are not on the list"), True)
+
+print("\n== ivica opasnosti: suzen izbor ==")
+g = lead.guard(state(needs={"hunger": 8}), HOME + [SALAD, BILLS])
+check("glad 8: samo hrana", (ids(g.shown), g.forced), (["2:20:0", "11:3"], "Hunger is at 8. This cannot wait - the list only has what fixes it."))
+g = lead.guard(state(needs={"hunger": 10}), HOME)
+check("glad 10: jos nije ivica", g.forced, None)
+g = lead.guard(state(needs={"bladder": 3}), HOME)
+check("WC 3: samo WC", ids(g.shown), ["5:50"])
+g = lead.guard(state(needs={"energy": 2, "hunger": 9}), HOME)
+check("dve ivice: prvo niza (energija)", ids(g.shown), ["6:60"])
+g = lead.guard(state(needs={"hygiene": 0}), HOME)
+check("higijena 0 nije ivica (niko ne umire od toga)", g.forced, None)
+g = lead.guard(state(needs={"hunger": 5}), [TV, SHOWER])
+check("nema hrane u listi: nista se ne suzava", (g.forced, ids(g.shown)), (None, ["1:10", "3:30"]))
+
+print("\n== pozar ==")
+g = lead.guard(state(needs={"hunger": 5}, fire=1), HOME + [EXT, CALL])
+check("samo gasenje i vatrogasci (i kad je gladan)", (ids(g.shown), g.forced.startswith("FIRE in the house.")), (["12:2", "12:1"], True))
+g = lead.guard(state(fire=0), HOME + [CALL])
+check("vatra ugasena: lista je obicna", g.forced, None)
+
+print("\n== raspored ==")
+check("stari mod (nema 'jobs'): bez reda rasporeda", lead.schedule_line(state()), None)
+check("nema posla", lead.schedule_line(state(jobs=[])), "nothing coming up")
+s = state(jobs=school(next_in=95, next_start="08:00", next_end="15:00"))
+check("red rasporeda", lead.schedule_line(s), "School 08:00-15:00, starts in 1 h 35 min")
+check("napomena kad je blizu", lead.guard(s, HOME).notes[0].startswith("School starts in 1 h 35 min (08:00). It is not optional."), True)
+far = state(jobs=school(next_in=600, next_start="08:00", next_end="15:00"))
+check("daleko: bez napomene", lead.guard(far, HOME).notes, [])
+there = state(jobs=school(at_work=True, work_time=True, ends_in=130, next_in=1300, next_start="08:00", next_end="15:00"))
+check("u skoli je", (lead.schedule_line(there), lead.guard(there, HOME).notes, lead.next_shift(there)),
+      ("School: there right now, 2 h 10 min left", [], None))
+missing = state(jobs=school(work_time=True))
+check("skola traje, a nije tamo", lead.guard(missing, HOME).notes, ["School is in session right now and your Sim is not there."])
+job, minutes = lead.next_shift(s)
+why, must = lead.why_wake("Andrew", job, minutes)
+check("budjenje sa izborom", (must, "or give them a little longer (no steps)" in why, lead.wake_options()[0]["id"]), (False, True, "cancel:sleep"))
+why, must = lead.why_wake("Andrew", job, 25)
+check("25 min do skole: samo budjenje", (must, why.startswith("Andrew is asleep and school starts in 25 min. Out of time")), (True, True))
+check("minuti u tekst", [lead.minutes_text(m) for m in (5, 60, 186)], ["5 min", "1 h", "3 h 6 min"])
+
+print("\n== pitanje za LUMI ==")
+s = state(needs={"hunger": 20}, jobs=school(next_in=95, next_start="08:00", next_end="15:00"), skills={"HomestyleCooking": 3},
+          auto=["tv WatchNews"], doing=["seating Sit", "tv WatchNews"], queue=["watch-passive"])
+g = lead.guard(s, HOME)
+history = [{"time": "13:10", "say": "Cereal again. Lifestyle.", "did": "Have a Quick Meal: Cereal (Fridge)"},
+           {"time": "13:40", "say": "", "did": None}]
+prompt = build_turn_prompt(s, g.shown, history, None, lead.why_own("Andrew", "Watch News (TV)"), g.notes,
+                           ['"Cook: BLT" did not start.'])
+for piece in ("Your Sim: Andrew Lewandowski.", "Schedule: School 08:00-15:00, starts in 1 h 35 min.",
+              "Skills: HomestyleCooking 3.", "Doing right now: seating Sit, tv WatchNews. Started on their own: tv WatchNews.",
+              'What just happened:\n- "Cook: BLT" did not start.',
+              '- 13:10 "Cereal again. Lifestyle." -> Have a Quick Meal: Cereal (Fridge)',
+              "- 13:40 (said nothing) -> left them to it",
+              'Why you are up: Andrew just started "Watch News (TV)" on their own.',
+              "Keep in mind:\n- Hunger is low (20).",
+              "2. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01, 4.8 m)",
+              "Say your line, then give the steps."):
+    check("u pitanju: " + piece[:44].replace("\n", " "), piece in prompt, True)
+check("pasivni deo radnje nije 'red'", "Still queued" in prompt, False)
+wake = build_turn_prompt(state(doing=["bed sleep"]), lead.wake_options(), [], None, "why")
+check("budjenje kao jedina stavka", "1. Wake up now" in wake, True)
+check("bez liste: samo reakcija", "There is no list this time: you can only react (no steps)." in build_turn_prompt(state(), [], [], None, "why"), True)
+turn = LumiTurn(say="Okay, breakfast.", steps=[2, 3])
+check("format poteza", (turn.say, turn.steps, sorted(LumiTurn.model_json_schema()["required"])), ("Okay, breakfast.", [2, 3], ["say", "steps"]))
+
+print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
+sys.exit(0 if ok else 1)
