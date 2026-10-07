@@ -92,8 +92,8 @@ from lumi_sims import ticker  # noqa: E402
 # test ne sme da prica sa pravim botom na 8770
 ticker.TICKER.bridge.url = "http://127.0.0.1:18770/v1/state"
 
-check("verzija", lumi_sims.VERSION, "0.3.1")
-check("komande", sorted(fg.REGISTERED), ["lumi.bot", "lumi.catalog", "lumi.do", "lumi.inspect", "lumi.options", "lumi.pause", "lumi.ping", "lumi.reload", "lumi.resume", "lumi.status"])
+check("verzija", lumi_sims.VERSION, "0.4.0")
+check("komande", sorted(fg.REGISTERED), ["lumi.bot", "lumi.catalog", "lumi.do", "lumi.inspect", "lumi.options", "lumi.pause", "lumi.ping", "lumi.reload", "lumi.resume", "lumi.status", "lumi.window"])
 check("pre ucitavanja sejva nema tajmera", len(fg.ALARMS), 0)
 
 print("\n== ucitan sejv ==")
@@ -114,7 +114,7 @@ bridge = ticker.TICKER.bridge
 check("povezan", wait_until(lambda: bridge.connected is True), True)
 reply = bridge.take_reply()
 check("odgovor bota", (reply["ok"], reply["action"]["reason"]), (True, "hunger 20% (prekida zabavu)"))
-check("bot javio vezu", wait_until(lambda: any("Igra je povezana (mod 0.3.1)" in l for l in bot_lines)), True)
+check("bot javio vezu", wait_until(lambda: any("Igra je povezana (mod 0.4.0)" in l for l in bot_lines)), True)
 check("bot ispisao Sima", wait_until(lambda: any("Lumi Lovelace | Happy 2/3" in l for l in bot_lines)), True)
 
 sent = bridge.sent

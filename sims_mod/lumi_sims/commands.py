@@ -142,6 +142,26 @@ def lumi_inspect(word="fridge", _connection=None):
         output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
 
 
+@sims4.commands.Command("lumi.window", command_type=sims4.commands.CommandType.Live)
+def lumi_window(kind="picker", _connection=None):
+    """Proba ruku: otvara pravi prozor igre - picker (spisak), text (polje za tekst) ili ok (dugmici)."""
+    from . import game_api
+    from .ticker import TICKER
+
+    output = sims4.commands.CheatOutput(_connection)
+    kind = str(kind).lower()
+    if kind not in ("picker", "text", "ok"):
+        output("LUMI: lumi.window picker | text | ok")
+        return
+    if game_api.active_sim_info() is None:
+        output("LUMI: nema aktivnog Sima.")
+        return
+    # Prozor se otvara malo kasnije: dok je konzola otvorena, tastatura kuca u nju.
+    seconds = TICKER.open_test_window_later(kind)
+    output("LUMI: probni prozor '%s' se otvara za %d s. Zatvori konzolu (Esc) i ne diraj mis." % (kind, seconds))
+    log.info("lumi.window %s", kind)
+
+
 @sims4.commands.Command("lumi.reload", command_type=sims4.commands.CommandType.Live)
 def lumi_reload(_connection=None):
     """Ucitava novu verziju moda (posle build.py --install) bez izlaska iz igre."""

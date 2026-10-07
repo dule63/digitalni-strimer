@@ -61,7 +61,7 @@ from lumi_sims import ticker  # noqa: E402
 # test ne sme da prica sa pravim botom na 8770
 ticker.TICKER.bridge.url = "http://127.0.0.1:18770/v1/state"
 
-check("verzija", lumi_sims.VERSION, "0.3.1")
+check("verzija", lumi_sims.VERSION, "0.4.0")
 check("nove komande", "lumi.options" in fg.REGISTERED and "lumi.do" in fg.REGISTERED, True)
 fg.Zone().on_loading_screen_animation_finished()
 alarm = fg.ALARMS[-1]

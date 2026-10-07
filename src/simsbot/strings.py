@@ -180,6 +180,34 @@ def clean(text: str, sim_name: str | None = None) -> str:
     return " ".join(_TAG.sub("", _TOKEN.sub(token, text)).split())
 
 
+_INDEXED = re.compile(r"\{(\d+)\.[^{}]*\}")
+
+
+def loc_text(loc: dict | None, strings: "GameStrings | None") -> str | None:
+    """Tekst prozora ili reda kako ga mod salje ({"key": "0x...", "tokens": [...]}) -> engleski tekst.
+
+    Delovi (sirov tekst, imena, brojevi) se upisuju na svoja mesta u tekstu iz igre;
+    bez teksta iz igre ostaju sami delovi.
+    """
+    if not loc:
+        return None
+    tokens = [loc_text(t, strings) if isinstance(t, dict) else str(t) for t in loc.get("tokens") or []]
+    template = None
+    if loc.get("key") and strings is not None:
+        try:
+            template = strings.strings.get(int(loc["key"], 16))
+        except ValueError:
+            template = None
+    if template is None:
+        return " ".join(t for t in tokens if t) or None
+
+    def fill(match: re.Match) -> str:
+        index = int(match.group(1))
+        return tokens[index] if index < len(tokens) and tokens[index] else match.group(0)
+
+    return clean(_INDEXED.sub(fill, template)) or None
+
+
 class GameStrings:
     """Svi engleski tekstovi igre po kljucu. Prvo citanje ~par sekundi, posle iz cache/."""
 

@@ -969,11 +969,114 @@ def _cancel_response_id():
         return None
 
 
+def _loc_text(value):
+    """Tekst iz igre: kljuc u tabelama igre i delovi koje nosi sa sobom (sirov tekst, imena, brojevi).
+
+    Vraca {"key": "0x...", "tokens": [...]} ili None. Bot iz toga slaze engleski tekst.
+    """
+    try:
+        if callable(value):
+            value = value()
+        if value is None:
+            return None
+        out = {}
+        key = getattr(value, "hash", None)
+        if key:
+            out["key"] = "0x%08X" % key
+        tokens = []
+        for token in list(getattr(value, "tokens", None) or ())[:4]:
+            raw = getattr(token, "raw_text", "") or ""
+            if not raw:
+                raw = " ".join(p for p in (getattr(token, "first_name", ""), getattr(token, "last_name", "")) if p)
+            if not raw:
+                nested = getattr(getattr(token, "text_string", None), "hash", None)
+                raw = {"key": "0x%08X" % nested} if nested else ""
+            if not raw and getattr(token, "number", 0):
+                raw = "%g" % token.number
+            tokens.append(raw[:120] if isinstance(raw, str) else raw)
+        if not tokens and getattr(value, "raw", None):  # lazna igra u testovima
+            tokens.append(str(value.raw))
+        if tokens:
+            out["tokens"] = tokens
+        return out or None
+    except Exception:
+        return None
+
+
+MAX_WINDOW_ROWS = 60
+
+
+def _definition_name_key(def_id):
+    """Kljuc imena predmeta iz kataloga, za redove koji nose samo broj predmeta."""
+    try:
+        definition = services.definition_manager().get(def_id)
+    except Exception:
+        return None
+    for attr in ("catalog_name_key", "name"):
+        key = getattr(definition, attr, None)
+        if isinstance(key, int) and key > 0:
+            return "0x%08X" % (key & 0xFFFFFFFF)
+    return None
+
+
+def _row_info(row, index):
+    """Jedan red prozora za izbor: sta pise i da li sme da se izabere."""
+    option_id = getattr(row, "option_id", None)
+    info = {"id": index if option_id is None else int(option_id),
+            "enabled": bool(getattr(row, "is_enable", True))}
+    name = _loc_text(getattr(row, "name", None))
+    if name:
+        info["name"] = name
+    sim_id = getattr(row, "sim_id", None)
+    if sim_id:
+        sim = services.sim_info_manager().get(sim_id)
+        if sim is not None:
+            info["sim"] = sim_name(sim)
+    def_id = getattr(row, "def_id", None)
+    if def_id:
+        key = _definition_name_key(def_id)
+        if key:
+            info["def"] = key
+    for attr in ("price", "cost"):
+        value = getattr(row, attr, None)
+        if isinstance(value, (int, float)) and value:
+            info["price"] = value
+    if getattr(row, "is_selected", False) or getattr(row, "select_default", False):
+        info["selected"] = True
+    tag = getattr(row, "tag", None)
+    if hasattr(tag, "__name__"):
+        info["tag"] = tag.__name__[:60]
+    return info
+
+
+def _window_inputs(dialog):
+    """Polja za tekst u prozoru: imena pod kojima igra ocekuje unos."""
+    names = list(getattr(dialog, "lumi_inputs", None) or ())
+    try:
+        names += [n for n in (getattr(dialog, "text_inputs", None) or {}) if n not in names]
+    except TypeError:
+        pass
+    return [{"name": str(name)} for name in names]
+
+
+def _window_type(kinds, dialog):
+    """'notification' (ne ceka odgovor), 'picker', 'text' ili 'choice' (dugmici)."""
+    if any("Notification" in k for k in kinds):
+        return "notification"
+    if any("TextInput" in k for k in kinds):
+        return "text"
+    if any("Picker" in k for k in kinds) or hasattr(dialog, "picker_rows"):
+        return "picker"
+    return "choice"
+
+
 def describe_dialog(dialog):
     """Sve sto se o prozoru moze saznati, plus da li mod sme da odgovori (answerable)."""
     kinds = [type(dialog).__name__] + _base_names(type(dialog))
     owner = getattr(dialog, "owner", None)
     info = {
+        "id": getattr(dialog, "dialog_id", None),
+        "type": _window_type(kinds, dialog),
         "kind": kinds[0],
         "bases": kinds[1:5],
         "owner": sim_name(owner) if owner is not None and hasattr(owner, "first_name") else None,
@@ -1011,6 +1114,228 @@ def answer_dialog(dialog, response_id):
         return False, "igra nije prihvatila odgovor %s" % response_id
     dialog.respond(response_id)
     return True, "respond"
+
+
+# ---------------------------------------------------------------- vidljivi prozori (faza R)
+#
+# Kad LUMI igra pravim misem, prozor se prikaze kao igracu i ostaje otvoren dok
+# ga "ruke" ne rese. Mod botu opise sta u prozoru pise, a kroz kuke ispod vidi
+# sta je igra stvarno primila (klik u prozoru stize istim putem kao komande
+# ui.dialog.pick_result / text_input / respond) [kod igre].
+
+def ok_response_id():
+    try:
+        from ui.ui_dialog import ButtonType
+
+        return int(ButtonType.DIALOG_RESPONSE_OK)
+    except Exception:
+        return None
+
+
+def _dialog_loc(dialog, value):
+    """Tekst prozora sa popunjenim imenima, kao sto ga igra salje na ekran."""
+    if value is None:
+        return None
+    build = getattr(dialog, "_build_localized_string_msg", None)
+    if callable(build):
+        try:
+            return _loc_text(build(value))
+        except Exception:
+            pass
+    return _loc_text(value)
+
+
+def describe_window(dialog, info=None):
+    """Pun opis prozora koji ostaje otvoren: tekst, redovi, polja i dugmici - za LUMI i za ruke."""
+    info = dict(info if info is not None else describe_dialog(dialog))
+    info["title_text"] = _dialog_loc(dialog, getattr(dialog, "title", None))
+    info["body_text"] = _dialog_loc(dialog, getattr(dialog, "text", None))
+    info["ok_id"] = ok_response_id()
+    try:
+        info["choices"] = [{"id": int(r.dialog_response_id), "text": _loc_hash(getattr(r, "text", None)),
+                            "label": _dialog_loc(dialog, getattr(r, "text", None))}
+                           for r in _dialog_responses(dialog)]
+    except Exception:
+        info["choices"] = []
+    if info["type"] == "picker":
+        rows = list(getattr(dialog, "picker_rows", None) or ())
+        info["rows"] = [_row_info(row, index) for index, row in enumerate(rows[:MAX_WINDOW_ROWS])]
+        info["row_count"] = len(rows)
+        for attr in ("min_selectable", "max_selectable"):
+            value = getattr(dialog, attr, None)
+            if isinstance(value, int):
+                info[attr] = value
+    elif info["type"] == "text":
+        info["inputs"] = _window_inputs(dialog)
+    return info
+
+
+def window_is_open(dialog):
+    active = getattr(services.ui_dialog_service(), "_active_dialogs", None)
+    return isinstance(active, dict) and active.get(getattr(dialog, "dialog_id", None)) is dialog
+
+
+def answer_window(dialog, response_id, picks=None, text=None):
+    """Odgovor na otvoren prozor istim putem kao klik: prvo tekst i izbor, pa dugme.
+
+    Igra posle odgovora sama zatvara prozor na ekranu. Vraca (uspelo, opis).
+    """
+    service = services.ui_dialog_service()
+    if not window_is_open(dialog):
+        return False, "prozor vise nije otvoren"
+    dialog_id = dialog.dialog_id
+    for name, value in (text or {}).items():
+        service.dialog_text_input(dialog_id, str(name), str(value))
+    if picks is not None and not service.dialog_pick_result(dialog_id, [int(p) for p in picks]):
+        return False, "igra nije prihvatila izbor %s" % (list(picks),)
+    if service.dialog_respond(dialog_id, response_id):
+        return True, "dialog_respond"
+    return False, "igra nije prihvatila odgovor %s" % response_id
+
+
+# Sta igra javlja kad stigne odgovor na prozor. Kuke se kace jednom po pokretanju
+# igre, a sta rade nalazi se pri svakom pozivu - tako lumi.reload menja ponasanje
+# bez izlaska iz igre.
+_DIALOG_EVENTS = {"callback": None}
+_DIALOG_EVENT_METHODS = {
+    "dialog_pick_result": "pick",
+    "dialog_pick_result_def_ids_and_counts": "pick_defs",
+    "dialog_text_input": "text",
+    "dialog_respond": "respond",
+}
+
+
+def _plain(value):
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain(v) for v in list(value)[:20]]
+    if isinstance(value, (bool, int, float, str)) or value is None:
+        return value
+    return str(value)[:80]
+
+
+def _dialog_call(name, original, service, args, kwargs):
+    result = original(service, *args, **kwargs)
+    callback = _DIALOG_EVENTS["callback"]
+    if callback is None:
+        return result
+    try:
+        values = list(args)
+        event = {"what": _DIALOG_EVENT_METHODS.get(name, name), "ok": bool(result),
+                 "id": values[0] if values else kwargs.get("dialog_id")}
+        rest = values[1:]
+        if name == "dialog_pick_result":
+            event["picks"] = _plain(rest[0] if rest else kwargs.get("picked_results", []))
+            if kwargs.get("recipe_id") is not None:
+                event["recipe_id"] = _plain(kwargs["recipe_id"])
+        elif name == "dialog_pick_result_def_ids_and_counts":
+            event["defs"] = _plain(rest[0] if rest else kwargs.get("picked_def_ids", []))
+        elif name == "dialog_text_input":
+            event["name"] = _plain(rest[0] if rest else kwargs.get("text_input_name"))
+            event["value"] = _plain(rest[1] if len(rest) > 1 else kwargs.get("text_input_value"))
+        elif name == "dialog_respond":
+            event["response"] = _plain(rest[0] if rest else kwargs.get("response"))
+        callback(event)
+    except Exception:
+        from . import log
+
+        log.exception("Odgovor na prozor nije zabelezen.")
+    return result
+
+
+def on_dialog_events(callback):
+    """callback(dogadjaj) kad igra primi odgovor na prozor - od igraca (klik) ili od moda.
+
+    dogadjaj: {"what": "pick" | "pick_defs" | "text" | "respond", "id": broj prozora, "ok": ...}
+    """
+    import functools
+    import sys
+
+    from ui.ui_dialog_service import UiDialogService
+
+    _DIALOG_EVENTS["callback"] = callback
+    module_name = __name__
+
+    def wrap(name):
+        original = getattr(UiDialogService, name, None)
+        if original is None or getattr(original, "_lumi_hook", False):
+            return
+
+        @functools.wraps(original)
+        def wrapped(self, *args, **kwargs):
+            handler = getattr(sys.modules.get(module_name), "_dialog_call", None)
+            if handler is None:
+                return original(self, *args, **kwargs)
+            return handler(name, original, self, args, kwargs)
+
+        wrapped._lumi_hook = True
+        setattr(UiDialogService, name, wrapped)
+
+    for method in _DIALOG_EVENT_METHODS:
+        wrap(method)
+
+
+# Probni prozori (lumi.window): pravi prozori igre, napravljeni kao u S4CL
+# (CommonChooseObjectDialog, CommonInputTextDialog), da se ruke probaju odmah.
+TEST_WINDOW_ROWS = ("Grilled Cheese", "Mac and Cheese", "Scrambled Eggs", "Fruit Salad",
+                    "Garden Salad", "Pancakes", "Fish Tacos", "Chili Con Carne")
+TEST_INPUT_NAME = "lumi_text"
+
+
+def open_test_window(kind, sim_info):
+    """Otvara pravi prozor igre: 'picker' (spisak), 'text' (polje za tekst) ili 'ok' (dugmici)."""
+    from sims4.localization import LocalizationHelperTuning
+
+    raw = LocalizationHelperTuning.get_raw_text
+
+    def text(value):
+        return lambda *_, **__: raw(value)
+
+    if kind == "picker":
+        from ui.ui_dialog_picker import ObjectPickerRow, UiObjectPicker
+
+        dialog = UiObjectPicker.TunableFactory().default(
+            sim_info, title=text("LUMI test"), text=text("Pick one of these."),
+            min_selectable=1, max_selectable=1,
+            picker_type=UiObjectPicker.UiObjectPickerObjectPickerType.OBJECT)
+        for index, name in enumerate(TEST_WINDOW_ROWS):
+            dialog.add_row(ObjectPickerRow(option_id=index, name=raw(name),
+                                           row_description=raw("Test row %d" % (index + 1)), tag=name))
+    elif kind == "text":
+        dialog = _text_window_class().TunableFactory().default(
+            sim_info, title=text("LUMI test"), text=text("Type a name for the book."))
+    elif kind == "ok":
+        from ui.ui_dialog import UiDialogOkCancel
+
+        dialog = UiDialogOkCancel.TunableFactory().default(
+            sim_info, title=text("LUMI test"), text=text("This window is a test for the hands of LUMI."))
+    else:
+        raise ValueError("nepoznata vrsta prozora: %s" % kind)
+    dialog.show_dialog()
+    return dialog
+
+
+def _text_window_class():
+    """Prozor sa jednim poljem za tekst. Klasa se pravi tek u igri, jer nasledjuje klasu igre."""
+    from ui.ui_dialog_generic import UiDialogTextInputOkCancel
+
+    class LumiTextWindow(UiDialogTextInputOkCancel):
+        lumi_inputs = (TEST_INPUT_NAME,)
+
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self.text_input_responses = {}
+
+        def on_text_input(self, text_input_name="", text_input=""):
+            self.text_input_responses[text_input_name] = text_input
+            return True
+
+        def build_msg(self, text_input_overrides=None, additional_tokens=(), **kwargs):
+            msg = super().build_msg(additional_tokens=(), **kwargs)
+            field = msg.text_input.add()
+            field.text_input_name = TEST_INPUT_NAME
+            return msg
+
+    return LumiTextWindow
 
 
 def object_details(obj):

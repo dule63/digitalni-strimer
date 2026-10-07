@@ -418,6 +418,15 @@ class UiDialogResponse:
         self.text = text
 
 
+class _Repeated(list):
+    """Ponovljeno polje poruke: add() pravi i vraca novu stavku."""
+
+    def add(self):
+        item = types.SimpleNamespace()
+        self.append(item)
+        return item
+
+
 class CallableList(list):
     def __call__(self, *args):
         for fn in list(self):
@@ -451,6 +460,24 @@ class UiDialogBase:
     def _get_responses_gen(self):
         return iter(())
 
+    @classmethod
+    def TunableFactory(cls):
+        """Kao u igri: TunableFactory().default(vlasnik, title=..., text=..., podesavanja)."""
+        return types.SimpleNamespace(default=lambda owner, **kwargs: cls._tuned(owner, **kwargs))
+
+    @classmethod
+    def _tuned(cls, owner, title=None, text=None, **settings):
+        dialog = cls(owner=owner, title=title, text=text)
+        dialog.__dict__.update(settings)
+        return dialog
+
+    def build_msg(self, additional_tokens=(), **kwargs):
+        """Poruka koju igra salje na ekran - ovde samo ono sto mod dopunjuje."""
+        return types.SimpleNamespace(dialog_id=self.dialog_id, text_input=_Repeated())
+
+    def _build_localized_string_msg(self, string, *tokens):
+        return string(*tokens) if callable(string) else string
+
 
 class UiDialog(UiDialogBase):
     def __init__(self, responses=(), **kwargs):
@@ -480,8 +507,48 @@ class UiDialogNotification(UiDialog):
             owner=owner, title=kwargs.get("title"), text=kwargs.get("text")))
 
 
+class ObjectPickerRow:
+    def __init__(self, option_id=None, name=None, row_description=None, tag=None, is_enable=True,
+                 is_selected=False, **kwargs):
+        self.option_id, self.name, self.row_description, self.tag = option_id, name, row_description, tag
+        self.is_enable, self.is_selected = is_enable, is_selected
+        self.__dict__.update(kwargs)
+
+
 class UiObjectPicker(UiDialogOkCancel):
-    pass
+    class UiObjectPickerObjectPickerType:
+        OBJECT = 1
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.picker_rows = []
+        self.picked_results = []
+
+    def add_row(self, row):
+        if row.option_id is None:
+            row.option_id = len(self.picker_rows)
+        self.picker_rows.append(row)
+
+    def pick_results(self, picked_results=(), **kwargs):
+        """Kao u igri: izbor koji nije medju redovima se odbija."""
+        known = [row.option_id for row in self.picker_rows]
+        if any(pick not in known for pick in picked_results):
+            return False
+        self.picked_results = list(picked_results)
+        return True
+
+
+class UiDialogTextInputOkCancel(UiDialogOkCancel):
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.text_inputs = {}
+        self.text_input_responses = {}
+
+    def on_text_input(self, text_input_name="", text_input=""):
+        if text_input_name not in self.text_inputs:
+            return False
+        self.text_input_responses[text_input_name] = text_input
+        return True
 
 
 SHOWN_DIALOGS = []  # prozori koje bi igrac video (igra stoji)
@@ -493,7 +560,21 @@ class UiDialogService:
 
     def dialog_show(self, dialog, phone_ringtone_type, **kwargs):
         self._active_dialogs[dialog.dialog_id] = dialog
+        dialog.sent_msg = dialog.build_msg(**kwargs)
         SHOWN_DIALOGS.append(dialog)
+
+    def dialog_pick_result(self, dialog_id, picked_results=(), ingredient_check=None,
+                           prepped_ingredient_check=None, recipe_id=None):
+        dialog = self._active_dialogs.get(dialog_id)
+        return bool(dialog is not None and dialog.pick_results(picked_results=picked_results))
+
+    def dialog_pick_result_def_ids_and_counts(self, dialog_id, picked_def_ids=(), obj_ids=(),
+                                              picked_counts=(), ingredient_check=None):
+        return False
+
+    def dialog_text_input(self, dialog_id, text_input_name, text_input_value):
+        dialog = self._active_dialogs.get(dialog_id)
+        return bool(dialog is not None and dialog.on_text_input(text_input_name, text_input_value))
 
     def dialog_respond(self, dialog_id, response, resolver=None):
         dialog = self._active_dialogs.get(dialog_id)
@@ -510,6 +591,8 @@ module("ui")
 module("ui.ui_dialog", ButtonType=ButtonType, UiDialog=UiDialog, UiDialogOkCancel=UiDialogOkCancel,
        UiDialogResponse=UiDialogResponse)
 module("ui.ui_dialog_service", UiDialogService=UiDialogService)
+module("ui.ui_dialog_picker", ObjectPickerRow=ObjectPickerRow, UiObjectPicker=UiObjectPicker)
+module("ui.ui_dialog_generic", UiDialogTextInputOkCancel=UiDialogTextInputOkCancel)
 module("ui.ui_dialog_notification", UiDialogNotification=UiDialogNotification)
 sims4.localization = module("sims4.localization", LocalizationHelperTuning=types.SimpleNamespace(
     get_raw_text=lambda text: types.SimpleNamespace(hash=0, raw=text)))

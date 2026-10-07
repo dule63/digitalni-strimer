@@ -8,6 +8,7 @@ brzini 3 minut u igri traje manje od sekunde, pa bi bez toga bot bio zatrpan.
 Prozore igre sa izborom (koji bi zaustavili igru) mod odmah odgovara sam.
 """
 
+import json
 import random
 import sys
 import time
@@ -29,6 +30,12 @@ MAX_BATCH = 3
 # PROBE_EVERY_SECONDS; kad se bot vrati, igra se nastavlja sama.
 BOT_LOST_PAUSE_SECONDS = 60.0
 PROBE_EVERY_SECONDS = 5.0
+# Vidljiv prozor (faza R): dok je otvoren, stanje ide botu cesce - i dok igra stoji.
+WINDOW_SEND_EVERY_SECONDS = 1.0
+# Prozor koji niko nije resio: posle ovoliko sekundi mod odgovara sam, da igra ne ostane zaglavljena.
+WINDOW_MAX_SECONDS = 90.0
+# lumi.window: prozor se otvara posle ovoliko sekundi, da igrac stigne da zatvori konzolu.
+TEST_WINDOW_DELAY_SECONDS = 5.0
 
 
 class Ticker:
@@ -47,6 +54,14 @@ class Ticker:
         self.last_action = None
         self.last_batch = None   # ishod poslednje grupe radnji: {"batch": broj, "results": [...]}
         self.last_dialog = None
+        # Bot koji ume da resava prozore "rukama" javlja 'windows': tada se prozori
+        # prikazuju i cekaju, umesto da mod odmah odgovori sam.
+        self.visible_windows = False
+        self.test_window = False     # sledeci prozor je proba (lumi.window) - prikazi ga i prati
+        self._test_due = None        # (kada, vrsta) probnog prozora koji tek treba otvoriti
+        self._window = None          # otvoren prozor koji ceka odgovor
+        self._window_sent = 0.0
+        self._answering = False      # odgovor upravo salje mod (ne igrac)
         self._reset_guard()
 
     def _reset_guard(self):
@@ -109,15 +124,23 @@ class Ticker:
                 snap["options"], snap["options_stats"] = options, stats
                 game_api.offer_pairs(pairs)
                 self.offered = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
-            if self.last_action is not None:
-                snap["last_action"] = self.last_action
-            if self.last_batch is not None:
-                snap["last_batch"] = self.last_batch
-            if self.last_dialog is not None:
-                snap["last_dialog"] = self.last_dialog
-            self.bridge.offer(snap)
+            self.bridge.offer(self._attach(snap))
         except Exception:
             log.exception("Stanje nije poslato.")
+
+    def _attach(self, snap):
+        """Uz stanje ide i ishod poslednjih radnji i prozora, i prozor koji je sada otvoren."""
+        if self.last_action is not None:
+            snap["last_action"] = self.last_action
+        if self.last_batch is not None:
+            snap["last_batch"] = self.last_batch
+        if self.last_dialog is not None:
+            snap["last_dialog"] = self.last_dialog
+        window = self._window
+        if window is not None:
+            snap["window"] = dict(window["info"], events=list(window["events"]),
+                                  open_seconds=round(time.monotonic() - window["opened"], 1))
+        return snap
 
     def _guard_bot(self, now):
         """Bot je bio tu pa nestao: posle BOT_LOST_PAUSE_SECONDS igra se pauzira."""
@@ -188,9 +211,36 @@ class Ticker:
             self._last_probe = now
             self.bridge.offer(snapshot.build())
 
+    def open_test_window_later(self, kind):
+        """lumi.window: prozor se otvara malo kasnije. Vraca za koliko sekundi."""
+        self._test_due = (time.monotonic() + TEST_WINDOW_DELAY_SECONDS, kind)
+        return int(TEST_WINDOW_DELAY_SECONDS)
+
+    def _open_test_window(self, kind):
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            return
+        self.test_window = True
+        try:
+            game_api.open_test_window(kind, sim_info)
+        except Exception:
+            log.exception("Probni prozor '%s' nije otvoren.", kind)
+            self._notify("Test window '%s' failed - see mod_logs/lumi_sims.log" % kind)
+        finally:
+            self.test_window = False
+
     def _scan_tick(self):
         if not self.enabled:
             return
+        if self._test_due is not None and time.monotonic() >= self._test_due[0]:
+            kind, self._test_due = self._test_due[1], None
+            self._open_test_window(kind)
+        if self._window is not None:
+            try:
+                self._window_tick()
+            except Exception:
+                self._window = None
+                log.exception("Otvoren prozor nije obradjen - ostaje igracu.")
         if self._held:
             try:
                 self._probe()
@@ -223,6 +273,9 @@ class Ticker:
         if not reply:
             return
         self.want_options = bool(reply.get("want_options", True))
+        self.visible_windows = bool(reply.get("windows"))
+        if reply.get("window"):
+            self._window_command(reply["window"])
         self._hold_for_lumi(reply.get("hold"))
         self._set_speed(reply.get("speed"))
         actions = reply.get("actions")
@@ -292,9 +345,108 @@ class Ticker:
         return ok, result
 
 
+    # ------------------------------------------------------------ vidljivi prozori
+    def _shows_window(self, info):
+        """Prozor se prikazuje i ceka ruke: proba (lumi.window) ili bot koji ume da ih resava."""
+        if info["type"] == "notification" or not self.enabled or self._window is not None:
+            return False
+        if self.test_window:
+            return True
+        return self.visible_windows and self.bridge.connected is True and game_api.active_sim_info() is not None
+
+    def _open_window(self, dialog, info):
+        self.test_window = False
+        # Opis ide botu kao JSON - sve sto nije prost podatak postaje tekst.
+        full = json.loads(json.dumps(game_api.describe_window(dialog, info), default=str))
+        self._window = {"dialog": dialog, "info": full, "opened": time.monotonic(), "events": []}
+        self._window_sent = 0.0  # prvo stanje sa prozorom ide na sledecem otkucaju (0.1 s)
+        log.info("Prozor igre OTVOREN, ceka odgovor: %s", full)
+
+    def _window_tick(self):
+        """Dok je prozor otvoren: primi nalog bota, salji stanje, pazi na rok."""
+        window = self._window
+        now = time.monotonic()
+        if not game_api.window_is_open(window["dialog"]):
+            self._finish_window({"what": "gone", "by": "game"})
+            return
+        reply = self.bridge.take_reply()
+        if reply:
+            self._handle_reply(reply)
+        if self._window is not window:
+            return
+        if now - window["opened"] >= WINDOW_MAX_SECONDS:
+            self._answer_by_rule(window)
+            return
+        if now - self._window_sent >= WINDOW_SEND_EVERY_SECONDS:
+            self._window_sent = now
+            self.bridge.offer(self._attach(snapshot.build()))
+
+    def _window_command(self, command):
+        """Bot trazi da mod sam preda odgovor (ruke nisu uspele ili igra nije u prvom planu)."""
+        window = self._window
+        if window is None or command.get("id") != window["info"]["id"]:
+            log.info("Nalog za prozor %s preskocen - taj prozor nije otvoren.", command.get("id"))
+            return
+        info = window["info"]
+        response = {"ok": info.get("ok_id"), "cancel": info.get("cancel_id")}.get(
+            command.get("response"), command.get("response"))
+        self._answer(window, response, command.get("picks"), command.get("text"), "po nalogu bota")
+
+    def _answer(self, window, response, picks, text, why):
+        self._answering = True
+        try:
+            ok, result = game_api.answer_window(window["dialog"], response, picks, text)
+        finally:
+            self._answering = False
+        log.info("Prozor igre %s (mod, %s): odgovor %s, izbor %s, tekst %s - %s",
+                 "ODGOVOREN" if ok else "NIJE ODGOVOREN", why, response, picks, text, result)
+        if not ok:
+            window["events"].append({"what": "answer_failed", "result": result})
+        return ok
+
+    def _answer_by_rule(self, window):
+        """Niko nije odgovorio na vreme: Cancel ako postoji, inace nasumicno - kao i pre."""
+        info = window["info"]
+        choice = choose_dialog_response(info) if info["choices"] else info.get("cancel_id")
+        if not self._answer(window, choice, None, None, "istekao rok") and self._window is window:
+            self._window = None  # ne mozemo ga resiti - ostaje igracu
+
+    def on_dialog_event(self, event):
+        """Igra je primila odgovor na prozor (klik u prozoru ili nas nalog)."""
+        window = self._window
+        if window is None or event.get("id") != window["info"]["id"]:
+            return
+        event = dict(event, by="mod" if self._answering else "player",
+                     t=round(time.monotonic() - window["opened"], 2))
+        window["events"].append(event)
+        log.info("Prozor igre - igra primila: %s", event)
+        if event["what"] == "respond" and event.get("ok"):
+            self._finish_window(event)
+
+    def _finish_window(self, event):
+        window, self._window = self._window, None
+        events = window["events"]
+        picks = [e.get("picks") for e in events if e["what"] == "pick"]
+        typed = dict((e.get("name"), e.get("value")) for e in events if e["what"] == "text")
+        self.last_dialog = dict(
+            window["info"], chosen=event.get("response"), picks=picks[-1] if picks else None,
+            typed=typed or None, by=event.get("by"), events=events,
+            open_seconds=round(time.monotonic() - window["opened"], 1), at=round(time.time(), 3))
+        log.info("Prozor igre ZATVOREN (%s): odgovor %s, izbor %s, tekst %s, otvoren %.1f s",
+                 event.get("by"), event.get("response"), self.last_dialog["picks"], typed or None,
+                 self.last_dialog["open_seconds"])
+        try:
+            # Ishod ide botu odmah - redovno stanje stize tek na sledecem tiku igre.
+            self.bridge.offer(self._attach(snapshot.build()))
+        except Exception:
+            log.exception("Ishod prozora nije poslat odmah.")
+
     def on_dialog(self, dialog):
         """Prozor igre sa izborom. True = mod je odgovorio, prozor se ne prikazuje."""
         info = game_api.describe_dialog(dialog)
+        if self._shows_window(info):
+            self._open_window(dialog, info)
+            return False
         if info["answerable"] and not self.enabled:
             info["answerable"], info["why"] = False, "lumi.pause - igra igrac"
         if not info["answerable"]:
@@ -331,11 +483,19 @@ def _on_dialog(dialog):
     return sys.modules[__name__].TICKER.on_dialog(dialog)
 
 
+def _on_dialog_event(event):
+    return sys.modules[__name__].TICKER.on_dialog_event(event)
+
+
 def _hook_dialogs():
     try:
         game_api.on_dialog_shown(_on_dialog)
     except Exception:
         log.exception("Kuka za prozore igre nije postavljena - igra ce stajati na prozorima.")
+    try:
+        game_api.on_dialog_events(_on_dialog_event)
+    except Exception:
+        log.exception("Kuke za odgovore na prozore nisu postavljene - mod ne vidi sta je kliknuto.")
 
 
 def install():

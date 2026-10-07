@@ -7,7 +7,7 @@ Delovi su prilagodjeni iz Sims 4 Community Library (CC BY 4.0),
 autor ColonolNutty: https://creativecommons.org/licenses/by/4.0/
 """
 
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 from . import log  # noqa: E402
 

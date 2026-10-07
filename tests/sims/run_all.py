@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 # Mod: lazna igra + Python 3.7. Bot: Python iz .venv.
-MOD_TESTS = ["autoload", "reload", "scan", "names", "dialogs", "inspect", "catalog", "safety", "life", "m2", "m3"]
+MOD_TESTS = ["autoload", "reload", "scan", "names", "dialogs", "windows", "inspect", "catalog", "safety", "life", "m2", "m3"]
 BOT_TESTS = ["strings", "rules", "lead", "turns"]
 
 

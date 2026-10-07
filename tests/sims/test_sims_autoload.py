@@ -89,7 +89,7 @@ EXPECT = {
     "starija kopija": {"send_every": 2.5, "log_says_newer": False},
     "novija kopija": {"send_every": 9.5, "log_says_newer": True, "log_reloaded": True},
 }
-COMMON = {"version": "0.3.1", "alarms_at_start": 0, "alarms_after_zone": 1,
+COMMON = {"version": "0.4.0", "alarms_at_start": 0, "alarms_after_zone": 1,
           "alarm_owner_is_ticker": True, "status_ok": True, "log_errors": 0}
 
 
