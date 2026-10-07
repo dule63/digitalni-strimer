@@ -1,0 +1,537 @@
+"""Faza R: ruke i oci - putanja kursora, nalazenje teksta, resavanje prozora (bez igre).
+
+Lazni ekran i lazne ruke: nista ne pomera pravi mis, ne kuca i ne cita pravi ekran.
+
+    .venv\\Scripts\\python.exe tests\\sims\\test_sims_hands.py
+"""
+
+import math
+import random
+import struct
+import sys
+import tempfile
+import threading
+import zlib
+from pathlib import Path
+
+import numpy as np
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+
+from simsbot.hands import screen, windows  # noqa: E402
+from simsbot.hands.input import KEYS, Hands, HandsStopped, mouse_path, travel_seconds  # noqa: E402
+from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
+
+ok = True
+
+
+def check(label, got, want):
+    global ok
+    passed = got == want
+    ok = ok and passed
+    print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
+
+
+GAME = screen.Rect(0, 0, 1920, 1200)
+CHAR = 9
+
+
+def line(text, x, y, height=14):
+    """Red teksta kakav vraca citanje ekrana: reci sa svojim mestima."""
+    words, at = [], x
+    for word in text.split():
+        width = len(word) * CHAR
+        words.append(screen.Word(word, at, y, width, height))
+        at += width + CHAR
+    return screen.Line(text, words)
+
+
+class Clock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+
+class FakeBackend:
+    """Lazne ruke: pamte sta su uradile i javljaju laznom prozoru."""
+
+    def __init__(self, clock, ui=None):
+        self.clock, self.ui = clock, ui
+        self.pos = (300, 300)
+        self.exe = "ts4_x64.exe"
+        self.events = []
+        self.drift_at = None   # posle ovoliko pomeraja "igrac" pomeri mis
+        self.leave_at = None   # posle ovoliko pomeraja igra vise nije u prvom planu
+        self.moves = 0
+
+    def sleep(self, seconds):
+        self.clock.now += seconds
+
+    def cursor(self):
+        return self.pos
+
+    def foreground_exe(self):
+        return self.exe
+
+    def move(self, x, y):
+        self.moves += 1
+        self.pos = (x, y)
+        if self.drift_at is not None and self.moves == self.drift_at:
+            self.pos = (x + 80, y + 50)
+        if self.leave_at is not None and self.moves == self.leave_at:
+            self.exe = "opera.exe"
+
+    def button(self, down):
+        self.events.append(("down" if down else "up",) + self.pos)
+        if down and self.ui is not None:
+            self.ui.click(*self.pos)
+
+    def wheel(self, notches):
+        self.events.append(("wheel", notches))
+        if self.ui is not None:
+            self.ui.wheel(self.pos, notches)
+
+    def key(self, scan, down, extended=False):
+        if down:
+            self.events.append(("key", scan))
+            if self.ui is not None:
+                self.ui.key(scan)
+
+    def char(self, ch, down):
+        if down:
+            self.events.append(("char", ch))
+            if self.ui is not None:
+                self.ui.char(ch)
+
+    def char_scan(self, ch):
+        return None
+
+    def clicks(self):
+        return [(x, y) for kind, x, y in (e for e in self.events if e[0] == "down")]
+
+
+class FakePicker:
+    """Spisak kao u igri: vidi se 5 redova; recept sa velicinama se na klik rasiri, obican red se bira klikom."""
+    TOP, LEFT, RIGHT, ROW, SUB, SHOWN = 440, 580, 1310, 84, 33, 5
+
+    def __init__(self, rows, sizes=None, disabled=()):
+        self.rows, self.sizes, self.disabled = list(rows), dict(sizes or {}), set(disabled)
+        self.scroll, self.expanded, self.closed, self.picked = 0, None, False, None
+
+    def items(self):
+        y, bottom = self.TOP, self.TOP + self.ROW * self.SHOWN
+        for name in self.rows[self.scroll:]:
+            if y >= bottom:
+                break
+            yield "row", name, None, y, self.ROW
+            y += self.ROW
+            if self.expanded == name:
+                for label in self.sizes[name]:
+                    yield "size", name, label, y, self.SUB
+                    y += self.SUB
+
+    def lines(self):
+        found = [line("COOK...", 907, 296, 24), line("Name", 686, 419), line("Price", 1232, 419)]
+        for kind, name, label, y, height in self.items():
+            found.append(line(name, 667, y + 32) if kind == "row" else line(label, 596, y + 9))
+        return found
+
+    def click(self, x, y):
+        if self.closed or not self.LEFT <= x <= self.RIGHT:
+            return
+        for kind, name, label, top, height in list(self.items()):
+            if top <= y < top + height:
+                if name in self.disabled:
+                    return
+                if kind == "size":
+                    self.picked, self.closed = (name, label), True
+                elif name in self.sizes:
+                    self.expanded = None if self.expanded == name else name
+                else:
+                    self.picked, self.closed = (name, None), True
+                return
+
+    def wheel(self, pos, notches):
+        if self.LEFT <= pos[0] <= self.RIGHT and self.TOP <= pos[1] < self.TOP + self.ROW * self.SHOWN:
+            self.scroll = max(0, min(len(self.rows) - self.SHOWN, self.scroll - notches))
+
+    def key(self, scan):
+        pass
+
+    def char(self, ch):
+        pass
+
+    def image(self):
+        return None
+
+
+def text_window_image():
+    """Prozor sa poljem za tekst, sa bojama izmerenim na slici iz igre (logs/hands, 07.10.)."""
+    image = np.zeros((1200, 1920, 4), dtype=np.uint8)
+    image[:, :, :3] = (42, 31, 20)
+    image[464:736, 628:1292, :3] = 255                      # prozor
+    for y, value in ((567, 176), (568, 202), (569, 227), (570, 245)):
+        image[y, 649:1274, :3] = value                      # gornja ivica polja
+    for y, value in ((598, 252), (599, 243), (600, 239)):
+        image[y, 649:1274, :3] = value                      # slaba donja ivica
+    image[627:736, 628:1292, :3] = 186                      # traka sa dugmicima
+    for y in range(639, 676):
+        image[y, 744:1176, :3] = 254 - (y - 639)            # dugme OK
+    for y in range(687, 724):
+        image[y, 744:1176, :3] = 254 - (y - 687)            # dugme Cancel
+    image[490:512, 895:1025, :3] = (160, 70, 20)            # naslov (tamna slova)
+    return image
+
+
+class FakeTextWindow:
+    """Prozor sa poljem za tekst. Tastatura je isprva u konzoli, kao u probi u igri."""
+
+    def __init__(self, initial=""):
+        self.value, self.console, self.focus = initial, "", "console"
+        self.closed, self.result = False, None
+        self._image = text_window_image()
+
+    def lines(self):
+        found = [line("LUMI TEST", 893, 490, 22), line("Type a name for the book.", 643, 533),
+                 line("OK", 947, 651), line("Cancel", 933, 699)]
+        if self.value:
+            found.append(line(self.value, 660, 578))
+        if self.console:
+            found.append(line(self.console, 8, 10))
+        return found
+
+    def click(self, x, y):
+        if self.closed:
+            return
+        if 652 <= x <= 1270 and 571 <= y <= 597:
+            self.focus = "field"
+        elif 744 <= x <= 1176 and 639 <= y <= 675:
+            self.result, self.closed = self.value, True
+        elif 744 <= x <= 1176 and 687 <= y <= 723:
+            self.result, self.closed = None, True
+
+    def wheel(self, pos, notches):
+        pass
+
+    def key(self, scan):
+        if scan == KEYS["backspace"][0] and self.focus == "field":
+            self.value = self.value[:-1]
+
+    def char(self, ch):
+        if self.focus == "field":
+            self.value += ch
+        else:
+            self.console += ch
+
+    def image(self):
+        return self._image
+
+
+class FakeEyes:
+    def __init__(self, ui):
+        self.ui, self.looks = ui, 0
+
+    def look(self, scale=1):
+        self.looks += 1
+        return windows.View(GAME, self.ui.image(), self.ui.lines())
+
+
+def setup(ui, seed=7):
+    clock = Clock()
+    backend = FakeBackend(clock, ui)
+    hands = Hands(backend, random.Random(seed))
+    solver = WindowHands(hands, FakeEyes(ui), lambda: ui.closed, clock)
+    return clock, backend, solver
+
+
+RECIPES = ["Garden Salad", "Mac and Cheese", "Grilled Cheese", "Rice Cake", "Classic Vanilla Cupcakes",
+           "BLT", "Chips and Salsa", "Pancakes", "Fish Tacos", "Scrambled Eggs", "Fruit Parfait", "Chili Con Carne"]
+SIZES = {name: ["Single Serving", "Family Size (4)", "Party Size (8)"] for name in RECIPES}
+
+print("\n== putanja kursora ==")
+rng = random.Random(1)
+path = mouse_path((100, 100), (900, 600), rng)
+check("zavrsava tacno na cilju", path[-1][:2], (900, 600))
+check("dovoljno koraka za gladak pokret", len(path) >= 40, True)
+total = sum(p[2] for p in path)
+check("trajanje kao kod coveka (0.4-1.3 s)", 0.4 < total < 1.3, True)
+steps = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(path, path[1:])]
+check("krene i stane polako, sredina brza", max(steps[:3] + steps[-3:]) < max(steps) / 2, True)
+off = max(abs((y - 100) * 800 - (x - 100) * 500) / math.hypot(800, 500) for x, y, _ in path)
+check("nije prava linija", off > 3, True)
+check("nikad ne luta daleko", off < 150, True)
+check("isti cilj - bez pomeraja", mouse_path((5, 5), (5, 6), rng), [(5, 6, 0.0)])
+check("dalji cilj traje duze, ali ne srazmerno", [round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)],
+      sorted(round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)))
+check("ne srazmerno", travel_seconds(1500, random.Random(3)) < 3 * travel_seconds(50, random.Random(3)), True)
+
+print("\n== ruke: klik, kucanje, tasteri ==")
+clock = Clock()
+backend = FakeBackend(clock)
+hands = Hands(backend, random.Random(2))
+hands.click(800, 500)
+check("klik na cilju: pritisak pa otpustanje", backend.events, [("down", 800, 500), ("up", 800, 500)])
+check("klik traje (vreme je proslo)", clock.now > 0.3, True)
+backend.events.clear()
+before = clock.now
+hands.type_text("Moja knjiga")
+check("slova redom", "".join(e[1] for e in backend.events if e[0] == "char"), "Moja knjiga")
+per_char = (clock.now - before) / len("Moja knjiga")
+check("ritam kucanja kao kod coveka (0.08-0.35 s po slovu)", 0.08 < per_char < 0.35, True)
+backend.events.clear()
+hands.press("enter")
+hands.press("backspace", 3)
+check("tasteri", [e[1] for e in backend.events], [KEYS["enter"][0]] + [KEYS["backspace"][0]] * 3)
+backend.events.clear()
+hands.scroll(-3)
+check("tockic po jedan zarez", backend.events, [("wheel", -1)] * 3)
+
+print("\n== ruke staju kad igra nije u prvom planu ==")
+backend = FakeBackend(Clock())
+backend.exe = "opera.exe"
+hands = Hands(backend, random.Random(2))
+check("razlog", hands.ready(), "igra nije u prvom planu (opera.exe)")
+for name, action in (("klik", lambda: hands.click(500, 500)), ("kucanje", lambda: hands.type_text("a")),
+                     ("taster", lambda: hands.press("enter")), ("tockic", lambda: hands.scroll(-1))):
+    try:
+        action()
+        stopped = False
+    except HandsStopped:
+        stopped = True
+    check(name + " odbijen", (stopped, backend.events), (True, []))
+backend = FakeBackend(Clock())
+backend.leave_at = 10
+hands = Hands(backend, random.Random(2))
+try:
+    hands.click(1500, 900)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("prebacivanje usred pokreta: staje, bez klika", (stopped, backend.clicks()), ("igra nije u prvom planu (opera.exe)", []))
+
+print("\n== ruke staju kad igrac pomeri mis ==")
+backend = FakeBackend(Clock())
+backend.drift_at = 12
+hands = Hands(backend, random.Random(2))
+try:
+    hands.click(1500, 900)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("staje, bez klika", (stopped, backend.clicks()), ("igrac je pomerio mis", []))
+hands.release()
+hands.click(700, 700)
+check("posle release radi opet", backend.clicks(), [(700, 700)])
+
+print("\n== ruke ne izlaze iz prozora igre ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.bounds = screen.Rect(100, 100, 800, 600)
+try:
+    hands.click(1200, 300)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("cilj van prozora odbijen", (stopped, backend.moves), ("cilj (1200, 300) je van prozora igre", 0))
+
+print("\n== nalazenje teksta ==")
+lines = [line("COOK...", 907, 296), line("Garden Salad Tomato (0/1) 1 S3", 667, 472), line("Mac and Cheese", 668, 555),
+         line("Scram bled Eggs", 668, 640), line("Classic Vanilla", 667, 798), line("Cupcakes", 667, 815),
+         line("Should LUMI press OK or Cancel?", 700, 900), line("0K Cancel", 947, 1000), line("No", 100, 100)]
+hit = screen.find_text(lines, "Garden Salad")[0]
+check("natpis unutar duzeg reda", (hit.text, hit.score, hit.center), ("Garden Salad", 1.0, (721, 479)))
+check("rec procitana u dva dela", screen.find_text(lines, "Scrambled Eggs")[0].text, "Scram bled Eggs")
+check("dug natpis prelomljen u dva reda", screen.find_text(lines, "Classic Vanilla Cupcakes")[0].text, "Classic Vanilla")
+check("nema ga", screen.find_text(lines, "Lobster Thermidor"), [])
+check("slican, ali drugi recept se ne mesa", screen.find_text(lines, "Garden Soup"), [])
+oks = screen.find_text(lines, "OK")
+check("OK procitan kao 0K, na dva mesta", sorted(h.text for h in oks), ["0K", "OK"])
+check("kratka rec mora cela", screen.find_text(lines, "Go"), [])
+check("kratka rec cela", [h.text for h in screen.find_text(lines, "No")], ["No"])
+view = windows.View(GAME, None, lines)
+check("dugme: najnize od jednakih", windows.pick(view, Target("OK", button=True)).y, 1000)
+check("obican natpis: najvise gore", windows.pick(view, Target("OK")).y, 900)
+below = [line("Garden Salad", 667, 472), line("Single Serving", 596, 524), line("BLT", 667, 600), line("Single Serving", 596, 650)]
+view = windows.View(GAME, None, below)
+check("velicina ispod svog recepta", windows.pick(view, Target("Single Serving", below="BLT")).y, 650)
+check("velicina ispod prvog recepta", windows.pick(view, Target("Single Serving", below="Garden Salad")).y, 524)
+check("recept se ne vidi - nema ni velicine", windows.pick(view, Target("Single Serving", below="Pancakes")), None)
+
+print("\n== polje za tekst na slici ==")
+image = text_window_image()
+lettered = text_window_image()
+lettered[650:664, 950:966, :3] = (160, 70, 20)       # slova "OK" bas na mestu odakle se krece
+for column in range(900, 1016, 9):                   # naslov tacno iznad polja, slova sa razmacima
+    lettered[490:512, column:column + 6, :3] = (160, 70, 20)
+wordy = text_window_image()
+wordy[560:605, 640:1280, :3] = 255                   # bez polja...
+for column in range(880, 1040, 9):                   # ...ali sa dva reda teksta jedan iznad drugog
+    wordy[520:534, column:column + 6, :3] = (160, 70, 20)
+    wordy[575:589, column:column + 6, :3] = (160, 70, 20)
+fields = screen.find_text_fields(image, 958, 657)
+check("jedno polje iznad dugmeta OK", [(f.top, f.bottom, f.center) for f in fields], [(571, 597, 584)])
+plain = text_window_image()
+plain[560:605, 640:1280, :3] = 255
+check("prozor bez polja", screen.find_text_fields(plain, 958, 657), [])
+check("dugme van slike", screen.find_text_fields(image, 5000, 657), [])
+check("pocetak na slovu natpisa dugmeta", [f.center for f in screen.find_text_fields(lettered, 958, 657)], [584])
+check("red teksta iznad praznine nije polje", screen.find_text_fields(wordy, 958, 657), [])
+two = text_window_image()
+for y, value in ((517, 176), (518, 202), (519, 227), (520, 245), (548, 252), (549, 243), (550, 239)):
+    two[y, 649:1274, :3] = value
+two[490:512, 895:1025, :3] = 255
+check("dva polja, od donjeg navise", [f.center for f in screen.find_text_fields(two, 958, 657)], [584, 534])
+check("tekst u polju", [l.text for l in screen.lines_in_band([line("Lumi", 660, 578), line("OK", 947, 651)], 566, 601)], ["Lumi"])
+
+print("\n== sta se promenilo na slici ==")
+a = np.zeros((200, 300, 4), dtype=np.uint8)
+b = a.copy()
+b[100:140, 200:260, :3] = 200
+spots = screen.changed_spots(a, b)
+check("jedno mesto", [(s[0], s[1], s[2], s[3]) for s in spots], [(200, 96, 64, 48)])
+check("ignorise ono sto se samo krece", screen.changed_spots(a, b, ignore=screen.moving_mask(a, b)), [])
+
+print("\n== slika za pregled (PNG) ==")
+picture = np.zeros((20, 30, 4), dtype=np.uint8)
+picture[:, :, 0] = 255
+target = Path(tempfile.mkdtemp()) / "a" / "shot.png"
+screen.save_png(target, picture, [(15, 10)])
+data = target.read_bytes()
+check("PNG zaglavlje i velicina", (data[:8], struct.unpack(">II", data[16:24])), (b"\x89PNG\r\n\x1a\n", (30, 20)))
+raw = zlib.decompress(data[data.index(b"IDAT") + 4:-16])
+check("plava slika, crven krstic na mestu klika", (tuple(raw[1:4]), tuple(raw[10 * 91 + 1 + 15 * 3:10 * 91 + 4 + 15 * 3])),
+      ((0, 0, 255), (255, 0, 0)))
+
+print("\n== spisak: jedan klik bira ==")
+ui = FakePicker(["Grilled Cheese", "Mac and Cheese", "Scrambled Eggs", "Fruit Salad"])
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Scrambled Eggs")], rows=ui.rows))
+check("izabran", (result.ok, ui.picked), (True, ("Scrambled Eggs", None)))
+check("jedan klik, na tom redu", (len(backend.clicks()), 440 + 2 * 84 <= backend.clicks()[0][1] < 440 + 3 * 84), (1, True))
+check("koraci", result.steps, ["klik \"Scrambled Eggs\" (%d, %d)" % backend.clicks()[0]])
+
+print("\n== recept: klik rasiri, pa se bira velicina ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Garden Salad"), Target("Family Size (4)", below="Garden Salad")], rows=RECIPES))
+check("izabrano", (result.ok, ui.picked), (True, ("Garden Salad", "Family Size (4)")))
+check("dva klika", len(backend.clicks()), 2)
+
+print("\n== recept nize na spisku: skroluje do njega ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Fish Tacos"), Target("Single Serving", below="Fish Tacos")], rows=RECIPES))
+check("izabrano", (result.ok, ui.picked), (True, ("Fish Tacos", "Single Serving")))
+wheel = [e[1] for e in backend.events if e[0] == "wheel"]
+check("skrolovao nadole", (len(wheel) >= 3, set(wheel)), (True, {-1}))
+check("kursor je pre skrola na spisku", backend.events.index(("wheel", -1)) == 0, True)
+
+print("\n== recept iznad vidljivog dela: skroluje nagore ==")
+ui = FakePicker(RECIPES, SIZES)
+ui.scroll = 7
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Mac and Cheese"), Target("Party Size (8)", below="Mac and Cheese")], rows=RECIPES))
+check("izabrano", (result.ok, ui.picked), (True, ("Mac and Cheese", "Party Size (8)")))
+check("skrolovao nagore", {e[1] for e in backend.events if e[0] == "wheel"}, {1})
+
+print("\n== nema ga na spisku: neuspeh, bez klika ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Lobster Thermidor")], rows=RECIPES))
+check("neuspeh sa razlogom", (result.ok, result.why, result.stopped), (False, "\"Lobster Thermidor\" nije nadjen na ekranu", False))
+check("nista nije kliknuto", (backend.clicks(), ui.picked), ([], None))
+
+print("\n== klik ne zatvara prozor (zabranjen red): neuspeh ==")
+ui = FakePicker(["Grilled Cheese", "Mac and Cheese"], disabled={"Mac and Cheese"})
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Mac and Cheese")], rows=ui.rows))
+check("neuspeh", (result.ok, result.why), (False, "prozor je ostao otvoren"))
+check("cekao je da mod javi", clock.now >= windows.CLOSE_WAIT_SECONDS, True)
+
+print("\n== igrac uzme mis usred posla ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+backend.drift_at = 15
+result = solver.solve(Task(clicks=[Target("Rice Cake")], rows=RECIPES))
+check("ruke stale, nista izabrano", (result.ok, result.stopped, result.why, ui.picked),
+      (False, True, "ruke su stale: igrac je pomerio mis", None))
+
+print("\n== citanje spiska dok LUMI odlucuje ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+solver.browse(RECIPES, lambda: True, 6.0, 20.0)
+check("traje bar zadato vreme", 6.0 <= clock.now < 8.0, True)
+check("ne klikce", (backend.clicks(), ui.closed, ui.expanded), ([], False, None))
+check("kursor je bio na spisku", 580 <= backend.pos[0] <= 1310 and 440 <= backend.pos[1] <= 860, True)
+check("skrolovao da vidi ostale", ui.scroll > 0, True)
+ui = FakePicker(RECIPES[:4])
+clock, backend, solver = setup(ui)
+solver.browse(RECIPES[:4], lambda: False, 2.0, 5.0)
+check("ceka odluku najvise zadato", 5.0 <= clock.now < 6.0, True)
+check("kratak spisak se ne skroluje", [e for e in backend.events if e[0] == "wheel"], [])
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+decided = []
+solver.browse(RECIPES, lambda: clock.now > 9.0, 3.0, 30.0)
+check("staje kad odluka stigne", 9.0 < clock.now < 10.5, True)
+result = solver.solve(Task(clicks=[Target("Garden Salad"), Target("Single Serving", below="Garden Salad")], rows=RECIPES))
+check("posle citanja nadje i recept sa vrha", (result.ok, ui.picked), (True, ("Garden Salad", "Single Serving")))
+
+print("\n== polje za tekst: klik u polje, pa kucanje ==")
+ui = FakeTextWindow()
+clock, backend, solver = setup(ui)
+task = Task(typing=[Typing("Moja knjiga")], clicks=[Target("OK", button=True)])
+result = solver.solve(task)
+check("ukucano i potvrdjeno", (result.ok, ui.result), (True, "Moja knjiga"))
+check("nista nije otislo u konzolu", ui.console, "")
+first_click = backend.events.index(next(e for e in backend.events if e[0] == "down"))
+first_char = backend.events.index(next(e for e in backend.events if e[0] == "char"))
+check("prvo klik u polje, pa slova", first_click < first_char, True)
+check("klik je u polju", 571 <= backend.clicks()[0][1] <= 597 and 652 <= backend.clicks()[0][0] <= 1270, True)
+check("koraci", [s.split(" (")[0] for s in result.steps], ["klik u polje", "ukucano \"Moja knjiga\"", "klik \"OK\""])
+
+print("\n== polje vec ima tekst: prvo ga obrise ==")
+ui = FakeTextWindow(initial="Staro ime")
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(typing=[Typing("Novo")], clicks=[Target("OK", button=True)]))
+check("samo novi tekst", (result.ok, ui.result), (True, "Novo"))
+
+print("\n== tekst se ne vidi u polju: ne potvrdjuje ==")
+ui = FakeTextWindow()
+ui.click = lambda x, y: None  # klik ne prebacuje tastaturu u polje
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(typing=[Typing("Moja knjiga")], clicks=[Target("OK", button=True)]))
+check("neuspeh, prozor ostaje modu", (result.ok, ui.closed), (False, False))
+check("razlog", result.why.startswith("ukucani tekst se ne vidi u polju"), True)
+
+print("\n== prozor sa dugmicima ==")
+
+
+class FakeButtons(FakeTextWindow):
+    def lines(self):
+        return [line("Should LUMI press OK or Cancel?", 700, 560), line("OK", 947, 651), line("Cancel", 933, 699)]
+
+
+ui = FakeButtons()
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Cancel", button=True)]))
+check("kliknuto pravo dugme, ne tekst koji ga pominje", (result.ok, ui.result, 687 <= backend.clicks()[0][1] <= 723), (True, None, True))
+
+print("\n== jedna nit za ruke ==")
+worker = windows.HandsWorker()
+done = threading.Event()
+got = []
+gate = threading.Event()
+worker.submit(lambda: (gate.wait(5), "prvi")[1], lambda result, error: got.append((result, error)))
+worker.submit(lambda: 1 / 0, lambda result, error: (got.append((result, type(error).__name__)), done.set()))
+check("zauzet dok radi", worker.busy, True)
+gate.set()
+done.wait(5)
+check("poslovi redom, greska ne gasi nit", got, [("prvi", None), (None, "ZeroDivisionError")])
+check("slobodan posle", worker.busy, False)
+
+print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
+sys.exit(0 if ok else 1)

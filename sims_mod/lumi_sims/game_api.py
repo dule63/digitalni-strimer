@@ -1003,7 +1003,7 @@ def _loc_text(value):
         return None
 
 
-MAX_WINDOW_ROWS = 60
+MAX_WINDOW_ROWS = 150  # prozor sa receptima ima ~75 redova (svaka velicina je red)
 
 
 def _definition_name_key(def_id):
@@ -1046,6 +1046,20 @@ def _row_info(row, index):
     tag = getattr(row, "tag", None)
     if hasattr(tag, "__name__"):
         info["tag"] = tag.__name__[:60]
+    # Recepti: red se na ekranu prvo rasiri, pa se bira velicina porcije - svaka
+    # velicina je poseban red sa svojim natpisom (RecipePickerRow.display_name) [kod igre].
+    serving = _loc_text(getattr(row, "display_name", None))
+    if serving:
+        info["serving"] = serving
+    linked = getattr(row, "linked_option_ids", None)
+    if linked:
+        info["linked"] = [int(option) for option in list(linked)[:8]]
+    if getattr(row, "visible_as_subrow", None) is not None:
+        info["subrow"] = bool(row.visible_as_subrow)
+    if not info["enabled"]:
+        why = _loc_text(getattr(row, "row_tooltip", None))  # zasto ne moze (igra to pise u oblacicu)
+        if why:
+            info["why"] = why
     return info
 
 

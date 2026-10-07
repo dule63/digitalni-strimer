@@ -85,6 +85,12 @@ Proba avatara bez Twitch-a i Claude-a — vidi [docs/avatar-simli.md](docs/avata
 Sims bot: veza između igre The Sims 4 i LUMI, koja igra sama — prvo kaže, pa uradi. Vidi [docs/sims-plan.md](docs/sims-plan.md) i [sims_mod/README.md](sims_mod/README.md).
 
 ```bash
+.venv\Scripts\python.exe scripts\hands_probe.py
+```
+
+Proba „ruku" (umesto Sims bota): prozore igre rešava pravim mišem i tastaturom, kao što će ih rešavati LUMI. Slike i nalazi idu u `logs\hands\`.
+
+```bash
 .venv\Scripts\python.exe scripts\preflight.py --hours 3
 ```
 

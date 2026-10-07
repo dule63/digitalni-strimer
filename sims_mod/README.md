@@ -44,6 +44,7 @@ Ctrl+Shift+C otvara konzolu:
 | `lumi.options` | ispiše radnje koje Sim sada može da uradi (isto što dobija bot) |
 | `lumi.do <broj>` | zada radnju broj N iz poslednjeg `lumi.options` — proba bez bota |
 | `lumi.inspect <reč>` | dijagnostika: u log upiše sve radnje najbližeg predmeta (npr. `lumi.inspect fridge`) |
+| `lumi.window picker` / `text` / `ok` | proba ruku: za 5 s otvori pravi prozor igre (spisak, polje za tekst, dugmići) |
 | `lumi.reload` | učita novu verziju moda bez izlaska iz igre (posle `build.py --install`) |
 | `lumi.catalog` | istraživanje: šta sve postoji u igri (paketi, karijere, veštine, mesta, telefon, placevi) → `mod_logs/lumi_catalog.json` |
 
@@ -91,6 +92,19 @@ i igra stoji dok neko ne klikne. Mod odgovara umesto igrača, kao ugrađena koma
 nasumičan izbor — prozor se ni ne prikaže. Obaveštenja, birači i unos teksta se ne
 diraju. U logu piše „Prozor igre ODGOVOREN", a bot ispiše `PROZOR IGRE`.
 Posle `lumi.pause` prozori se prikazuju i bira igrač.
+
+**Vidljivi prozori (faza R).** Bot koji ume da rešava prozore pravim mišem i
+tastaturom to javi modu (`windows` u odgovoru). Tada mod prozor **pusti da se
+prikaže** i botu pošalje šta u njemu piše: redove spiska (ime, cena, veličina porcije,
+da li je dozvoljen i zašto nije), polja za tekst i dugmiće. Kroz kuke na
+`dialog_pick_result` / `dialog_text_input` / `dialog_respond` mod vidi šta je igra
+stvarno primila i to javi botu (`last_dialog`: izbor, tekst, ko je predao). Bot može
+da naloži da mod sam preda odgovor (kad ruke ne uspeju); ako niko ne odgovori 90 s,
+mod odustaje (Cancel), da igra ne ostane zaglavljena. Prati se jedan prozor; drugi
+koji se otvori za to vreme ide po starom.
+
+Proba bez LUMI: `.venv\Scripts\python.exe scripts\hands_probe.py` stoji umesto bota i
+sam rešava prozore; slike i nalazi idu u `logs\hands\`.
 
 ## Log
 

@@ -11,8 +11,14 @@ sve se ispisuje pravim engleskim imenima iz igre. U toku je faza **L — „LUMI
 pitaju, napominju i na ivici opasnosti suze izbor. Koraci 0–2 su potvrđeni u igri (mod
 šalje raspored, potez „rečenica + do 3 radnje", LUMI vodi). Korak 3 je napisan: LUMI
 upravlja brzinom igre, igra se pauzira kad LUMI ne odgovara 60 s, a pre strima se sve
-proverava komandom `scripts\preflight.py`. Sledi glas i avatar (spajanje sa
-`src/main.py`). Istraživanje mogućnosti: `docs/sims-mogucnosti.md`.
+proverava komandom `scripts\preflight.py`.
+
+U toku je faza **R — „ruke"** (odluka 2026-10-07): LUMI igra pravim mišem i
+tastaturom, da igra vidi isto što i kad igra čovek. Etapa 1 su prozori koji iskaču
+(spiskovi, polja za tekst, dugmići), etapa 2 obične radnje (klik na predmet, kružni
+meni). Proba u igri je potvrdila da kursor, klik i čitanje ekrana rade. Posle toga
+slede glas i avatar (spajanje sa `src/main.py`). Istraživanje mogućnosti:
+`docs/sims-mogucnosti.md`.
 ---
 
 ## Zašto Sims 4
@@ -162,7 +168,7 @@ osnovu; S-faze su plan „LUMI igra celu igru" (odobren 2026-09-28).
 | **S0** | Temelj istine: `lumi.catalog` u igri + čitanje engleskih imena iz `Strings_ENG_US.package` | tačni spiskovi u `docs/sims-mogucnosti.md`; LUMI vidi prava imena radnji/recepata/placeva — ✅ završeno |
 | **L** | **LUMI vodi** (spoj dela S1 i S4, pre S2): LUMI bira skoro sve — i hitno; zna raspored škole/posla; preuzima i ono što Sim sam započne; komentariše i radnje pravila. Korak 1: mod (raspored, „sam izabrao", nivo recepta, pauza kad bot nestane). Korak 2: bot i persona | dan u igri u kom LUMI donosi ~90% odluka: Sim ustane za školu, jede u normalno vreme, ne propusti školu; pravila uskaču samo na ivici opasnosti |
 | **S1** | Ostatak profila Sima u stanju i promptu (osobine, odnosi, želje i strahovi, mesto) | LUMI obrazlaže izbor profilom („teen bez para → posao") |
-| **S2** | **Pickeri i polja za tekst, vidljivo**: provera u igri (spike) → pitanje LUMI dok se picker vidi → vidljiv izbor (strelice ili oznaka) → predaja i zatvaranje; „ruke" kucaju imena; rezerva; prozori događaja takođe vidljivi | na strimu se vidi: picker se otvori, LUMI izabere recept / Sima / posao, prozor se zatvori; ime se ukuca slovo po slovo |
+| **R** | **Ruke** (zamenjuje S2): LUMI igra pravim mišem i tastaturom. Etapa 1: prozori koji iskaču — spiskovi (pickeri), polja za tekst, prozori događaja. Etapa 2: obične radnje — kamera na predmet, klik, kružni meni. Mod opisuje prozor, vidi šta je igra primila i sam predaje izbor ako ruke ne uspeju | na strimu se vidi: prozor se otvori, kursor „čita" spisak, LUMI kaže šta bira, kursor klikne; tekst se kuca slovo po slovo; igra nikad ne ostane zaglavljena |
 | **S3** | Novi izvori: telefon, drugi Simovi (društvene + mixeri), panel odnosa, inventar (domaći!) | Social raste; Andrew radi domaći; zove prijatelja telefonom |
 | **S4** | Slojevi odlučivanja: ciljevi + oblasti + budžet | 1 dan u igri sa ciljem koji LUMI sama izabere, trošak u granici |
 | **S5** | Svet: izlasci (park, biblioteka, teretana…), posete, povratak kući, stanje „van kuće" | LUMI ode negde, radi nešto tamo, vrati se |
@@ -198,72 +204,67 @@ Izvori menija u igri [kod] → šta mod mora da čita:
 |---|---|---|
 | Predmet (pie meni) | `affordance.potential_interactions(obj, ctx)` | ✅ `game_api.OptionScan` |
 | Podmeni (PieMenu stavke) | AOP sa `picked_item_ids` | ✅ frižider/šporet |
-| **Picker (prozor za izbor)** | redovi: `PickerSuperInteractionMixin.picker_rows_gen`; odgovor: `UiDialogService.dialog_pick_result` | ❌ → S2 |
+| **Picker (prozor za izbor)** | redovi: `dialog.picker_rows`; odgovor: klik u prozoru (stiže kao `dialog_pick_result`) | 🔶 faza R: mod ga opisuje, ruke ga rešavaju u probi |
 | Drugi Sim (društvene) | `add_potential_aops` + mixeri `fill_choices_menu_with_si_state_aops` | ❌ → S3 |
 | Telefon | `sim.potential_phone_interactions(ctx)` | ❌ → S3 |
 | Panel odnosa | `potential_relation_panel_interactions` | ❌ → S3 |
 | Inventar Sima | radnje predmeta u inventaru (knjige, domaći) | ❌ → S3 |
-| Prozori događaja | `UiDialogService.dialog_show` kuka | ✅ (sada nasumično) → S2 LUMI bira |
-| Unos teksta (imena) | polje na ekranu; „ruke" kucaju (rezerva `dialog_text_input`) | ❌ → S2 |
+| Prozori događaja | `UiDialogService.dialog_show` kuka | ✅ (sada nasumično) → faza R: LUMI bira, kursor klikne dugme |
+| Unos teksta (imena) | polje na ekranu; ruke kliknu u polje i kucaju (rezerva `dialog_text_input`) | 🔶 faza R |
 | Svet (putovanje) | `MapViewPickerInteraction`, `UiMapViewPicker`, `UiLotPicker` | ❌ → S5 |
 | Selidba | `household.move_into_zone` (Manage Worlds nije picker) | ❌ → S6 |
 
-### Pickeri i polja za tekst — vidljivo, kao da igra čovek
+### Ruke: LUMI igra pravim mišem i tastaturom (faza R)
 
-Picker = igra pita igrača da izabere. Vrste u kodu igre: `UiSimPicker` (Sim),
-`UiObjectPicker` (predmet), `UiRecipePicker` (recept), `UiPurchasePicker`
-(kupovina), `UiSellPicker`, `UiCareerPicker` (posao), `UiMapViewPicker` /
-`UiLotPicker` (plac), `UiOutfitPicker`, `UiItemPicker`, `UiDropdownPicker`,
-multi-pickeri (lista gostiju), unos teksta (imenovanje).
+Bot šalje prave Windows ulaze (`SendInput`), pa igra dobija isto što i od čoveka:
+kursor ode do reda, klikne, tekst se kuca slovo po slovo. Da bi znao gde da klikne,
+bot slika prozor igre i čita tekst sa slike (ugrađeni Windows OCR, lokalno).
 
-**Pravilo za strim: prozor se uvek vidi.** Gledaoci vide da se picker otvorio, LUMI
-„pročita" opcije, razmisli (u M5 i naglas: „grilled cheese ili salata… grilled
-cheese, očigledno"), izabere jednu i prozor se zatvori — kao igrač. Ništa se ne
-skriva (i sadašnje automatsko odgovaranje na prozore postaje vidljivo).
+**Ruke rade vidljivo, mod proverava i garantuje.** Mod zna koji je prozor otvoren i
+šta u njemu piše, vidi šta je igra stvarno primila, i ako ruke ne uspeju (natpis
+nije nađen, prozor ostao otvoren, igra nije u prvom planu, igrač uzeo miš) sam
+preda izbor. Igra nikad ne ostaje zaglavljena i nikad se ne desi nešto što nije
+izabrano.
 
-Tok jednog pickera:
-1. Igra otvori picker → mod ga **pusti da se prikaže** i istovremeno pošalje botu
-   *pitanje*: redovi (pravo ime, cena, da li je dozvoljen i zašto) + šta LUMI trenutno
-   radi (namera). Pitanje ide odmah, van 5 s ciklusa.
-2. LUMI bira (Haiku) u kontekstu namere i profila. Ljudski ritam: najmanje ~2 s,
-   duže što je više opcija (≈ vreme čitanja).
-3. **Izbor se vidi na ekranu** — jedan od dva načina, zavisno od provere u igri:
-   - **Strelice** (ako picker prima tastaturu): „ruke" pritiskaju strelicu red po
-     red do izabranog, pa Enter — kao čovek.
-   - **Oznaka iz igre** (ako ne prima): mod ponovo pošalje isti prozor sa izabranim
-     redom obeleženim, kratka pauza (~0,7 s), pa izbor.
-4. Mod predaje izbor igri kao što to radi UI (`dialog_pick_result` /
-   `dialog_respond`), a igra zatvara prozor na ekranu (`dialog_respond` šalje
-   klijentu `UiDialogCloseRequest` [kod]; za pick se zatvaranje proverava u spike-u).
-5. Rezerva: bot/LUMI ne odgovori za ~20 s → pravilo izabere (kao sada), i dalje
-   vidljivo sa pauzom — igra nikad ne ostaje zaglavljena.
+Vrste prozora u kodu igre: `UiObjectPicker`, `UiRecipePicker`, `UiSimPicker`,
+`UiCareerPicker`, `UiPurchasePicker`, `UiSellPicker`, `UiMapViewPicker` / `UiLotPicker`,
+`UiOutfitPicker`, `UiItemPicker`, `UiDropdownPicker`, multi-pickeri, polja za tekst i
+prozori sa dugmićima (`UiDialogOkCancel` i slični).
 
-**Polje za tekst (npr. ime bebe):** polje se otvori na ekranu, LUMI smisli ime, a
-„ruke" ga **ukucaju slovo po slovo** pravim pritiscima tastera: nejednak ritam,
-kratke pauze, retko greška pa brisanje — pa Enter. Kucanje se radi samo ako je
-prozor igre u fokusu (inače nikad — da ne kuca u drugi program); ako fokusa nema,
-rezerva je unos iz igre (`dialog_text_input`) pa zatvaranje.
+**Jedan postupak za sve prozore** (`src/simsbot/hands/windows.py`). Posao je spisak
+natpisa koje treba kliknuti redom i teksta koji treba ukucati; postupak je uvek isti:
+pogledaj ekran → nađi natpis (po potrebi skroluj) → klikni → pitaj mod da li se
+prozor zatvorio → dalje. Nova vrsta prozora traži samo da mod opiše šta u njoj piše.
+Ono što ruke još ne umeju rešava mod, a slika prozora ostaje u `logs/hands/`.
 
-**„Ruke" (novi deo bota):** tastatura za prozor igre preko Windows `SendInput`
-(ctypes, bez novih biblioteka): strelice, Enter, kucanje. Uvek proverava da je
-prozor Sims 4 u prvom planu; `lumi.pause` ih isključuje.
+Tok jednog prozora:
+1. Igra otvori prozor; mod ga pusti da se prikaže i botu pošalje opis: naslov, redovi
+   (ime, cena, da li je dozvoljen i zašto nije), polja za tekst, dugmići.
+2. Kursor ode na spisak i „čita": prelazi preko redova, skroluje ako ih ima još.
+   Traje najmanje ~2 s + ~0,5 s po redu, a najmanje dok LUMI ne odluči.
+3. LUMI kaže rečenicu i izabere; kursor ode na taj red, kratko zastane, klik.
+4. Mod javi šta je igra primila. Ako to nije LUMI-in izbor ili prozor nije zatvoren,
+   mod sam preda njen izbor.
 
-**Lista stavki unapred** (`PickerSuperInteractionMixin.picker_rows_gen`) ostaje za
-*planiranje*: LUMI zna koga može da pozove ili šta može da skuva pre nego što izabere
-radnju. Sam izbor se ipak dešava vidljivo, kad se picker otvori.
+Potvrđeno u igri (1.128, 2026-10-07):
+- kursor i klik preko `SendInput` stižu do igre; slika ekrana (GDI) radi dok je igra
+  bez okvira preko celog ekrana; OCR čita font igre („OK" pročita kao „0K", što se trpi);
+- obični spisak se bira **jednim klikom na red** (nema dugmeta za potvrdu);
+- „Cook…" (`UiRecipePicker`) traži **dva klika**: recept se raširi, pa se bira
+  veličina porcije; svaka veličina je poseban red (`RecipePickerRow.display_name`);
+- prozori sa dugmićima imaju natpise („OK", „Cancel") koji se nalaze čitanjem;
+- Enter ne potvrđuje ništa; tastatura ide u konzolu za cheatove ako je otvorena, pa
+  ruke pre kucanja uvek kliknu u polje;
+- dok je prozor otvoren igra sama stoji, a kad ga zatvori mod, igra nastavlja.
 
-Obične radnje (frižider, TV, krevet) ostaju kao sada (bez otvaranja pie menija);
-kamera se može okrenuti ka predmetu (`objects.focus_camera_on_object` [kod]) — S7/M5.
+Bezbednost ruku: rade samo dok je `TS4_x64.exe` u prvom planu i samo unutar prozora
+igre; staju čim igrač pomeri miš; `lumi.pause` ih isključuje. U OBS-u mora biti
+uključeno „Capture Cursor".
 
-**Obavezna provera u igri na početku S2 (spike):**
-- da li picker prima strelice/Tab/Enter (ti otvoriš picker i probaš — 1 minut);
-- da li ponovno slanje prozora sa obeleženim redom menja oznaku na ekranu;
-- da li se posle `dialog_pick_result` prozor zatvara ili ga treba zatvoriti
-  (`dialog_cancel` → `UiDialogCloseRequest`);
-- šta radi dok je igra pauzirana zbog prozora (`dialog_show` ume da pauzira igru
-  [kod]) — mod mora da primi LUMI-in odgovor i tada (tajmer po stvarnom vremenu ili
-  pozadinska nit);
-- kucanje preko `SendInput` u polje za ime.
+Etapa 2 (posle prozora): obične radnje mišem. Klik na predmet stiže kao
+`interactions.choices` (mod vidi koji je predmet pogođen), izbor iz kružnog menija
+kao `select_choice`, a kamera javlja položaj (`update_camera_information`) — i tu mod
+može da proverava ruke.
 
 ### Profil Sima (šta može sada)
 

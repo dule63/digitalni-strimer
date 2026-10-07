@@ -33,6 +33,9 @@ KEYS = {
     "down": (0x50, True),
     "left": (0x4B, True),
     "right": (0x4D, True),
+    "home": (0x47, True),
+    "end": (0x4F, True),
+    "delete": (0x53, True),
 }
 SHIFT_SCAN = 0x2A
 
@@ -201,6 +204,8 @@ class Hands:
         self.backend = backend
         self.rng = rng or random.Random()
         self._at: tuple[int, int] | None = None  # gde smo ostavili kursor
+        # Povrsina prozora igre (ima contains(x, y)); van nje ruke ne idu.
+        self.bounds = None
 
     def ready(self) -> str | None:
         """None = ruke smeju da rade; inace razlog zasto ne."""
@@ -229,6 +234,8 @@ class Hands:
         self._at = None
 
     def move_to(self, x: int, y: int) -> None:
+        if self.bounds is not None and not self.bounds.contains(x, y):
+            raise HandsStopped("cilj (%d, %d) je van prozora igre" % (x, y))
         self._check_focus()
         self._check_cursor()
         for step, (px, py, pause) in enumerate(mouse_path(self.backend.cursor(), (int(x), int(y)), self.rng)):
@@ -263,12 +270,15 @@ class Hands:
             self.backend.wheel(1 if notches > 0 else -1)
             self._pause(0.06, 0.13)
 
-    def press(self, name: str) -> None:
+    def press(self, name: str, times: int = 1) -> None:
         scan, extended = KEYS[name]
-        self._check_focus()
-        self.backend.key(scan, True, extended)
-        self._pause(0.04, 0.09)
-        self.backend.key(scan, False, extended)
+        for _ in range(times):
+            self._check_focus()
+            self.backend.key(scan, True, extended)
+            self._pause(0.04, 0.09)
+            self.backend.key(scan, False, extended)
+            if times > 1:
+                self._pause(0.03, 0.07)
 
     def type_text(self, text: str, unicode: bool = True) -> None:
         """Kuca slovo po slovo. unicode=False salje scan kodove po rasporedu tastature igre."""

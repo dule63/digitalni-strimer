@@ -197,6 +197,28 @@ check("vrsta i izbori", (info["type"], [c["id"] for c in info["choices"]]), ("ch
 check("tekst odgovora (kljuc)", [c["label"] for c in info["choices"]], [{"key": "0x00000AAA"}, {"key": "0x00000BBB"}])
 check("naslov", info["title_text"], {"key": "0x1234ABCD"})
 
+print("\n== recepti: velicine porcija i razlog zabrane ==")
+T._handle_reply({"windows": True, "window": {"id": dialog.dialog_id, "response": 12}})
+recipes = fg.UiObjectPicker(owner=fg.LUMI_SIM, title=fg.loc(0x847A4379))
+recipes.add_row(fg.ObjectPickerRow(name=fg.LocalizedString(0xD0BACDFF), display_name=fg.LocalizedString(0x1111),
+                                   price=3, linked_option_ids=[1, 2], visible_as_subrow=True))
+recipes.add_row(fg.ObjectPickerRow(name=fg.LocalizedString(0xD0BACDFF), display_name=fg.LocalizedString(0x2222),
+                                   price=9, visible_as_subrow=True))
+recipes.add_row(fg.ObjectPickerRow(name=fg.LocalizedString(0x53368121), is_enable=False, price=3,
+                                   row_tooltip=fg.loc(0x7777)))
+recipes.show_dialog()
+rows = T._window["info"]["rows"]
+check("isti recept, dve velicine", [(r["name"]["key"], r.get("serving"), r.get("price")) for r in rows[:2]],
+      [("0xD0BACDFF", {"key": "0x00001111"}, 3), ("0xD0BACDFF", {"key": "0x00002222"}, 9)])
+check("povezani redovi i podredovi", (rows[0].get("linked"), rows[0].get("subrow"), rows[2].get("subrow")), ([1, 2], True, None))
+check("zabranjen red nosi razlog", (rows[2]["enabled"], rows[2].get("why")), (False, {"key": "0x00007777"}))
+check("dozvoljen red nema razlog", "why" in rows[0], False)
+T._handle_reply({"windows": True, "window": {"id": recipes.dialog_id, "response": "ok", "picks": [1]}})
+check("izbor velicine stize igri", (recipes.picked_results, T.last_dialog["picks"]), ([1], [1]))
+fg.SHOWN_DIALOGS.clear()
+answers, dialog = school_dialog()
+dialog.show_dialog()
+
 print("\n== drugi prozor dok je prvi otvoren: po starom ==")
 answers2, dialog2 = school_dialog()
 dialog2.show_dialog()

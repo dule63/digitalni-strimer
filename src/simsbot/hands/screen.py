@@ -254,6 +254,87 @@ def changed_spots(before: np.ndarray, after: np.ndarray, ignore: np.ndarray | No
     return sorted(spots, key=lambda spot: -spot[4])
 
 
+# ---------------------------------------------------------------- polja za tekst
+@dataclass
+class Field:
+    """Polje za tekst na slici: gornja i donja ivica unutrasnjosti (pikseli slike)."""
+    top: int
+    bottom: int
+
+    @property
+    def center(self) -> int:
+        return (self.top + self.bottom) // 2
+
+
+PURE = 253           # unutrasnjost polja je cisto bela
+LINE_BELOW = 215     # gornja ivica polja je tamnija linija
+BACKDROP_BELOW = 110  # ovako tamno je samo igra iza prozora
+FIELD_SPAN = 60      # gleda se traka ove polusirine oko dugmeta, ne jedna kolona
+MAX_LINE = 6         # ivica polja je tanka; deblje sivo je traka sa dugmicima
+FIELD_HEIGHT = (12, 220)
+FIELD_SEARCH = 600   # koliko piksela iznad dugmeta se trazi
+
+
+def find_text_fields(image: np.ndarray, x: int, y_button: int, limit: int = 4) -> list[Field]:
+    """Polja za tekst iznad dugmeta, od najnizeg navise (mereno na slikama iz probe u igri).
+
+    Polje je cisto belo iznutra, sa tankom tamnijom linijom kao gornjom ivicom i
+    jedva vidljivom donjom. Od dugmeta (x, y_button) ide se navise i trazi taj
+    sklop. Gleda se sredisnja vrednost trake oko x, pa slova natpisa (koja
+    pokrivaju mali deo trake) ne smetaju; a ivica mora biti linija preko cele
+    trake, pa je red teksta ne moze glumiti. Staje se kad se izadje iz prozora.
+    """
+    height, width = image.shape[:2]
+    if not (0 <= x < width and 0 <= y_button < height):
+        return []
+    left, right = max(0, x - FIELD_SPAN), min(width, x + FIELD_SPAN)
+    band = image[:, left:right, :3].mean(axis=2)
+    profile = np.median(band, axis=1)
+
+    def is_line(first: int, last: int, below: float) -> bool:
+        """Redovi first..last cine vodoravnu liniju: u svakoj koloni trake ima tamniji piksel."""
+        return bool((band[first:last + 1].min(axis=0) < below).all())
+
+    floor = max(0, y_button - FIELD_SEARCH)
+    fields = []
+    y = y_button
+    while y > floor and len(fields) < limit:
+        if profile[y] >= LINE_BELOW:
+            y -= 1
+            continue
+        edge = y
+        while y > floor and profile[y] < LINE_BELOW:
+            y -= 1
+        if edge - y > MAX_LINE:
+            if profile[y + 1:edge + 1].min() < BACKDROP_BELOW:
+                break      # kraj prozora
+            continue       # traka sa dugmicima
+        top = edge + 1
+        while top < edge + MAX_LINE and profile[top] < PURE:   # prelaz od ivice do belog
+            top += 1
+        bottom = top
+        while bottom < y_button and profile[bottom] >= PURE:
+            bottom += 1
+        after = bottom
+        while after < y_button and profile[after] < PURE and after - bottom <= MAX_LINE:
+            after += 1
+        thin_bottom_edge = 0 < after - bottom <= MAX_LINE and after < y_button
+        if (FIELD_HEIGHT[0] <= bottom - top <= FIELD_HEIGHT[1] and thin_bottom_edge
+                and is_line(y + 1, edge, LINE_BELOW + 15) and is_line(bottom, after - 1, PURE)):
+            fields.append(Field(top, bottom - 1))
+    return fields
+
+
+def lines_in_band(lines: list["Line"], top: float, bottom: float) -> list["Line"]:
+    """Redovi teksta cija je sredina izmedju top i bottom (npr. ono sto pise u polju)."""
+    found = []
+    for line in lines:
+        _, y, _, h = line.box
+        if top <= y + h / 2 <= bottom:
+            found.append(line)
+    return found
+
+
 # ---------------------------------------------------------------- citanje teksta
 class Reader:
     """Windows OCR. Pravi se jednom; read() je brz (~0,1 s za ceo ekran)."""
@@ -310,6 +391,8 @@ def _similar(want: str, got: str) -> float:
         return 0.97
     if len(a) <= 3:
         return 0.0  # kratke reci (OK, No) moraju da se poklope cele
+    if len(b) >= 8 and a.startswith(b) and len(b) >= 0.55 * len(a):
+        return 0.86  # dug natpis prelomljen u dva reda: na ekranu je u ovom redu samo pocetak
     return SequenceMatcher(None, a, b).ratio()
 
 
