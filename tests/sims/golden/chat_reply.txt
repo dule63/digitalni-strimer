@@ -1,0 +1,9 @@
+Recent chat, oldest first. "You" is what you said out loud:
+
+kuma: ko je ovo nacrtao
+You: Ja, naravno, ko bi drugi.
+mile: lumi jel ti se svidja igra?
+
+Reply out loud to mile, who said: "lumi jel ti se svidja igra?"
+
+One or two short spoken sentences. No emoji, no asterisks, no markdown.

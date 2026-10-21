@@ -1,0 +1,10 @@
+Recent chat, oldest first. "You" is what you said out loud:
+
+kuma: ko je ovo nacrtao
+You: Ja, naravno, ko bi drugi.
+mile: lumi jel ti se svidja igra?
+
+Something just happened on stream: new follower: kuma
+
+React out loud right now and say their name. Make it personal and a little cheeky, not like an alert box reading a notification.
+One or two short spoken sentences. No emoji, no asterisks, no markdown.
