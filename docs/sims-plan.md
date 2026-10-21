@@ -16,7 +16,10 @@ proverava komandom `scripts\preflight.py`.
 U toku je faza **R — „ruke"** (odluka 2026-10-07): LUMI igra pravim mišem i
 tastaturom, da igra vidi isto što i kad igra čovek. Etapa 1 su prozori koji iskaču
 (spiskovi, polja za tekst, dugmići), etapa 2 obične radnje (klik na predmet, kružni
-meni). Proba u igri je potvrdila da kursor, klik i čitanje ekrana rade. Posle toga
+meni). Proba u igri je potvrdila da kursor, klik i čitanje ekrana rade. Dopuna
+2026-10-21: na ruke prelazi sve što igrač radi mišem (predmeti, druženje,
+otkazivanje, brzina, telefon), a kursor dobija živ izgled (drhtanje, prelet,
+lutanje) — vidi „Ruke za sve" niže. Posle toga
 slede glas i avatar (spajanje sa `src/main.py`). Istraživanje mogućnosti:
 `docs/sims-mogucnosti.md`.
 ---
@@ -168,7 +171,7 @@ osnovu; S-faze su plan „LUMI igra celu igru" (odobren 2026-09-28).
 | **S0** | Temelj istine: `lumi.catalog` u igri + čitanje engleskih imena iz `Strings_ENG_US.package` | tačni spiskovi u `docs/sims-mogucnosti.md`; LUMI vidi prava imena radnji/recepata/placeva — ✅ završeno |
 | **L** | **LUMI vodi** (spoj dela S1 i S4, pre S2): LUMI bira skoro sve — i hitno; zna raspored škole/posla; preuzima i ono što Sim sam započne; komentariše i radnje pravila. Korak 1: mod (raspored, „sam izabrao", nivo recepta, pauza kad bot nestane). Korak 2: bot i persona | dan u igri u kom LUMI donosi ~90% odluka: Sim ustane za školu, jede u normalno vreme, ne propusti školu; pravila uskaču samo na ivici opasnosti |
 | **S1** | Ostatak profila Sima u stanju i promptu (osobine, odnosi, želje i strahovi, mesto) | LUMI obrazlaže izbor profilom („teen bez para → posao") |
-| **R** | **Ruke** (zamenjuje S2): LUMI igra pravim mišem i tastaturom. Etapa 1: prozori koji iskaču — spiskovi (pickeri), polja za tekst, prozori događaja. Etapa 2: obične radnje — kamera na predmet, klik, kružni meni. Mod opisuje prozor, vidi šta je igra primila i sam predaje izbor ako ruke ne uspeju | na strimu se vidi: prozor se otvori, kursor „čita" spisak, LUMI kaže šta bira, kursor klikne; tekst se kuca slovo po slovo; igra nikad ne ostane zaglavljena |
+| **R** | **Ruke** (zamenjuje S2): LUMI igra pravim mišem i tastaturom. Etapa 1: prozori koji iskaču — spiskovi (pickeri), polja za tekst, prozori događaja. Etapa 2 (R2.0–R2.5): živ kursor, pa sve obične radnje mišem — kamera na predmet, klik, kružni meni, druženje, otkazivanje, brzina, telefon. Mod opisuje prozor, vidi šta je igra primila i sam predaje izbor ako ruke ne uspeju | na strimu se vidi: prozor se otvori, kursor „čita" spisak, LUMI kaže šta bira, kursor klikne; tekst se kuca slovo po slovo; svaka radnja je klik; kursor nikad ne stoji „mrtav"; igra nikad ne ostane zaglavljena |
 | **S3** | Novi izvori: telefon, drugi Simovi (društvene + mixeri), panel odnosa, inventar (domaći!) | Social raste; Andrew radi domaći; zove prijatelja telefonom |
 | **S4** | Slojevi odlučivanja: ciljevi + oblasti + budžet | 1 dan u igri sa ciljem koji LUMI sama izabere, trošak u granici |
 | **S5** | Svet: izlasci (park, biblioteka, teretana…), posete, povratak kući, stanje „van kuće" | LUMI ode negde, radi nešto tamo, vrati se |
@@ -261,10 +264,135 @@ Bezbednost ruku: rade samo dok je `TS4_x64.exe` u prvom planu i samo unutar proz
 igre; staju čim igrač pomeri miš; `lumi.pause` ih isključuje. U OBS-u mora biti
 uključeno „Capture Cursor".
 
-Etapa 2 (posle prozora): obične radnje mišem. Klik na predmet stiže kao
-`interactions.choices` (mod vidi koji je predmet pogođen), izbor iz kružnog menija
-kao `select_choice`, a kamera javlja položaj (`update_camera_information`) — i tu mod
-može da proverava ruke.
+### Ruke za sve: živ kursor i pravi klikovi (faza R, etapa 2)
+
+Odluka 2026-10-21: osim prozora koji iskaču, igra se trenutno igra preko API-ja —
+mod ubaci radnju Simu, a kursor stoji. Gledalac to primeti. Zato **sve što igrač
+radi mišem rade ruke**, a mod ostaje samo rezerva. Kursor uz to mora da izgleda kao
+ruka čoveka: blago drhti, ponekad preleti cilj, a dok se čeka lagano luta.
+
+**Cilj (kako znamo da je gotovo):** jedan dan u igri u kom gledalac vidi da se
+svaka radnja desi klikom — kursor ode do predmeta, otvori se kružni meni, klik na
+radnju — i u kom kursor nijednom ne stoji „mrtav". Log broji koliko radnji su
+uradile ruke, a koliko mod; cilj je bar 9 od 10 rukama *(moja procena, korisnik
+može da promeni)*.
+
+**Nije cilj:** Build i Buy mod, CAS, igranje bez moda. Mod i dalje zna sve i
+garantuje da se igra ne zaglavi.
+
+**Neuspeh i kad „radi":** kursor koji se trza, skače ili pravilno ponavlja isti
+pokret; klik na nešto što LUMI nije izabrala (pogrešna radnja koja se stvarno
+izvrši); igra koja stoji jer ruke čekaju.
+
+#### Odluke korisnika (2026-10-21)
+
+| Pitanje | Odluka |
+|---|---|
+| Šta mora da se vidi | **Pravi klikovi za sve.** Igra radnju dobija od miša; mod uskače samo kad ruke ne uspeju. |
+| Kako ruke nađu predmet | **Mod pomeri kameru** na predmet (kao kad igrač klikne na portret), kursor ode na sredinu i klikne; mod javi šta je pogođeno i ruke isprave. |
+| Kursor dok se čeka | **Blago luta i drhti**: povremeno odluta, pređe preko Sima ili potreba i sata, ništa ne klikne. |
+| Ljudske greške | **Preleti pa ispravi**: ponekad pređe malo preko cilja ili stane pored, pa se vrati. Klik uvek ide na pravo mesto. |
+| Šta još prelazi na ruke | **Sve četiri grupe**: brzina i pauza igre, druženje sa Simovima, otkazivanje radnji, telefon i meniji (veštine, karijera). |
+| Redosled | **Prvo živ kursor, pa klikovi**; korak 2 iz etape 1 (LUMI čita prozor) ulazi tamo gde se poklopi. |
+| Kad ruke zakažu | **Još jedan pokušaj, pa mod**: ruke zatvore šta su otvorile i probaju još jednom; ako opet ne uspe, mod ubaci radnju, a u `logs/hands/` ostaje slika i razlog. |
+| Igrač pomeri miš | **Ruke odmah stanu i same nastave posle 10 s** mira dok je igra u prvom planu. Šta je u međuvremenu trebalo kliknuti, uradi mod. |
+| Ko bira u kružnom meniju | **Zavisi**: obično ruke samo izvrše LUMI-in izbor (meni se otvori, kursor „pogleda" ~1 s, klik). LUMI sama čita meni i bira kad: njenog izbora nema u meniju; druži se sa drugim Simom; prvi put otvara meni na tom predmetu; i ponekad nasumično. |
+
+#### Kako radi
+
+**Živ kursor** (`src/simsbot/hands/input.py`)
+- *Drhtanje:* na putanju se dodaje sitno, glatko odstupanje (šum, ne nasumičan skok
+  svake tačke), do ~2 px dok se kursor kreće i ~1–3 px dok stoji. Ruke posle svakog
+  svog pomeraja pamte gde su, pa sopstveno drhtanje ne sme da izgleda kao „igrač je
+  pomerio miš" (današnja granica `CURSOR_TOLERANCE = 6`).
+- *Prelet:* kod dužih pokreta (npr. preko ~300 px) u oko trećini slučajeva kursor
+  stane 5–25 px iza ili pored cilja, zastane 80–200 ms i kratkim drugim pokretom
+  dođe na cilj. Klik se šalje tek kad je kursor na cilju.
+- *Lutanje:* dok nema posla, na svakih ~5–15 s kursor napravi kratak, spor pokret:
+  malo pomeranje u mestu, prelazak preko aktivnog Sima, preko potreba ili sata u
+  interfejsu. Lutanje se odmah prekida kad stigne posao.
+- Lutanje drži razmak od ivica ekrana (~60 px), jer igra pomera kameru kad je kursor
+  uz ivicu, i nikad ne klikne, ne skroluje i ne pritiska taster.
+
+**Igrač i ruke**
+- Ista provera kao danas (kursor nije tamo gde su ga ruke ostavile), ali radi i
+  dok kursor luta.
+- Kad igrač pomeri miš: tekući posao staje, a radnju završava mod. Ruke zatim
+  čekaju 10 s bez pomeranja miša, uz igru u prvom planu, pa nastavljaju (lutanje i
+  sledeći poslovi). `lumi.pause` ih i dalje gasi potpuno.
+
+**Klik na predmet i kružni meni**
+1. Bot dobije LUMI-in potez (rečenica + do 3 radnje). Za svaku radnju bot traži
+   „posao za ruke": koji predmet ili Sim, koja radnja (put kroz meni, npr.
+   „Friendly… → Chat"), i šta posle (prozor, kuvanje). Zato mod uz svaku radnju
+   iz spiska šalje i ID i položaj predmeta, i put kroz meni onako kako ga igra
+   ispisuje (imena kategorija i stavke). Radnje idu jedna za drugom, kao kod
+   igrača koji ih slaže u red.
+2. Mod za to vreme **ne ubacuje radnju sam**, nego čeka ruke najduže ~15 s
+   *(moja procena)*. Bot to modu javi u odgovoru na stanje („ruke rade X"), a kad
+   ruke završe ili odustanu, javi ishod.
+3. Mod pomeri kameru na predmet (`focus_on_position` / `focus_on_sim`, postoje u
+   `server_commands/camera_commands` u 1.128). Ruke sačekaju da se slika smiri
+   (poređenje dve slike ekrana) i kliknu na sredinu predmeta. Igra radi normalnom
+   brzinom dok ruke klikću *(moja odluka: ni igrač ne pauzira za svaki klik)*.
+4. Mod javi šta je klik pogodio (igra šalje `interactions.choices` sa pogođenim
+   predmetom). Pogrešan predmet → ruke zatvore meni (klik u prazno ili Esc) i
+   probaju malo pomereno.
+5. Kružni meni: ruke nađu natpis čitanjem ekrana (isti OCR i isto traženje
+   natpisa kao u prozorima), kursor „pogleda" ~1 s, pa klik. Za podmenije
+   („Friendly…", „More Choices") se ponavlja. Ako se posle klika otvori prozor
+   („Cook…"), nastavlja postojeći postupak za prozore.
+6. Mod potvrdi da je radnja ušla u red radnji (izbor stiže kao `select_choice`).
+   Ne uđe → još jedan pokušaj od koraka 3 → pa mod ubaci radnju sam.
+
+**Kad LUMI sama čita meni**
+- Mod pošalje šta piše u otvorenom meniju; LUMI kaže rečenicu i izabere jednu
+  stavku. Format odgovora je isti kao za prozore (korak 2 etape 1), pa se ta dva
+  posla rade zajedno.
+- „Prvi put na predmetu" se pamti po vrsti predmeta i preživljava restart, u
+  `cache/` *(moja odluka)*. „Ponekad nasumično" je oko jednom u deset otvaranja
+  menija *(moja procena)*.
+- Dok LUMI odlučuje, meni ostaje otvoren i kursor polako prelazi preko stavki.
+
+**Ostalo što prelazi na ruke**
+- *Brzina i pauza igre:* tasteri igre za pauzu i brzine 1–3 umesto današnjeg
+  `set_game_speed` iz moda; mod proveri da se brzina stvarno promenila.
+- *Otkazivanje:* klik na ikonicu radnje u redu radnji gore levo (gde se pojavi X).
+  Mod kaže koja je po redu, ruke kliknu; mod proveri da je otkazana.
+- *Druženje:* klik na drugog Sima, pa kategorija, pa radnja. Mod pomera kameru na
+  tog Sima; ako se pomeri pre klika, ruke ponove.
+- *Telefon i meniji:* telefon kod portreta dole levo, panel veština i karijere.
+  To su dugmići interfejsa bez teksta, pa se njihovo mesto prvo izmeri u probi i
+  zapiše po rezoluciji; meniji koji se otvore posle toga imaju tekst i čitaju se.
+
+#### Redosled izrade
+
+Svaki korak se završava probom u igri, pa commitom.
+
+| Korak | Šta | Gotovo kad |
+|---|---|---|
+| **R2.0** | Živ kursor: drhtanje, prelet, lutanje, nastavak posle 10 s | u igri, kursor između poslova luta i drhti; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave |
+| **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde |
+| **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju |
+| **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |
+| **R2.4** | Druženje, otkazivanje, brzina igre | ove radnje se na strimu vide kao klikovi i tasteri |
+| **R2.5** | Telefon i meniji | poziv prijatelju i panel veština rade rukama |
+
+#### Šta još nije provereno (rizici)
+
+- Da li `focus_on_position` kameru pomera glatko ili je prebaci naglo. Nagli skok
+  izgleda neprirodno; tada ruke pomeraju kameru same tasterima ili točkićem.
+- Gde je predmet na ekranu kad je kamera na njemu: sredina slike je tačka na podu,
+  a frižider je visok, pa klik verovatno ide malo iznad sredine. Meri se u R2.1.
+- Da li OCR pouzdano čita kružni meni (beli tekst na providnoj pozadini, preko
+  slike sveta).
+- Da li igra ima uključeno pomeranje kamere uz ivicu ekrana; od toga zavisi koliko
+  daleko od ivica kursor sme da luta.
+- Zidovi i spratovi: posle pomeranja kamere predmet može biti iza zida ili na
+  drugom spratu. U R2.1 se proverava koliko često se to dešava; dok se ne reši,
+  taj klik promaši i radnju preuzme mod.
+- Trošak: svako LUMI-ino čitanje menija je još jedan poziv modelu. Ako izađe
+  skupo, smanjuje se „ponekad nasumično".
 
 ### Profil Sima (šta može sada)
 
