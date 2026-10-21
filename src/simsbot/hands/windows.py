@@ -127,6 +127,11 @@ class WindowHands:
         self.clock = clock
         self.rng = rng or hands.rng
         self.steps: list[str] = []
+        # Gde je koji red: zarezi tockica skrolovani nadole od otvaranja prozora, i za svaki
+        # red (redni broj u rows) na kom je pomaku poslednji put viden.
+        self.offset = 0
+        self.seen: dict[int, int] = {}
+        self._last: View | None = None   # poslednji pogled u normalnoj razmeri (za uporedjivanje pre/posle skrola)
 
     # ------------------------------------------------------------ pomocno
     def _sleep(self, seconds: float) -> None:
@@ -135,6 +140,26 @@ class WindowHands:
     def _look(self, scale: int = 1) -> View:
         view = self.eyes.look(scale)
         self.hands.bounds = view.rect
+        if scale == 1:
+            self._last = view
+        return view
+
+    def _remember(self, view: View, rows: list[str]) -> None:
+        """Upisi na kom su pomaku redovi koji se sada vide."""
+        for index, _ in self._visible_rows(view, rows):
+            self.seen[index] = self.offset
+
+    def _scroll(self, notches: int) -> View:
+        """Skroluj (negativno = nadole), sacekaj da se ekran smiri i vrati novi pogled.
+
+        Pomak se menja samo ako se tekst promenio - inace je to kraj spiska.
+        """
+        before = self._texts(self._last) if self._last is not None else None
+        self.hands.scroll(notches)
+        self._sleep(SETTLE_SECONDS)
+        view = self._look()
+        if before is None or self._texts(view) != before:
+            self.offset -= notches
         return view
 
     def _wait_closed(self, seconds: float) -> bool:
@@ -165,6 +190,7 @@ class WindowHands:
         """
         started = self.clock()
         view = self._look()
+        self._remember(view, rows)
         visible = self._visible_rows(view, rows)
         seen = {index for index, _ in visible}
         position, scrolls = 0, 0
@@ -181,10 +207,9 @@ class WindowHands:
             if visible and len(seen) < len(rows) and scrolls < MAX_SCROLLS:
                 # Ima redova koji se ne vide: skroluj dalje i procitaj nove.
                 before = self._texts(view)
-                self.hands.scroll(-SCROLL_NOTCHES)
+                view = self._scroll(-SCROLL_NOTCHES)
+                self._remember(view, rows)
                 scrolls += 1
-                self._sleep(SETTLE_SECONDS)
-                view = self._look()
                 if self._texts(view) == before:
                     scrolls = MAX_SCROLLS  # kraj spiska
                     continue
@@ -194,17 +219,34 @@ class WindowHands:
                 continue
             self._sleep(0.3)  # sve je procitano - ceka se odluka
 
+    def glance(self, rows: list[str]) -> int:
+        """Kratak pogled u prozor: jedan pogled, kursor jednom pored srednjeg reda. Vraca broj vidjenih redova.
+
+        Ne klikce i ne skroluje. Prozor bez redova (dugmici) - bez pokreta.
+        """
+        view = self._look()
+        self._remember(view, rows)
+        visible = self._visible_rows(view, rows)
+        if visible:
+            x, y = view.at(visible[len(visible) // 2][1])
+            self.hands.move_to(x + self.rng.randint(20, 120), y + self.rng.randint(-4, 6))
+        return len(visible)
+
     # ------------------------------------------------------------ resavanje
     def solve(self, task: Task) -> Outcome:
         """Ukucaj i klikni sve iz posla. Uvek vraca ishod; ruke koje stanu nisu greska."""
         self.steps = []
         try:
             for typing in task.typing:
+                if self.is_closed():
+                    return Outcome(True, "zatvoren pre klika", self.steps)
                 self._type(typing, task)
             for number, target in enumerate(task.clicks, 1):
                 spot = self._locate(target, task.rows)
                 if spot is None:
                     return Outcome(False, "\"%s\" nije nadjen na ekranu" % target.text, self.steps)
+                if self.is_closed():
+                    return Outcome(True, "zatvoren pre klika", self.steps)
                 self.hands.click(*spot)
                 self.steps.append("klik \"%s\" (%d, %d)" % (target.text, spot[0], spot[1]))
                 if number == len(task.clicks):
@@ -222,11 +264,19 @@ class WindowHands:
             self.hands.release()
 
     def _locate(self, target: Target, rows: list[str]) -> tuple[int, int] | None:
-        """Mesto natpisa na ekranu; ako se ne vidi, skroluje spisak ka njemu."""
+        """Mesto natpisa na ekranu; ako se ne vidi, skroluje spisak pravo do mesta gde je red viden."""
         view = self._look()
+        self._remember(view, rows)
         hit = pick(view, target)
         if hit is not None:
             return view.at(hit)
+        wanted = target.below or target.text
+        index = next((i for i, name in enumerate(rows) if screen.normalize(name) == screen.normalize(wanted)), None)
+        goal = self.seen.get(index) if index is not None else None
+        if goal is not None and goal != self.offset:
+            hit, view = self._scroll_to(goal, target, rows, view)
+            if hit is not None:
+                return view.at(hit)
         view = self._look(scale=2)  # sitna slova: jos jednom, uvecano
         hit = pick(view, target)
         if hit is not None:
@@ -234,23 +284,41 @@ class WindowHands:
         visible = self._visible_rows(view, rows)
         if not visible:
             return None  # ne znamo gde je spisak, nema sta da se skroluje
-        wanted = target.below or target.text
-        index = next((i for i, name in enumerate(rows) if screen.normalize(name) == screen.normalize(wanted)), None)
         down = index is None or index > max(i for i, _ in visible)
         self.hands.move_to(*view.at(visible[len(visible) // 2][1]))
         for direction in ((-1, 1) if down else (1, -1)):
             for _ in range(MAX_SCROLLS):
                 before = self._texts(view)
-                self.hands.scroll(direction * SCROLL_NOTCHES)
+                view = self._scroll(direction * SCROLL_NOTCHES)
+                self._remember(view, rows)
                 self.steps.append("skrol %s" % ("dole" if direction < 0 else "gore"))
-                self._sleep(SETTLE_SECONDS)
-                view = self._look()
                 hit = pick(view, target)
                 if hit is not None:
                     return view.at(hit)
                 if self._texts(view) == before:
                     break  # kraj spiska na ovu stranu
         return None
+
+    def _scroll_to(self, goal: int, target: Target, rows: list[str], view: View) -> tuple[screen.Match | None, View]:
+        """Skroluj pravo ka pomaku `goal` (koraci po SCROLL_NOTCHES, poslednji ostatak), posle svakog koraka traz i natpis."""
+        visible = self._visible_rows(view, rows)
+        if visible:
+            self.hands.move_to(*view.at(visible[len(visible) // 2][1]))
+        sign = -1 if goal > self.offset else 1   # nadole su negativni zarezi
+        remaining = abs(goal - self.offset)
+        while remaining > 0:
+            step = min(SCROLL_NOTCHES, remaining)
+            remaining -= step
+            before = self._texts(view)
+            view = self._scroll(sign * step)
+            self._remember(view, rows)
+            self.steps.append("skrol %s" % ("dole" if sign < 0 else "gore"))
+            hit = pick(view, target)
+            if hit is not None:
+                return hit, view
+            if self._texts(view) == before:
+                break  # kraj spiska - dalje nema
+        return None, view
 
     def _type(self, typing: Typing, task: Task) -> None:
         """Klikni u polje, obrisi sta vec pise, ukucaj i proveri da se tekst vidi u polju."""
