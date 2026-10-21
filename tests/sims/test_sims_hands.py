@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from simsbot.hands import screen, windows  # noqa: E402
-from simsbot.hands.input import KEYS, Hands, HandsStopped, mouse_path, travel_seconds  # noqa: E402
+from simsbot.hands.input import JITTER_MAX_PX, KEYS, Hands, HandsStopped, _tremor, mouse_path, travel_seconds  # noqa: E402
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
 
 ok = True
@@ -267,6 +267,32 @@ check("isti cilj - bez pomeraja", mouse_path((5, 5), (5, 6), rng), [(5, 6, 0.0)]
 check("dalji cilj traje duze, ali ne srazmerno", [round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)],
       sorted(round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)))
 check("ne srazmerno", travel_seconds(1500, random.Random(3)) < 3 * travel_seconds(50, random.Random(3)), True)
+
+# drhtanje ruke: glatko odstupanje normalno na pravac, isti seed daje istu osnovnu putanju
+for seed in range(1, 21):
+    flat = mouse_path((100, 100), (900, 600), random.Random(seed), jitter=False)
+    shaky = mouse_path((100, 100), (900, 600), random.Random(seed))
+    check(f"drhtanje seed {seed}: ista duzina putanje", len(shaky), len(flat))
+    diffs = [(a[0] - b[0], a[1] - b[1]) for a, b in zip(shaky, flat)]
+    check(f"drhtanje seed {seed}: odstupanje najvise 3 px", max(math.hypot(dx, dy) for dx, dy in diffs) <= 3.0, True)
+    check(f"drhtanje seed {seed}: kraj tacno na cilju", shaky[-1][:2], (900, 600))
+jumps, peak, ends = [], 0.0, []
+for seed in range(300):
+    for n in (19, 40, 100, 250):
+        wobble = _tremor(random.Random(seed), n)
+        vals = [wobble(i / n) for i in range(n + 1)]
+        jumps.append(max(abs(b - a) for a, b in zip(vals, vals[1:])))
+        peak = max(peak, max(abs(v) for v in vals))
+        ends.append((vals[0], vals[-1]))
+check("drhtanje: nema skoka (susedni koraci <= 1 px)", max(jumps) <= 1.0, True)
+check("drhtanje: nikad vise od JITTER_MAX_PX", peak <= JITTER_MAX_PX, True)
+check("drhtanje: nula na pocetku i kraju", max(abs(v) for e in ends for v in e) < 1e-9, True)
+check("drhtanje se vidi (bar jedna tacka se razlikuje)", shaky != flat, True)
+check("drhtanje: pauze iste kao bez njega", [p[2] for p in shaky] == [p[2] for p in flat], True)
+fast = sum(p[2] for p in mouse_path((100, 100), (900, 600), random.Random(4), slowness=1.0))
+slow = sum(p[2] for p in mouse_path((100, 100), (900, 600), random.Random(4), slowness=2.0))
+check("slowness=2.0 traje oko dvaput duze", 1.9 < slow / fast < 2.1, True)
+check("slowness ne menja kraj", mouse_path((100, 100), (900, 600), random.Random(4), slowness=2.0)[-1][:2], (900, 600))
 
 print("\n== ruke: klik, kucanje, tasteri ==")
 clock = Clock()

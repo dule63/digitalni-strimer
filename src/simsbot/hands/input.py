@@ -21,6 +21,8 @@ CURSOR_TOLERANCE = 6
 # Prvi plan se proverava na svakih ovoliko koraka putanje (i pre svakog klika i tastera).
 FOCUS_CHECK_EVERY_STEPS = 12
 PATH_STEP_SECONDS = 0.008  # ~125 pomeraja u sekundi, kao obican mis
+# Najvece drhtanje ruke na putanji (px, normalno na pravac pokreta).
+JITTER_MAX_PX = 2.0
 
 # Scan kodovi tastera (drugi clan: prosireni taster).
 KEYS = {
@@ -69,14 +71,40 @@ def travel_seconds(distance: float, rng: random.Random) -> float:
     return (0.18 + 0.09 * math.log2(1.0 + distance / 12.0)) * rng.uniform(0.85, 1.25)
 
 
-def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random) -> list[tuple[int, int, float]]:
-    """Tacke (x, y, pauza pre te tacke) od start do end: blaga kriva, nejednaka brzina."""
+def _tremor(rng: random.Random, steps: int):
+    """Glatko odstupanje ruke (px) u zavisnosti od vremena q (0..1), nula na q=0 i q=1.
+
+    Zbir dve sinusoide sa nasumicnim fazama i 1.5-3.5 talasa, puta sin(pi*q).
+    Amplituda 0.6-JITTER_MAX_PX; na kratkim putanjama (malo koraka) se smanji
+    tako da odstupanje izmedju dva susedna koraka ostane pod 1 px.
+    """
+    f1, f2 = rng.uniform(1.5, 3.5), rng.uniform(1.5, 3.5)
+    p1, p2 = rng.uniform(0.0, 2 * math.pi), rng.uniform(0.0, 2 * math.pi)
+    amp = min(rng.uniform(0.6, JITTER_MAX_PX), JITTER_MAX_PX)
+    amp = min(amp, 0.9 * steps / (math.pi * (f1 + f2 + 1.0)))
+
+    def offset(q: float) -> float:
+        wave = 0.5 * (math.sin(2 * math.pi * f1 * q + p1) + math.sin(2 * math.pi * f2 * q + p2))
+        return amp * wave * math.sin(math.pi * q)
+
+    return offset
+
+
+def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random,
+               jitter: bool = True, slowness: float = 1.0) -> list[tuple[int, int, float]]:
+    """Tacke (x, y, pauza pre te tacke) od start do end: blaga kriva, nejednaka brzina.
+
+    jitter: glatko drhtanje ruke (do JITTER_MAX_PX), nula na pocetku i kraju.
+    slowness: koliko puta sporije od obicnog pokreta (2.0 = dvaput duze).
+    Nasumice za drhtanje se vade posle onih za osnovnu putanju, pa ista seme
+    daje istu osnovnu putanju sa drhtanjem i bez njega.
+    """
     sx, sy = start
     ex, ey = end
     distance = math.hypot(ex - sx, ey - sy)
     if distance < 2:
         return [(ex, ey, 0.0)]
-    duration = travel_seconds(distance, rng)
+    duration = travel_seconds(distance, rng) * slowness
     steps = max(6, int(duration / PATH_STEP_SECONDS))
     # Dve kontrolne tacke malo sa strane - putanja nije prava linija.
     nx, ny = -(ey - sy) / distance, (ex - sx) / distance
@@ -84,12 +112,16 @@ def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random)
     b1, b2 = rng.uniform(-bend, bend), rng.uniform(-bend, bend) * 0.6
     c1 = (sx + (ex - sx) * 0.3 + nx * b1, sy + (ey - sy) * 0.3 + ny * b1)
     c2 = (sx + (ex - sx) * 0.7 + nx * b2, sy + (ey - sy) * 0.7 + ny * b2)
+    tremor = _tremor(rng, steps) if jitter else None
     points = []
     for i in range(1, steps + 1):
         t = _ease(i / steps)
         u = 1.0 - t
         x = u * u * u * sx + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * ex
         y = u * u * u * sy + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * ey
+        if tremor:
+            dev = tremor(i / steps)  # vreme, ne ublazeni put - drhtanje ne staje kad ruka uspori
+            x, y = x + nx * dev, y + ny * dev
         points.append((int(round(x)), int(round(y)), duration / steps))
     points[-1] = (ex, ey, duration / steps)
     return points
