@@ -32,6 +32,9 @@ MAX_SCROLLS = 14
 # Citanje spiska: koliko se kursor zadrzi na jednom redu.
 HOVER_SECONDS = (0.35, 0.85)
 TYPED_MIN_SCORE = 0.75
+# Radnik ruku: prvo cekanje pre lutanja i najmanje cekanje izmedju koraka lutanja (s).
+IDLE_FIRST_WAIT = 1.0
+IDLE_MIN_WAIT = 0.01
 
 
 @dataclass
@@ -280,12 +283,17 @@ class HandsWorker:
     """Jedna nit za ruke: bot i dalje odgovara igri dok kursor putuje.
 
     Poslovi idu redom. done(ishod, greska) se zove iz te niti kad posao zavrsi.
+    Dok nema posla, nit zove idle() (lutanje kursora): ceka posao najvise onoliko
+    sekundi koliko je idle() poslednji put vratio (prvi put IDLE_FIRST_WAIT).
+    Posao ima prednost - pocinje cim se zavrsi tekuci korak lutanja.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, idle: Callable[[], float] | None = None) -> None:
         self._jobs: queue.Queue = queue.Queue()
-        self._pending = 0
+        self._pending = 0  # samo poslovi; lutanje se ne racuna
         self._lock = threading.Lock()
+        self._idle = idle
+        self._wait = IDLE_FIRST_WAIT  # koliko do sledeceg koraka lutanja
         self._thread = threading.Thread(target=self._run, name="lumi-hands", daemon=True)
         self._thread.start()
 
@@ -299,9 +307,21 @@ class HandsWorker:
             self._pending += 1
         self._jobs.put((job, done))
 
+    def _next_job(self):
+        """Sledeci posao; dok ga nema, lutanje."""
+        while self._idle is not None:
+            try:
+                return self._jobs.get(timeout=self._wait)
+            except queue.Empty:
+                try:
+                    self._wait = max(IDLE_MIN_WAIT, float(self._idle()))
+                except Exception:  # greska u lutanju ne gasi nit
+                    self._wait = IDLE_FIRST_WAIT
+        return self._jobs.get()
+
     def _run(self) -> None:
         while True:
-            job, done = self._jobs.get()
+            job, done = self._next_job()
             result, error = None, None
             try:
                 result = job()

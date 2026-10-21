@@ -11,6 +11,7 @@ import struct
 import sys
 import tempfile
 import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -20,6 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from simsbot.hands import screen, windows  # noqa: E402
+from simsbot.hands.idle import EDGE_MARGIN_PX, Idler  # noqa: E402
 from simsbot.hands.input import JITTER_MAX_PX, KEYS, OVERSHOOT_MIN_DISTANCE, PLAYER_QUIET_SECONDS, Hands, HandsStopped, _tremor, mouse_path, travel_seconds  # noqa: E402
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
 
@@ -693,6 +695,78 @@ clock, backend, solver = setup(ui)
 result = solver.solve(Task(clicks=[Target("Cancel", button=True)]))
 check("kliknuto pravo dugme, ne tekst koji ga pominje", (result.ok, ui.result, 687 <= backend.clicks()[0][1] <= 723), (True, None, True))
 
+print("\n== lutanje dok nema posla ==")
+INSET = screen.Rect(GAME.x + EDGE_MARGIN_PX, GAME.y + EDGE_MARGIN_PX, GAME.w - 2 * EDGE_MARGIN_PX, GAME.h - 2 * EDGE_MARGIN_PX)
+
+
+def make_idler(seed, area=lambda: GAME):
+    """Lazne ruke + Idler; calls pamti svaki move_to (odakle, kamo, slowness, overshoot)."""
+    clock = Clock()
+    backend = Recorder(clock)
+    hands = Hands(backend, random.Random(seed))
+    calls = []
+    original = hands.move_to
+
+    def spy(x, y, slowness=1.0, overshoot=True):
+        calls.append((backend.cursor(), (x, y), slowness, overshoot))
+        original(x, y, slowness=slowness, overshoot=overshoot)
+
+    hands.move_to = spy
+    return clock, backend, hands, Idler(hands, area), calls
+
+
+def idle_for(clock, backend, idler, seconds):
+    end = clock.now + seconds
+    waits = []
+    while clock.now < end:
+        waits.append(idler.step())
+        backend.sleep(waits[-1])
+    return waits
+
+
+summary = {"clicks": 0, "outside": 0, "moves": [], "trembles": [], "slow": [], "waits": []}
+for seed in range(12):
+    clock, backend, hands, idler, calls = make_idler(seed)
+    summary["waits"] += idle_for(clock, backend, idler, 120.0)
+    summary["clicks"] += len(backend.events)
+    summary["outside"] += sum(not INSET.contains(x, y) for x, y in backend.trail)
+    moves = [c for c in calls if c[2] > 1.0]
+    summary["moves"].append(len(moves))
+    summary["slow"] += [(c[2], c[3]) for c in moves]
+    summary["trembles"] += [math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) for c in calls if c[2] == 1.0]
+check("lutanje 120 s: ni klik, ni tockic, ni taster", summary["clicks"], 0)
+check("svaki polozaj unutar prozora uvucenog 60 px", summary["outside"], 0)
+check("broj pokreta u 120 s je 8-24 (svaki seed)", all(8 <= n <= 24 for n in summary["moves"]), True)
+check("pokret sporiji 1.4-2.0 puta, bez preleta", all(1.4 <= sl <= 2.0 and not over for sl, over in summary["slow"]), True)
+check("drhtanje u mestu: najvise 3 px", max(summary["trembles"]) <= 3.0, True)
+check("drhtanja ima (bar 20 po seed-u)", len(summary["trembles"]) > 12 * 20, True)
+check("svaki korak vraca pozitivno cekanje", min(summary["waits"]) > 0, True)
+
+clock, backend, hands, idler, calls = make_idler(1)
+backend.exe = "opera.exe"
+waits = idle_for(clock, backend, idler, 60.0)
+check("igra nije u prvom planu: nijedan pomeraj", (backend.moves, set(waits)), (0, {0.5}))
+clock, backend, hands, idler, calls = make_idler(1, area=lambda: None)
+waits = idle_for(clock, backend, idler, 60.0)
+check("nema prozora igre: nijedan pomeraj", (backend.moves, set(waits)), (0, {0.5}))
+
+clock, backend, hands, idler, calls = make_idler(3)
+while backend.moves == 0:
+    backend.sleep(idler.step())
+backend.pos = (backend.pos[0] + 150, backend.pos[1] + 90)   # igrac uzme mis
+moves_then = backend.moves
+paused_at = clock.now
+while not hands.watch() and clock.now < paused_at + 40:
+    paused_at = clock.now          # pauza pocinje na pocetku koraka koji vidi tudji pokret
+    backend.sleep(idler.step())
+check("posle tudjeg pokreta ruke stanu bez ijednog pomeraja", (hands.watch(), backend.moves), (True, moves_then))
+while hands.watch() and clock.now < paused_at + 60:
+    backend.sleep(idler.step())
+check("pauza traje najmanje 10 s mira", 10.0 <= clock.now - paused_at < 11.5, True)
+check("za to vreme nijedan pomeraj", backend.moves, moves_then)
+idle_for(clock, backend, idler, 40.0)
+check("posle mira lutanje nastavlja", backend.moves > moves_then, True)
+
 print("\n== jedna nit za ruke ==")
 worker = windows.HandsWorker()
 done = threading.Event()
@@ -705,6 +779,58 @@ gate.set()
 done.wait(5)
 check("poslovi redom, greska ne gasi nit", got, [("prvi", None), (None, "ZeroDivisionError")])
 check("slobodan posle", worker.busy, False)
+
+print("\n== ruke lutaju dok nema posla (prave niti) ==")
+windows.IDLE_FIRST_WAIT = 0.05      # kratka cekanja za test
+stamps = []
+worker = windows.HandsWorker(idle=lambda: (stamps.append(time.monotonic()), 0.02)[1])
+time.sleep(0.5)
+check("idle se zove dok nema posla", len(stamps) >= 5, True)
+check("busy je False dok samo luta", worker.busy, False)
+started, finished, after = [], threading.Event(), []
+
+
+def slow_job():
+    started.append(time.monotonic())
+    seen = len(stamps)
+    time.sleep(0.2)
+    after.append(len(stamps) - seen)
+    return "gotov"
+
+
+got = []
+worker.submit(slow_job, lambda result, error: (got.append((result, error)), finished.set()))
+check("busy dok posao traje", worker.busy, True)
+finished.wait(5)
+check("posao se izvrsio, lutanje ne ulazi usred njega", (got, after), ([("gotov", None)], [0]))
+check("busy je False posle posla", worker.busy, False)
+count = len(stamps)
+time.sleep(0.3)
+check("lutanje se nastavlja posle posla", len(stamps) > count, True)
+
+slow_step = []
+worker = windows.HandsWorker(idle=lambda: (slow_step.append(time.monotonic()), time.sleep(0.3), 0.02)[2])
+while not slow_step:
+    time.sleep(0.01)
+submitted, begun, finished = time.monotonic(), [], threading.Event()
+worker.submit(lambda: begun.append(time.monotonic()), lambda result, error: finished.set())
+finished.wait(5)
+check("posao pocinje cim se zavrsi tekuci korak lutanja", begun[0] - submitted < 0.45, True)
+
+calls_failing, finished = [], threading.Event()
+
+
+def failing_idle():
+    calls_failing.append(1)
+    raise ValueError("lutanje puklo")
+
+
+worker = windows.HandsWorker(idle=failing_idle)
+time.sleep(0.2)
+worker.submit(lambda: "radi", lambda result, error: (got.append((result, error)), finished.set()))
+finished.wait(5)
+check("greska u lutanju ne gasi nit", (len(calls_failing) >= 1, got[-1]), (True, ("radi", None)))
+windows.IDLE_FIRST_WAIT = 1.0
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
