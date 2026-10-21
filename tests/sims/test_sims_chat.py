@@ -4,7 +4,9 @@
 """
 
 import asyncio
+import json
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -59,6 +61,21 @@ check("brojaci (kes citanje, upis je None = 0)", (brain.calls, brain.input_token
 # 1000 * 0.10 + 20 * 0.50 + 3000 * 0.10 * 0.1 = 100 + 10 + 30 = 140 -> $0.000140
 check("usage_summary", brain.usage_summary(),
       "1 poziva, 1000 ulaznih + 20 izlaznih tokena (kes: 3000 procitano, 0 upisano), ~$0.0001")
+
+print("\n== log poziva ==")
+log_dir = Path(tempfile.mkdtemp(prefix="brain-log-"))
+logged = Brain(api_key="test", log_dir=log_dir)
+logged.client = SimpleNamespace(messages=FakeMessages())
+asyncio.run(logged.respond("mile", "lumi jel ti se svidja igra?", context))
+asyncio.run(logged.idle("ask chat a question", context, 95.0))
+asyncio.run(logged.react("new follower: kuma", context))
+files = list(log_dir.glob("brain-*.jsonl"))
+rows = [json.loads(line) for line in files[0].read_text(encoding="utf-8").splitlines()] if files else []
+check("jedan fajl, tri reda", (len(files), len(rows)), (1, 3))
+check("vrste poziva", [r["kind"] for r in rows], ["reply", "idle", "event"])
+check("tokeni: ulaz, izlaz, citanje, upis", rows[0]["tokens"], [1000, 20, 3000, 0])
+check("model i duzina odgovora", (rows[0]["model"], rows[0]["chars"]), ("claude-haiku-5-5", len("Pa, ti ne pitaj.")))
+check("polja reda", sorted(rows[0]), ["chars", "kind", "model", "ms", "tokens", "ts"])
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

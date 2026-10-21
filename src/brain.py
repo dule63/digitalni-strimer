@@ -1,6 +1,10 @@
 """Poziv Claude-a: chat kontekst plus persona -> odgovor strimera."""
 
+import json
 import logging
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 import anthropic
 
@@ -20,9 +24,10 @@ CACHE_WRITE_FACTOR = 1.25
 
 
 class Brain:
-    def __init__(self, api_key: str, model: str = MODEL) -> None:
+    def __init__(self, api_key: str, model: str = MODEL, log_dir: Path | None = None) -> None:
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
         self.model = model
+        self.log_dir = log_dir
         self.persona = Persona()
         self.calls = 0
         self.input_tokens = 0
@@ -50,17 +55,18 @@ class Brain:
 
     async def respond(self, target_user: str, target_text: str, context) -> str | None:
         """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti."""
-        return await self._complete(self._build_prompt(target_user, target_text, context))
+        return await self._complete("reply", self._build_prompt(target_user, target_text, context))
 
     async def idle(self, move: str, context, quiet_seconds: float) -> str | None:
         """LUMI sama zapocinje nesto dok chat cuti."""
-        return await self._complete(self._build_idle_prompt(move, context, quiet_seconds))
+        return await self._complete("idle", self._build_idle_prompt(move, context, quiet_seconds))
 
     async def react(self, description: str, context) -> str | None:
         """Reakcija na follow, sub ili raid."""
-        return await self._complete(self._build_event_prompt(description, context))
+        return await self._complete("event", self._build_event_prompt(description, context))
 
-    async def _complete(self, prompt: str) -> str | None:
+    async def _complete(self, kind: str, prompt: str) -> str | None:
+        started = time.perf_counter()
         try:
             response = await self.client.messages.create(
                 model=self.model,
@@ -88,13 +94,16 @@ class Brain:
         self.output_tokens += response.usage.output_tokens
         self.cache_read_tokens += getattr(response.usage, "cache_read_input_tokens", 0) or 0
         self.cache_write_tokens += getattr(response.usage, "cache_creation_input_tokens", 0) or 0
+        ms = int((time.perf_counter() - started) * 1000)
 
         if response.stop_reason == "refusal":
             log.warning("Model je odbio da odgovori na ovu poruku.")
+            self._log_call(kind, response.usage, ms, 0)
             return None
 
         text = "".join(b.text for b in response.content if b.type == "text")
         text = safety.clean_for_speech(text)
+        self._log_call(kind, response.usage, ms, len(text))
 
         allowed, reason = safety.allow_outgoing(text)
         if not allowed:
@@ -102,6 +111,28 @@ class Brain:
             return None
 
         return text
+
+    def _log_call(self, kind: str, usage, ms: int, chars: int) -> None:
+        """Svaki uspesan poziv u log_dir/brain-DATUM.jsonl: tokeni (ulaz, izlaz, citanje kesa, upis u kes), vreme, duzina."""
+        if self.log_dir is None:
+            return
+        entry = {
+            "ts": datetime.now(timezone.utc).isoformat(),
+            "model": self.model,
+            "kind": kind,
+            "tokens": [usage.input_tokens, usage.output_tokens,
+                       getattr(usage, "cache_read_input_tokens", 0) or 0,
+                       getattr(usage, "cache_creation_input_tokens", 0) or 0],
+            "ms": ms,
+            "chars": chars,
+        }
+        try:
+            self.log_dir.mkdir(exist_ok=True)
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            with open(self.log_dir / f"brain-{today}.jsonl", "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except OSError:
+            log.exception("Poziv nije upisan u log.")
 
     def usage_summary(self) -> str:
         """Gruba procena troska po cenovniku Haiku 5.5 ($0,10 / $0,50 po M tokena), sa kesom."""

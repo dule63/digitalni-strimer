@@ -123,7 +123,7 @@ class Pipeline:
     """Chat poruka -> log -> selekcija -> Claude -> (opciono) glas i avatar."""
 
     def __init__(self, config) -> None:
-        self.brain = Brain(api_key=config.anthropic_key) if config.can_reply else None
+        self.brain = Brain(api_key=config.anthropic_key, log_dir=LOG_DIR) if config.can_reply else None
         self.voice = (
             Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id)
             if config.can_speak

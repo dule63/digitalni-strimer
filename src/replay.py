@@ -6,19 +6,20 @@ citas odgovore. Ne trosi Twitch token i ponovljivo je.
 Pokretanje:
     python src/replay.py                  # poslednji log, 30 poruka
     python src/replay.py logs/chat-....jsonl 50
+    python src/replay.py --model claude-haiku-4-5   # drugi model, za poredjenje
 
 Ako je SIMLI_* podesen, odgovori idu kroz avatar - otvori adresu koju
 ispise pre nego sto pocne.
 """
 
+import argparse
 import asyncio
 import json
 import logging
-import sys
 from pathlib import Path
 
 from avatar import Avatar
-from brain import Brain
+from brain import MODEL, Brain
 from config import LOG_DIR, load_config
 from selector import MessageSelector
 from speech import deliver
@@ -52,8 +53,12 @@ async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     config = load_config()
 
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else latest_log()
-    limit = int(sys.argv[2]) if len(sys.argv) > 2 else 30
+    parser = argparse.ArgumentParser(description="Pusta snimljeni chat kroz ceo lanac")
+    parser.add_argument("log", nargs="?", type=Path, help="log chata (podrazumevano poslednji)")
+    parser.add_argument("limit", nargs="?", type=int, default=30, help="koliko poruka (podrazumevano 30)")
+    parser.add_argument("--model", default=MODEL, help="Claude model (podrazumevano %(default)s)")
+    args = parser.parse_args()
+    path, limit = args.log or latest_log(), args.limit
 
     entries = load_messages(path, limit)
     print(f"\nPustam {len(entries)} poruka iz {path.name}\n" + "=" * 60)
@@ -63,7 +68,7 @@ async def main() -> None:
             "ANTHROPIC_API_KEY nije postavljen u .env - replay bez njega nema sta da radi."
         )
 
-    brain = Brain(api_key=config.anthropic_key)
+    brain = Brain(api_key=config.anthropic_key, model=args.model, log_dir=LOG_DIR)
     # Cooldown 0: u replay-u hocemo odgovor na svaku podobnu poruku.
     selector = MessageSelector(bot_name=config.streamer_name, cooldown_seconds=0.0)
 
