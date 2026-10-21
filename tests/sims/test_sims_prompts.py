@@ -6,7 +6,10 @@
 --update samo kad se tekst menja namerno: zlatni fajlovi su dokaz da se prompt nije promenio.
 """
 
+import json
+import os
 import sys
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +17,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from brain import Brain  # noqa: E402
+from prompts import PromptError, PromptLibrary, render  # noqa: E402
 from selector import OWN_LABEL  # noqa: E402
 from simsbot.lead import build_turn_prompt  # noqa: E402
 
@@ -82,6 +86,63 @@ golden("sims_turn_full.txt", build_turn_prompt(
     notes=["Social is empty.", "School starts in 1 h 35 min (16:00)."],
     happened=["Mila came home.", "The phone rang."]))
 golden("sims_turn_minimal.txt", build_turn_prompt({"name": "Andrew Lewandowski"}, [], [], strings=None))
+
+# ---------------------------------------------------------------- biblioteka sablona
+
+def touch(path: Path, seconds: int) -> None:
+    """Pomera vreme izmene fajla (dva upisa u istoj sekundi inace ne menjaju mtime pouzdano)."""
+    stamp = path.stat().st_mtime_ns + seconds * 1_000_000_000
+    os.utime(path, ns=(stamp, stamp))
+
+
+def raises(call) -> str | None:
+    try:
+        call()
+    except PromptError as exc:
+        return str(exc)
+    return None
+
+
+print("sabloni:")
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    (root / "registry.json").write_text('{"hello": "hello.v1.md"}', encoding="utf-8")
+    (root / "hello.v1.md").write_text("# opis\n\n---\nHello $name, $greeting!\n", encoding="utf-8")
+    (root / "hello.v2.md").write_text("# opis\n\n---\nHi $name!\n", encoding="utf-8")
+    library = PromptLibrary(root)
+
+    check("render popunjava polja", library.render("hello", name="Mile", greeting="dobar dan"), "Hello Mile, dobar dan!")
+    missing = raises(lambda: library.render("hello", name="Mile"))
+    check("polje koje nedostaje daje PromptError", missing is not None, True)
+    check("greska ima ime sablona i polja", "hello" in (missing or "") and "greeting" in (missing or ""), True)
+    unknown = raises(lambda: library.render("nema_ga", name="Mile"))
+    check("nepoznato ime daje PromptError sa imenom", unknown is not None and "nema_ga" in unknown, True)
+
+    # izmena sablona se vidi bez restarta
+    (root / "hello.v1.md").write_text("# opis\n\n---\nZdravo $name, $greeting!\n", encoding="utf-8")
+    touch(root / "hello.v1.md", 10)
+    check("izmena sablona se vidi posle promene vremena izmene",
+          library.render("hello", name="Mile", greeting="dobar dan"), "Zdravo Mile, dobar dan!")
+
+    # prebacivanje registra na v2 bez restarta
+    (root / "registry.json").write_text('{"hello": "hello.v2.md"}', encoding="utf-8")
+    touch(root / "registry.json", 10)
+    check("registar na v2 daje novi tekst bez restarta", library.render("hello", name="Mile"), "Hi Mile!")
+
+    # \r\n (checkout sa autocrlf) ne menja tekst
+    (root / "hello.v2.md").write_bytes(b"# opis\r\n\r\n---\r\nHi $name!\r\nBye.\r\n")
+    touch(root / "hello.v2.md", 20)
+    check("\\r\\n u sablonu daje isti tekst kao \\n", library.render("hello", name="Mile"), "Hi Mile!\nBye.")
+
+    (root / "hello.v2.md").write_text("bez separatora\n", encoding="utf-8")
+    touch(root / "hello.v2.md", 30)
+    check("sablon bez '---' daje PromptError", raises(lambda: library.render("hello", name="Mile")) is not None, True)
+
+check("pravi registar ima sva cetiri sablona",
+      sorted(json.loads((REPO / "prompts" / "registry.json").read_text(encoding="utf-8"))),
+      ["chat_event", "chat_idle", "chat_reply", "sims_turn"])
+check("pravi sablon bez polja daje PromptError", raises(lambda: render("chat_reply", history="x")) is not None, True)
+
 
 print()
 print("SVE PROLAZI" if ok else "IMA PADOVA")

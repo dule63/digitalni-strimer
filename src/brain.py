@@ -6,14 +6,13 @@ import anthropic
 
 import safety
 from persona import Persona
+from prompts import render
 from selector import OWN_LABEL
 
 log = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-4-5"
 MAX_TOKENS = 150  # namerno malo: odgovori se izgovaraju naglas, kratki su
-
-SPOKEN_FORMAT = "One or two short spoken sentences. No emoji, no asterisks, no markdown."
 
 
 class Brain:
@@ -26,48 +25,22 @@ class Brain:
         self.output_tokens = 0
 
     @staticmethod
-    def _history(context) -> list[str]:
+    def _history(context) -> str:
         if not context:
-            return ["Chat has been empty so far.", ""]
+            return "Chat has been empty so far."
         lines = [f'Recent chat, oldest first. "{OWN_LABEL}" is what you said out loud:', ""]
         for msg in context:
             lines.append(f"{msg.user}: {msg.text}")
-        lines.append("")
-        return lines
+        return "\n".join(lines)
 
     def _build_prompt(self, target_user: str, target_text: str, context) -> str:
-        lines = self._history(context)
-        lines += [
-            f'Reply out loud to {target_user}, who said: "{target_text}"',
-            "",
-            SPOKEN_FORMAT,
-        ]
-        return "\n".join(lines)
+        return render("chat_reply", history=self._history(context), user=target_user, text=target_text)
 
     def _build_idle_prompt(self, move: str, context, quiet_seconds: float) -> str:
-        lines = self._history(context)
-        lines += [
-            f"Nobody has written anything for {int(quiet_seconds)} seconds. "
-            "Keep the stream alive and say something on your own.",
-            f"This time: {move}",
-            "",
-            "Don't repeat or rephrase anything you already said above. Don't "
-            "mention that chat is quiet unless this time's task is about that. "
-            "You can't see how many people are watching, so never say a number.",
-            SPOKEN_FORMAT,
-        ]
-        return "\n".join(lines)
+        return render("chat_idle", history=self._history(context), seconds=int(quiet_seconds), move=move)
 
     def _build_event_prompt(self, description: str, context) -> str:
-        lines = self._history(context)
-        lines += [
-            f"Something just happened on stream: {description}",
-            "",
-            "React out loud right now and say their name. Make it personal and "
-            "a little cheeky, not like an alert box reading a notification.",
-            SPOKEN_FORMAT,
-        ]
-        return "\n".join(lines)
+        return render("chat_event", history=self._history(context), description=description)
 
     async def respond(self, target_user: str, target_text: str, context) -> str | None:
         """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti."""
