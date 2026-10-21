@@ -1210,7 +1210,7 @@ def answer_window(dialog, response_id, picks=None, text=None):
 # Sta igra javlja kad stigne odgovor na prozor. Kuke se kace jednom po pokretanju
 # igre, a sta rade nalazi se pri svakom pozivu - tako lumi.reload menja ponasanje
 # bez izlaska iz igre.
-_DIALOG_EVENTS = {"callback": None}
+_DIALOG_EVENTS = {"callback": None, "guard": None}
 _DIALOG_EVENT_METHODS = {
     "dialog_pick_result": "pick",
     "dialog_pick_result_def_ids_and_counts": "pick_defs",
@@ -1227,39 +1227,69 @@ def _plain(value):
     return str(value)[:80]
 
 
+def _dialog_event(name, args, kwargs):
+    """Dogadjaj iz argumenata poziva (bez 'ok' - to se zna tek posle poziva)."""
+    values = list(args)
+    event = {"what": _DIALOG_EVENT_METHODS.get(name, name),
+             "id": values[0] if values else kwargs.get("dialog_id")}
+    rest = values[1:]
+    if name == "dialog_pick_result":
+        event["picks"] = _plain(rest[0] if rest else kwargs.get("picked_results", []))
+        if kwargs.get("recipe_id") is not None:
+            event["recipe_id"] = _plain(kwargs["recipe_id"])
+    elif name == "dialog_pick_result_def_ids_and_counts":
+        event["defs"] = _plain(rest[0] if rest else kwargs.get("picked_def_ids", []))
+    elif name == "dialog_text_input":
+        event["name"] = _plain(rest[0] if rest else kwargs.get("text_input_name"))
+        event["value"] = _plain(rest[1] if len(rest) > 1 else kwargs.get("text_input_value"))
+    elif name == "dialog_respond":
+        event["response"] = _plain(rest[0] if rest else kwargs.get("response"))
+    return event
+
+
 def _dialog_call(name, original, service, args, kwargs):
-    result = original(service, *args, **kwargs)
     callback = _DIALOG_EVENTS["callback"]
     if callback is None:
-        return result
+        return original(service, *args, **kwargs)
+    event = None
     try:
-        values = list(args)
-        event = {"what": _DIALOG_EVENT_METHODS.get(name, name), "ok": bool(result),
-                 "id": values[0] if values else kwargs.get("dialog_id")}
-        rest = values[1:]
-        if name == "dialog_pick_result":
-            event["picks"] = _plain(rest[0] if rest else kwargs.get("picked_results", []))
-            if kwargs.get("recipe_id") is not None:
-                event["recipe_id"] = _plain(kwargs["recipe_id"])
-        elif name == "dialog_pick_result_def_ids_and_counts":
-            event["defs"] = _plain(rest[0] if rest else kwargs.get("picked_def_ids", []))
-        elif name == "dialog_text_input":
-            event["name"] = _plain(rest[0] if rest else kwargs.get("text_input_name"))
-            event["value"] = _plain(rest[1] if len(rest) > 1 else kwargs.get("text_input_value"))
-        elif name == "dialog_respond":
-            event["response"] = _plain(rest[0] if rest else kwargs.get("response"))
-        callback(event)
+        event = _dialog_event(name, args, kwargs)
+        guard = _DIALOG_EVENTS.get("guard")
+        if guard is not None and not _guard_allows(guard, event):
+            # Cuvar: ovo nije ono sto je LUMI izabrala - igra to ne dobija.
+            callback(dict(event, ok=False, ignored=True))
+            return False
     except Exception:
         from . import log
 
         log.exception("Odgovor na prozor nije zabelezen.")
+    result = original(service, *args, **kwargs)
+    if event is not None:
+        try:
+            callback(dict(event, ok=bool(result)))
+        except Exception:
+            from . import log
+
+            log.exception("Odgovor na prozor nije zabelezen.")
     return result
 
 
-def on_dialog_events(callback):
+def _guard_allows(guard, event):
+    try:
+        return bool(guard(event))
+    except Exception:
+        from . import log
+
+        log.exception("Cuvar klika u prozoru nije uspeo - klik se pusta.")
+        return True
+
+
+def on_dialog_events(callback, guard=None):
     """callback(dogadjaj) kad igra primi odgovor na prozor - od igraca (klik) ili od moda.
 
     dogadjaj: {"what": "pick" | "pick_defs" | "text" | "respond", "id": broj prozora, "ok": ...}
+    guard(dogadjaj) -> bool se zove pre igre (dogadjaj je bez "ok"): False = igra ovaj
+    odgovor ne dobija, callback dobija dogadjaj sa ok=False, ignored=True.
     """
     import functools
     import sys
@@ -1267,6 +1297,7 @@ def on_dialog_events(callback):
     from ui.ui_dialog_service import UiDialogService
 
     _DIALOG_EVENTS["callback"] = callback
+    _DIALOG_EVENTS["guard"] = guard
     module_name = __name__
 
     def wrap(name):
