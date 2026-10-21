@@ -23,6 +23,11 @@ FOCUS_CHECK_EVERY_STEPS = 12
 PATH_STEP_SECONDS = 0.008  # ~125 pomeraja u sekundi, kao obican mis
 # Najvece drhtanje ruke na putanji (px, normalno na pravac pokreta).
 JITTER_MAX_PX = 2.0
+# Prelet: samo za duze pokrete; kursor prodje 5-25 px iza cilja (i do 8 px u stranu),
+# zastane, pa se ispravi. Od ivice prozora igre najmanje OVERSHOOT_EDGE_PX.
+OVERSHOOT_MIN_DISTANCE = 300
+OVERSHOOT_CHANCE = 1 / 3
+OVERSHOOT_EDGE_PX = 10
 
 # Scan kodovi tastera (drugi clan: prosireni taster).
 KEYS = {
@@ -265,18 +270,51 @@ class Hands:
         """Posle zavrsenog posla: sledeci put se ne poredi sa starim mestom kursora."""
         self._at = None
 
-    def move_to(self, x: int, y: int) -> None:
-        if self.bounds is not None and not self.bounds.contains(x, y):
-            raise HandsStopped("cilj (%d, %d) je van prozora igre" % (x, y))
-        self._check_focus()
-        self._check_cursor()
-        for step, (px, py, pause) in enumerate(mouse_path(self.backend.cursor(), (int(x), int(y)), self.rng)):
+    def _clamp(self, x: float, y: float, margin: int = 0) -> tuple[int, int]:
+        """Tacka uvucena u bounds (sa razmakom od ivice); bez bounds ostaje kakva jeste."""
+        x, y = int(round(x)), int(round(y))
+        b = self.bounds
+        if b is None:
+            return x, y
+        # Ako je prozor premali za razmak, razmak se smanji da opseg ostane smislen.
+        m = min(margin, (b.w - 1) // 2, (b.h - 1) // 2)
+        return (min(max(x, b.x + m), b.x + b.w - 1 - m),
+                min(max(y, b.y + m), b.y + b.h - 1 - m))
+
+    def _overshoot_point(self, start: tuple[int, int], target: tuple[int, int]) -> tuple[int, int]:
+        """Tacka malo iza cilja (u pravcu pokreta) i malo u stranu."""
+        dx, dy = target[0] - start[0], target[1] - start[1]
+        dist = math.hypot(dx, dy)
+        ux, uy = dx / dist, dy / dist
+        beyond, aside = self.rng.uniform(5, 25), self.rng.uniform(-8, 8)
+        return self._clamp(target[0] + ux * beyond - uy * aside,
+                           target[1] + uy * beyond + ux * aside, OVERSHOOT_EDGE_PX)
+
+    def _travel(self, end: tuple[int, int], slowness: float) -> None:
+        """Jedna putanja od trenutnog mesta kursora do end; sve tacke ostaju u bounds."""
+        path = mouse_path(self.backend.cursor(), end, self.rng, slowness=slowness)
+        for step, (px, py, pause) in enumerate(path):
             self.backend.sleep(pause)
             self._check_cursor()
             if step % FOCUS_CHECK_EVERY_STEPS == 0:
                 self._check_focus()
+            if step < len(path) - 1:  # krajnja tacka je tacno cilj
+                px, py = self._clamp(px, py)
             self.backend.move(px, py)
             self._at = (px, py)
+
+    def move_to(self, x: int, y: int, slowness: float = 1.0, overshoot: bool = True) -> None:
+        if self.bounds is not None and not self.bounds.contains(x, y):
+            raise HandsStopped("cilj (%d, %d) je van prozora igre" % (x, y))
+        self._check_focus()
+        self._check_cursor()
+        target = (int(x), int(y))
+        start = self.backend.cursor()
+        if (overshoot and math.hypot(target[0] - start[0], target[1] - start[1]) > OVERSHOOT_MIN_DISTANCE
+                and self.rng.random() < OVERSHOOT_CHANCE):
+            self._travel(self._overshoot_point(start, target), slowness)
+            self._pause(0.08, 0.20)  # ruka shvati da je prosla cilj
+        self._travel(target, slowness)
 
     def click(self, x: int, y: int) -> None:
         self.move_to(x, y)

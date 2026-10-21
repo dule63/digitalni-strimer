@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from simsbot.hands import screen, windows  # noqa: E402
-from simsbot.hands.input import JITTER_MAX_PX, KEYS, Hands, HandsStopped, _tremor, mouse_path, travel_seconds  # noqa: E402
+from simsbot.hands.input import JITTER_MAX_PX, KEYS, OVERSHOOT_MIN_DISTANCE, Hands, HandsStopped, _tremor, mouse_path, travel_seconds  # noqa: E402
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
 
 ok = True
@@ -362,6 +362,101 @@ try:
 except HandsStopped as exc:
     stopped = str(exc)
 check("cilj van prozora odbijen", (stopped, backend.moves), ("cilj (1200, 300) je van prozora igre", 0))
+
+print("\n== prelet pa ispravka ==")
+
+
+class Recorder(FakeBackend):
+    """Lazne ruke koje pamte svaku tacku na koju je kursor otisao."""
+
+    def __init__(self, clock):
+        super().__init__(clock)
+        self.trail = []
+
+    def move(self, x, y):
+        self.trail.append((x, y))
+        super().move(x, y)
+
+
+def overshot(trail, start, target):
+    """Najdalje (px) koliko je putanja otisla iza cilja duz pravca pokreta."""
+    dx, dy = target[0] - start[0], target[1] - start[1]
+    d = math.hypot(dx, dy)
+    return max(((x - target[0]) * dx + (y - target[1]) * dy) / d for x, y in trail)
+
+
+def long_click(seed, target=(1500, 900)):
+    backend = Recorder(Clock())
+    Hands(backend, random.Random(seed)).click(*target)
+    return backend
+
+
+long_target, long_start = (1500, 900), (300, 300)
+runs = [long_click(seed) for seed in range(60)]
+passed_over = [overshot(b.trail, long_start, long_target) >= 3 for b in runs]
+check("dugi klik: prelet u 20-40 % slucajeva (od 60)", 12 <= sum(passed_over) <= 24, True)
+check("dugi klik: svaki klik tacno na cilju", all(b.clicks() == [long_target] for b in runs), True)
+check("dugi klik: kursor na cilju i pre klika", all(b.trail[-1] == long_target for b in runs), True)
+ex = next(b for b, hit in zip(runs, passed_over) if hit)
+check("prelet: prelazi cilj najvise 25 + 8 px", overshot(ex.trail, long_start, long_target) <= 26.0, True)
+
+edge300 = (300 + OVERSHOOT_MIN_DISTANCE, 300)
+short = [long_click(seed, target=edge300) for seed in range(60)]
+check("pokret od tacno 300 px nikad ne preleti", any(overshot(b.trail, long_start, edge300) >= 1 for b in short), False)
+near = [long_click(seed, target=(450, 350)) for seed in range(60)]
+check("kratki pokret nikad ne preleti", any(overshot(b.trail, long_start, (450, 350)) >= 1 for b in near), False)
+check("kratki pokret: klik tacno na cilju", all(b.clicks() == [(450, 350)] for b in near), True)
+
+
+def move_only(seed, **kwargs):
+    backend = Recorder(Clock())
+    Hands(backend, random.Random(seed)).move_to(*long_target, **kwargs)
+    return backend
+
+
+flat = [move_only(seed, overshoot=False) for seed in range(60)]
+check("overshoot=False nikad ne preleti", any(overshot(b.trail, long_start, long_target) >= 1 for b in flat), False)
+check("overshoot=False: kraj na cilju", all(b.pos == long_target for b in flat), True)
+slow = move_only(3, slowness=2.0, overshoot=False)
+fast = move_only(3, slowness=1.0, overshoot=False)
+check("slowness se prosledjuje putanji", len(slow.trail) > 1.8 * len(fast.trail), True)
+
+# sa prozorom: cilj 15 px od ivice, ni jedan pomeraj van bounds (ni kod preleta, ni kod drhtanja)
+box = screen.Rect(100, 100, 1300, 900)  # x 100..1399, y 100..999
+edge_moves = [((700, 550), (1385, 600)), ((700, 550), (115, 600)), ((1300, 900), (700, 115)),
+              ((200, 200), (700, 985)), ((200, 200), (1385, 985)), ((1300, 900), (115, 115))]
+inside = {"ok": True, "over": 0, "end": True}
+for ti, (start, tgt) in enumerate(edge_moves):
+    for seed in range(40):
+        backend = Recorder(Clock())
+        backend.pos = start
+        hands = Hands(backend, random.Random(seed * 10 + ti))
+        hands.bounds = box
+        hands.click(*tgt)
+        inside["ok"] = inside["ok"] and all(box.contains(x, y) for x, y in backend.trail)
+        inside["over"] += overshot(backend.trail, start, tgt) >= 3
+        inside["end"] = inside["end"] and backend.clicks() == [tgt]
+check("uz ivicu: nijedan pomeraj van bounds", inside["ok"], True)
+check("uz ivicu: klik uvek tacno na cilju", inside["end"], True)
+check("uz ivicu: prelet se i dalje desava", inside["over"] > 0, True)
+
+# igrac pomeri mis (ili igra izgubi prvi plan) tokom preleta
+seed = next(sd for sd in range(200) if overshot(long_click(sd).trail, long_start, long_target) >= 3)
+trail = long_click(seed).trail
+peak = max(range(len(trail)), key=lambda i: (trail[i][0] - long_target[0]) * 1200 + (trail[i][1] - long_target[1]) * 600)
+check("prelet postoji u izabranom seed-u", peak < len(trail) - 1, True)
+for what in ("drift_at", "leave_at"):
+    backend = Recorder(Clock())
+    setattr(backend, what, peak + 1)
+    hands = Hands(backend, random.Random(seed))
+    try:
+        hands.click(*long_target)
+        stopped = None
+    except HandsStopped as exc:
+        stopped = str(exc)
+    want = "igrac je pomerio mis" if what == "drift_at" else "igra nije u prvom planu (opera.exe)"
+    check("prelet, " + what + ": staje bez klika", (stopped, backend.clicks()), (want, []))
+    check("prelet, " + what + ": ne dolazi do cilja", long_target in backend.trail, False)
 
 print("\n== nalazenje teksta ==")
 lines = [line("COOK...", 907, 296), line("Garden Salad Tomato (0/1) 1 S3", 667, 472), line("Mac and Cheese", 668, 555),
