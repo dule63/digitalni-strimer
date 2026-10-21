@@ -20,6 +20,13 @@ Zatim u igri: klikni frizider pa "Cook...", ili u konzoli (Ctrl+Shift+C):
 
 i ne diraj mis dok se prozor ne zatvori. Ctrl+C gasi probu; mod se tada vraca na staro.
 
+Kako se R2.0 (zivi kursor) proverava u igri: pokreni probu, prebaci se u igru i
+ne diraj mis. Kursor luta: na 5-15 s lagano ode na novo mesto (blizu, ka simu,
+potrebama ili satu) i blago drhti u mestu; nikad ne klikce. "Cook..." se i dalje
+resava, a lutanje i prozor se nikad ne preklapaju (isti radnik). Pomeri mis -
+ruke stanu ("Ruke stoje: igrac koristi mis" u logu), a posle 10 s mira nastave
+("Ruke nastavljaju posle 10 s mira"). --no-idle iskljucuje lutanje.
+
     .venv\\Scripts\\python.exe scripts\\hands_probe.py look
 
 samo uslika igru i procita tekst (5 s posle pokretanja - prebaci se u igru).
@@ -39,8 +46,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from config import LOG_DIR, REPO_ROOT  # noqa: E402
 from simsbot import DEFAULT_PORT  # noqa: E402
 from simsbot.hands import screen, windows  # noqa: E402
-from simsbot.hands.input import Hands, HandsStopped, WinBackend  # noqa: E402
-from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
+from simsbot.hands.idle import Idler  # noqa: E402
+from simsbot.hands.input import PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend  # noqa: E402
+from simsbot.hands.windows import HandsWorker, Target, Task, Typing, WindowHands  # noqa: E402
 from simsbot.server import StateServer  # noqa: E402
 from simsbot.strings import GameStrings, loc_text  # noqa: E402
 
@@ -52,6 +60,7 @@ TEST_TEXT = "Lumi test 7"
 MAX_SHOTS = 10            # slika po prozoru (cuvanje slike traje ~0,3 s)
 # Citanje spiska: osnova + po redu, najvise ovoliko.
 READ_BASE_SECONDS, READ_PER_ROW_SECONDS, READ_MAX_SECONDS = 2.0, 0.5, 10.0
+AREA_CACHE_SECONDS = 5.0  # prozor igre za lutanje se trazi najvise na svakih ovoliko
 
 
 class RecordingEyes:
@@ -80,11 +89,15 @@ class RecordingEyes:
 
 
 class Probe:
-    def __init__(self, out_dir: Path, strings: GameStrings) -> None:
+    def __init__(self, out_dir: Path, strings: GameStrings, idle: bool = True) -> None:
         self.out = out_dir
         self.strings = strings
         self.hands = Hands(WinBackend())
+        self.hands.on_player = self._on_player
         self.eyes = windows.Eyes()
+        self._area_cache: tuple[float, screen.Rect | None] = (float("-inf"), None)
+        # Jedan radnik: prozor i lutanje se nikad ne preklapaju.
+        self.worker = HandsWorker(idle=Idler(self.hands, self._area).step if idle else None)
         self._lock = threading.Lock()
         self._state: dict = {}
         self._command: dict | None = None
@@ -93,6 +106,22 @@ class Probe:
         self._closed: dict[int, threading.Event] = {}
         self._count = 0
         self._connected = False
+
+    def _area(self) -> screen.Rect | None:
+        """Prozor igre za lutanje (pamti se AREA_CACHE_SECONDS)."""
+        at, rect = self._area_cache
+        now = time.monotonic()
+        if now - at >= AREA_CACHE_SECONDS:
+            found = screen.find_game_window()
+            rect = found[1] if found else None
+            self._area_cache = (now, rect)
+        return rect
+
+    def _on_player(self, paused: bool) -> None:
+        if paused:
+            log.info("Ruke stoje: igrac koristi mis")
+        else:
+            log.info("Ruke nastavljaju posle %d s mira", PLAYER_QUIET_SECONDS)
 
     # ------------------------------------------------------------ veza sa modom
     def on_state(self, payload: dict) -> dict:
@@ -115,7 +144,7 @@ class Probe:
                 start = window
             command, self._command = self._command, None
         if start is not None:
-            threading.Thread(target=self._run, args=(start,), name="hands-probe", daemon=True).start()
+            self.worker.submit(lambda: self._run(start), lambda result, error: None)
         reply = {"ok": True, "action": None, "want_options": False, "windows": True}
         if command:
             reply["window"] = command
@@ -253,6 +282,7 @@ def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     parser = argparse.ArgumentParser(description="Proba ruku u igri")
     parser.add_argument("mode", nargs="?", choices=("run", "look"), default="run")
+    parser.add_argument("--no-idle", action="store_true", help="iskljuci lutanje kursora izmedju poslova")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=argparse.SUPPRESS)
     args = parser.parse_args()
 
@@ -263,7 +293,7 @@ def main() -> int:
         return 0
 
     strings = GameStrings(REPO_ROOT / "cache")
-    probe = Probe(out_dir, strings)
+    probe = Probe(out_dir, strings, idle=not args.no_idle)
     try:
         server = StateServer(args.port, probe.on_state)
         server.start()

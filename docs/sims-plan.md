@@ -371,7 +371,7 @@ Svaki korak se završava probom u igri, pa commitom.
 
 | Korak | Šta | Gotovo kad |
 |---|---|---|
-| **R2.0** | Živ kursor: drhtanje, prelet, lutanje, nastavak posle 10 s | u igri, kursor između poslova luta i drhti; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave |
+| **R2.0** | Živ kursor: drhtanje, prelet, lutanje, nastavak posle 10 s | u igri, kursor između poslova luta i drhti; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave — napisano i testirano, čeka probu u igri (`hands_probe.py`) |
 | **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde |
 | **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju |
 | **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |
