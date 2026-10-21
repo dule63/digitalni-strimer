@@ -20,7 +20,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from simsbot.hands import screen, windows  # noqa: E402
-from simsbot.hands.input import JITTER_MAX_PX, KEYS, OVERSHOOT_MIN_DISTANCE, Hands, HandsStopped, _tremor, mouse_path, travel_seconds  # noqa: E402
+from simsbot.hands.input import JITTER_MAX_PX, KEYS, OVERSHOOT_MIN_DISTANCE, PLAYER_QUIET_SECONDS, Hands, HandsStopped, _tremor, mouse_path, travel_seconds  # noqa: E402
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
 
 ok = True
@@ -69,6 +69,9 @@ class FakeBackend:
 
     def sleep(self, seconds):
         self.clock.now += seconds
+
+    def now(self):
+        return self.clock.now
 
     def cursor(self):
         return self.pos
@@ -349,8 +352,57 @@ except HandsStopped as exc:
     stopped = str(exc)
 check("staje, bez klika", (stopped, backend.clicks()), ("igrac je pomerio mis", []))
 hands.release()
+try:
+    hands.click(700, 700)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("release ne prekida pauzu: klik odmah staje", (stopped, backend.clicks()), ("igrac koristi mis", []))
+backend.clock.now += PLAYER_QUIET_SECONDS
 hands.click(700, 700)
-check("posle release radi opet", backend.clicks(), [(700, 700)])
+check("posle 10 s mira radi opet", backend.clicks(), [(700, 700)])
+
+print("\n== pauza igraca: staje, nastavlja posle 10 s mira ==")
+clock = Clock()
+backend = FakeBackend(clock)
+hands = Hands(backend, random.Random(2))
+signals = []
+hands.on_player = signals.append
+check("van pauze: watch nista ne menja", (hands.watch(), hands.ready(), signals), (False, None, []))
+backend.drift_at = 12
+try:
+    hands.move_to(1500, 900)
+except HandsStopped:
+    pass
+check("pauza je pocela, on_player(True)", (hands.watch(), signals), (True, [True]))
+check("ready: igrac koristi mis", hands.ready(), "igrac koristi mis")
+for beat in range(6):                      # mis se i dalje pomera: pauza se produzava
+    clock.now += 4.0
+    backend.pos = (backend.pos[0] + 5, backend.pos[1])
+    hands.watch()
+check("mis se pomera 24 s: pauza traje", (hands.ready(), signals), ("igrac koristi mis", [True]))
+clock.now += PLAYER_QUIET_SECONDS - 0.5
+check("skoro 10 s mira: jos traje", hands.ready(), "igrac koristi mis")
+clock.now += 0.5
+check("10 s mira: ready je None", (hands.ready(), signals), (None, [True, False]))
+hands.click(700, 700)
+check("klik opet radi", backend.clicks(), [(700, 700)])
+check("posle pauze watch ne radi nista", (hands.watch(), signals), (False, [True, False]))
+
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+signals = []
+hands.on_player = signals.append
+backend.drift_at = 12
+try:
+    hands.move_to(1500, 900)
+except HandsStopped:
+    pass
+backend.exe = "opera.exe"
+backend.clock.now += PLAYER_QUIET_SECONDS + 5
+check("mir ali igra nije u prvom planu: pauza traje", (hands.ready(), signals), ("igrac koristi mis", [True]))
+backend.exe = "ts4_x64.exe"
+check("igra u prvom planu: pauza se zavrsava", (hands.ready(), signals), (None, [True, False]))
 
 print("\n== ruke ne izlaze iz prozora igre ==")
 backend = FakeBackend(Clock())

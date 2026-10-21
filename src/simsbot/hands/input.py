@@ -11,6 +11,7 @@ import ctypes
 import math
 import random
 import time
+from collections.abc import Callable
 from ctypes import wintypes
 
 from . import win
@@ -28,6 +29,8 @@ JITTER_MAX_PX = 2.0
 OVERSHOOT_MIN_DISTANCE = 300
 OVERSHOOT_CHANCE = 1 / 3
 OVERSHOOT_EDGE_PX = 10
+# Igrac uzme mis: ruke cekaju ovoliko sekundi mira pre nego sto nastave.
+PLAYER_QUIET_SECONDS = 10.0
 
 # Scan kodovi tastera (drugi clan: prosireni taster).
 KEYS = {
@@ -176,6 +179,9 @@ class WinBackend:
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
 
+    def now(self) -> float:
+        return time.monotonic()
+
     def cursor(self) -> tuple[int, int]:
         point = wintypes.POINT()
         self._user32.GetCursorPos(ctypes.byref(point))
@@ -243,9 +249,17 @@ class Hands:
         self._at: tuple[int, int] | None = None  # gde smo ostavili kursor
         # Povrsina prozora igre (ima contains(x, y)); van nje ruke ne idu.
         self.bounds = None
+        # Pauza igraca: tudji pokret misa zaustavlja ruke dok mis ne miruje PLAYER_QUIET_SECONDS.
+        self._player_pause = False
+        self._player_at: tuple[int, int] | None = None  # gde smo poslednji put videli kursor u pauzi
+        self._player_since = 0.0                        # od kada kursor miruje
+        # Zove se sa True kad pauza pocne i sa False kad se zavrsi.
+        self.on_player: Callable[[bool], None] | None = None
 
     def ready(self) -> str | None:
         """None = ruke smeju da rade; inace razlog zasto ne."""
+        if self.watch():
+            return "igrac koristi mis"
         exe = self.backend.foreground_exe()
         if not win.is_game_exe(exe):
             return "igra nije u prvom planu (%s)" % (exe or "nepoznat prozor")
@@ -261,13 +275,46 @@ class Hands:
             return
         x, y = self.backend.cursor()
         if abs(x - self._at[0]) > CURSOR_TOLERANCE or abs(y - self._at[1]) > CURSOR_TOLERANCE:
+            self._start_player_pause((x, y))
             raise HandsStopped("igrac je pomerio mis")
+
+    def _start_player_pause(self, at: tuple[int, int]) -> None:
+        self._player_at, self._player_since = at, self.backend.now()
+        if not self._player_pause:
+            self._player_pause = True
+            if self.on_player:
+                self.on_player(True)
+
+    def watch(self) -> bool:
+        """True = igrac drzi mis (pauza traje). Van pauze ne radi nista.
+
+        Pomeren kursor pocinje pauzu ispocetka; kad mis miruje PLAYER_QUIET_SECONDS
+        i igra je u prvom planu, pauza se zavrsava (staro mesto kursora se zaboravlja).
+        """
+        if not self._player_pause:
+            return False
+        now, at = self.backend.now(), self.backend.cursor()
+        if at != self._player_at:
+            self._player_at, self._player_since = at, now
+            return True
+        if now - self._player_since < PLAYER_QUIET_SECONDS:
+            return True
+        if not win.is_game_exe(self.backend.foreground_exe()):
+            return True  # mirno je, ali igra nije u prvom planu: pauza traje dok ne bude
+        self._player_pause = False
+        self._at = None
+        if self.on_player:
+            self.on_player(False)
+        return False
 
     def _pause(self, low: float, high: float) -> None:
         self.backend.sleep(self.rng.uniform(low, high))
 
     def release(self) -> None:
-        """Posle zavrsenog posla: sledeci put se ne poredi sa starim mestom kursora."""
+        """Posle zavrsenog posla: sledeci put se ne poredi sa starim mestom kursora.
+
+        Ne prekida pauzu igraca - nju zavrsava samo mir (watch).
+        """
         self._at = None
 
     def _clamp(self, x: float, y: float, margin: int = 0) -> tuple[int, int]:
