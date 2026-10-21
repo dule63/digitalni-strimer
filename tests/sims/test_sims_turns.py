@@ -4,8 +4,10 @@
 """
 
 import json
+import logging
 import sys
 import tempfile
+from concurrent import futures
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +16,7 @@ sys.path.insert(0, str(REPO / "src"))
 
 import anthropic  # noqa: E402
 import httpx2  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
 
 import sims_bot  # noqa: E402
 from simsbot import lumi  # noqa: E402
@@ -40,13 +43,18 @@ class FakeMessages:
         self.calls = []
         self.say, self.steps = "Reading, obviously.", [4]
         self.error = None
+        self.stop_reason = "end_turn"
+        self.cache_read, self.cache_write = 1500, 0
 
     def parse(self, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(parsed_output=LumiTurn(say=self.say, steps=list(self.steps)), stop_reason="end_turn",
-                               usage=SimpleNamespace(input_tokens=2000, output_tokens=30))
+        turn = None if self.stop_reason == "refusal" else LumiTurn(say=self.say, steps=list(self.steps))
+        return SimpleNamespace(parsed_output=turn, stop_reason=self.stop_reason,
+                               usage=SimpleNamespace(input_tokens=2000, output_tokens=30,
+                                                     cache_read_input_tokens=self.cache_read,
+                                                     cache_creation_input_tokens=self.cache_write))
 
     @property
     def prompt(self):
@@ -91,7 +99,7 @@ def make(log_dir=None):
 
 def wait(brain):
     if brain.player._future is not None:
-        brain.player._future.result(timeout=5)
+        futures.wait([brain.player._future], timeout=5)  # bez result(): izuzetak ostaje za take()
 
 
 def turn(brain, asked_state, answered_state=None):
@@ -113,7 +121,11 @@ brain, fake = make(log_dir)
 fake.say, fake.steps = "Right, breakfast, then a shower.", [2, 3]
 (command, want, msgs), (command2, want2, msgs2) = turn(brain, state())
 check("prvo stanje: pita, jos nista ne salje", (command, want, msgs, len(fake.calls)), (None, True, [], 1))
-check("sistemski prompt je LUMI iz persona/sims.md", fake.calls[0]["system"].startswith("You are LUMI, a live AI streamer"), True)
+system = fake.calls[0]["system"]
+check("sistemski prompt je LUMI iz persona/sims.md", system[0]["text"].startswith("You are LUMI, a live AI streamer"), True)
+check("sistem je jedan kesiran blok", (len(system), system[0]["type"], system[0]["cache_control"]), (1, "text", {"type": "ephemeral"}))
+check("model i razmisljanje", (fake.calls[0]["model"], fake.calls[0]["thinking"], fake.calls[0]["max_tokens"]),
+      ("claude-haiku-5-5", {"type": "disabled"}, 300))
 check("format odgovora", fake.calls[0]["output_format"].__name__, "LumiTurn")
 check("zasto je na potezu", "Why you are up: Andrew is free: nothing running, nothing queued." in fake.prompt, True)
 check("recenica pa radnje, u ispisu tim redom", msgs2, [
@@ -127,7 +139,7 @@ check("razlog uz prvu je njena recenica", [a["reason"] for a in command2["action
 check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], command2["action"]["id"]), (1, "2:20:0"))
 entry = json.loads(next(log_dir.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
 check("potez u logu", (entry["kind"], entry["say"], entry["steps"], len(entry["did"]), entry["tokens"]),
-      ("free", "Breakfast, then a shower.", [2, 3], 2, [2000, 30]))
+      ("free", "Breakfast, then a shower.", [2, 3], 2, [2000, 30, 1500, 0]))
 
 print("\n== potvrda igre i sledeci potez ==")
 later(5)
@@ -379,6 +391,69 @@ wait(brain)
 later(25)
 _, _, _ = brain.decide(state())
 check("odgovor zakasnio (20+ s): baca se", (brain.pending, brain.history), (None, type(brain.history)(maxlen=brain.history.maxlen)))
+print("\n== cena sa kesom ==")
+brain, fake = make()
+fake.cache_read, fake.cache_write = 1500, 0
+turn(brain, state())
+# 2000 * 0.10 + 30 * 0.50 + 1500 * 0.10 * 0.1 = 200 + 15 + 15 = 230 -> $0.000230
+check("2000/30/1500/0", (brain.player.input_tokens, brain.player.output_tokens, brain.player.cache_read_tokens,
+                         brain.player.cache_write_tokens, round(brain.player.cost(), 9)), (2000, 30, 1500, 0, 0.00023))
+brain.player.cache_read_tokens, brain.player.cache_write_tokens = 0, 1000
+# 200 + 15 + 1000 * 0.10 * 1.25 = 340 -> $0.000340
+check("upis u kes kosta 1.25 cene ulaza", round(brain.player.cost(), 9), 0.00034)
+
+print("\n== odbijen odgovor (refusal) ==")
+brain, fake = make()
+fake.stop_reason = "refusal"
+_, (command, _, msgs) = turn(brain, state())
+check("odbijeno: poruka, nista se ne zadaje", (command, "LUMI je odbila ovaj potez (refusal) - nova proba za 30 s." in msgs), (None, True))
+check("nije 'nerazumljiv odgovor'", any("nije razumljiv" in m for m in msgs), False)
+later(10)
+brain.decide(state())
+check("pre 30 s ne pita ponovo", len(fake.calls), 1)
+later(25)
+fake.stop_reason = "end_turn"
+brain.decide(state())
+wait(brain)
+check("posle 30 s pita", len(fake.calls), 2)
+
+print("\n== nerazumljiv ili odbijen odgovor ne zaglavljuje LUMI ==")
+try:
+    LumiTurn.model_validate_json("I can't help with that.")
+except ValidationError as exc:
+    refusal_text_error = exc
+logging.disable(logging.CRITICAL)  # log.exception iz pozadinske niti bi zasuo ispis testa
+for label, error in (("odbijanje sa tekstom / presecen JSON (ValidationError)", refusal_text_error),
+                     ("bilo koji izuzetak", RuntimeError("boom"))):
+    brain, fake = make()
+    fake.error = error
+    first, (command, _, msgs) = turn(brain, state())
+    check(label + ": nema izuzetka, nista se ne zadaje", (command, "nova proba za 30 s" in " ".join(msgs)), (None, True))
+    check(label + ": pitanje je zatvoreno", (brain.asked, brain.player.waiting), (None, False))
+    later(10)
+    brain.decide(state())
+    check(label + ": pre 30 s ne pita", len(fake.calls), 1)
+    fake.error = None
+    later(25)
+    brain.decide(state())
+    wait(brain)
+    check(label + ": posle 30 s pita opet (nije zaglavljena)", len(fake.calls), 2)
+    later(5)
+    _, _, msgs = brain.decide(state())
+    check(label + ": i njen potez ide", brain.pending is not None or any(m.startswith("LUMI:") for m in msgs), True)
+logging.disable(logging.NOTSET)
+
+print("\n== cena prati model ==")
+tokens = (2000, 30, 1500, 1000)
+new_player, old_player = LumiPlayer(None, model="claude-haiku-5-5"), LumiPlayer(None, model="claude-haiku-4-5")
+for player in (new_player, old_player):
+    (player.input_tokens, player.output_tokens, player.cache_read_tokens, player.cache_write_tokens) = tokens
+check("Haiku 4.5 kosta 10x vise od 5.5 za iste tokene", round(old_player.cost() / new_player.cost(), 6), 10.0)
+check("nepoznat model se racuna kao 5.5", LumiPlayer(None, model="neki-novi").model in lumi.PRICES, False)
+unknown = LumiPlayer(None, model="neki-novi")
+(unknown.input_tokens, unknown.output_tokens, unknown.cache_read_tokens, unknown.cache_write_tokens) = tokens
+check("cena nepoznatog modela", unknown.cost(), new_player.cost())
+
 lumi.MAX_CALLS_PER_HOUR, lumi.COST_REPORT_EVERY = 2, 2
 brain, fake = make()
 all_msgs = []
@@ -388,7 +463,8 @@ for _ in range(4):
     brain.pending = None
     later(20)
 check("najvise 2 pitanja na sat", len(fake.calls), 2)
-check("ispis troska", any(m.startswith("LUMI trosak: 2 poteza, 4000 + 60 tokena, ~$0.00") for m in all_msgs), True)
+check("ispis troska (sa kesom)", any(m.startswith("LUMI trosak: 2 poteza, 4000 + 60 tokena (kes: 3000 procitano, 0 upisano), ~$0.00")
+                                       for m in all_msgs), True)
 lumi.MAX_CALLS_PER_HOUR, lumi.COST_REPORT_EVERY = 240, 25
 
 print("\n== bot salje modu njen potez ==")
@@ -401,7 +477,7 @@ later(5)
 reply = bot.on_state({"state": state()})
 check("odgovor modu: radnje redom + lista se trazi stalno", ([a["id"] for a in reply["actions"]], reply["batch"], reply["want_options"], reply["ok"]),
       (["2:20:0", "3:30"], 1, True, True))
-check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-4-5): svaki potez je njen - prvo kaze, pa uradi.")
+check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-5-5): svaki potez je njen - prvo kaze, pa uradi.")
 
 print("\n== brzina igre, kao kad igra covek ==")
 check("budan kod kuce: brzina 2", reply["speed"], "SPEED2")

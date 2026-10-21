@@ -5,13 +5,14 @@
 
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
 from simsbot import lead, rules  # noqa: E402
 from simsbot.lead import build_turn_prompt  # noqa: E402
-from simsbot.lumi import LumiTurn, tidy_say  # noqa: E402
+from simsbot.lumi import LumiPlayer, LumiTurn, tidy_say  # noqa: E402
 
 ok = True
 
@@ -181,6 +182,40 @@ check("budjenje kao jedina stavka", "1. Wake up now" in wake, True)
 check("bez liste: samo reakcija", "There is no list this time: you can only react (no steps)." in build_turn_prompt(state(), [], [], None, "why"), True)
 turn = LumiTurn(say="Okay, breakfast.", steps=[2, 3])
 check("format poteza", (turn.say, turn.steps, sorted(LumiTurn.model_json_schema()["required"])), ("Okay, breakfast.", [2, 3], ["say", "steps"]))
+
+print("\n== cistiji spisak ==")
+
+
+def with_text(option_id, text, obj="x 01", distance=1.0):
+    return {"id": option_id, "action": "a", "object": obj, "text": text, "distance": distance}
+
+
+COOK1 = with_text("20:1", "Cook: Garden Salad (Crisponix Budget Dee-Lux, fridge)", distance=2.0)
+COOK2 = with_text("20:2", "Cook: Garden Salad (Crisponix Budget Dee-Lux, fridge)", distance=3.0)
+HARVEST_BAD = with_text("21:1", "Harvest …}…} (Mushroom Plant)")
+HARVEST_ALL = with_text("21:2", "Harvest All (Mushroom Plant)")
+DISPOSE_SPAWNER = with_text("22:1", "Dispose of Dead Plant (Object Spawner 37)")
+DISPOSE_PLANT = with_text("22:2", "Dispose of Dead Plant (Mushroom Plant)")
+DIG = with_text("23:1", "Dig (dirtMoundGENdirt placeholder name)")
+SPAWNER_OBJ = {"id": "24:1", "action": "object Sit", "object": "Object Spawner 12", "distance": 1.0}
+messy = [TV, COOK1, HARVEST_BAD, HARVEST_ALL, DISPOSE_SPAWNER, COOK2, DISPOSE_PLANT, DIG, SPAWNER_OBJ, SHOWER]
+check("smece van, prvi duplikat ostaje, redosled isti", ids(lead.tidy_options(messy, None, "Andrew")),
+      ["1:10", "20:1", "21:2", "22:2", "3:30"])
+check("spisak bez smeca ostaje isti", lead.tidy_options(HOME, None, "Andrew"), HOME)
+check("'placeholder' bez obzira na velika slova", lead.tidy_options([with_text("1", "Dig (PlaceHolder)")], None, None), [])
+
+
+class FakeMessages:
+    def parse(self, **kwargs):
+        raise AssertionError("nema pitanja u ovom testu")
+
+
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+moment = brain._moment(state(options=messy), ["sim-stand"], [], False, 1000.0)
+check("_moment salje ociscen spisak", ids(moment.shown), ["1:10", "20:1", "21:2", "22:2", "3:30"])
+junk_food = {"id": "2:99", "action": "fridge GrabSnack", "object": "Object Spawner 3", "text": "Grab a Snack (placeholder)", "distance": 1.0}
+moment = brain._moment(state(needs={"hunger": 8}, options=[TV, junk_food]), ["sim-stand"], [], False, 1000.0)
+check("opasnost: cistka ne prazni spisak, ostaje onaj iz igre", (moment.must, ids(moment.shown)), (True, ["2:99"]))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

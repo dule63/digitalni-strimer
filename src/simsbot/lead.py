@@ -9,6 +9,7 @@ import time
 from collections import deque
 from dataclasses import dataclass, field
 
+from prompts import render
 from simsbot.lumi import LumiPlayer, tidy_say
 from simsbot.rules import (
     AFTER_ACTION_SECONDS,
@@ -255,37 +256,30 @@ def build_turn_prompt(state: dict, shown: list[dict], history: list[dict], strin
     waiting = [item for item in state.get("queue") or [] if item.lower() not in running and queue_busy([item])]
     if waiting:
         lines.append("Still queued: " + ", ".join(waiting) + ".")
-    lines.append("")
 
+    happened_block = ""
     if happened:
-        lines.append("What just happened:")
-        lines += [f"- {item}" for item in happened]
-        lines.append("")
+        happened_block = "\nWhat just happened:\n" + "".join(f"- {item}\n" for item in happened)
+    history_block = ""
     if history:
-        lines.append("Your recent turns, oldest first:")
+        history_block = "\nYour recent turns, oldest first:\n"
         for item in history:
             said = f'"{item["say"]}"' if item.get("say") else "(said nothing)"
-            lines.append(f"- {item['time']} {said} -> {item.get('did') or 'left them to it'}")
-        lines.append("")
-
-    lines.append(f"Why you are up: {why}")
-    if notes:
-        lines.append("Keep in mind:")
-        lines += [f"- {note}" for note in notes]
-    lines.append("")
+            history_block += f"- {item['time']} {said} -> {item.get('did') or 'left them to it'}\n"
+    notes_block = "".join(["\nKeep in mind:"] + [f"\n- {note}" for note in notes]) if notes else ""
 
     if shown:
-        lines.append(f"What {first_name or name} can do right now (nearest first):")
+        options = [f"What {first_name or name} can do right now (nearest first):"]
         for number, option in enumerate(shown, 1):
             text = option.get("text") or option_text(option, strings, first_name)  # "Radnja (predmet)"
             if option.get("distance") is not None:
                 text = f"{text[:-1]}, {option['distance']} m)"
-            lines.append(f"{number}. {text}")
+            options.append(f"{number}. {text}")
+        options_block = "\n".join(options)
     else:
-        lines.append("There is no list this time: you can only react (no steps).")
-    lines.append("")
-    lines.append("Say your line, then give the steps.")
-    return "\n".join(lines)
+        options_block = "There is no list this time: you can only react (no steps)."
+    return render("sims_turn", state="\n".join(lines), happened=happened_block, history=history_block,
+                  why=why, notes=notes_block, options=options_block)
 
 
 # ---------------------------------------------------------------- LUMI vodi
@@ -352,6 +346,26 @@ def current(option: dict, options: list[dict]) -> dict:
         if other.get("action") == option.get("action") and other.get("object") == option.get("object"):
             return other
     return option  # mod ce je odbiti ako vise nije ponudjena
+
+
+def tidy_options(options: list[dict], strings: GameStrings | None, sim_name: str | None) -> list[dict]:
+    """Spisak bez smeca: nepopunjen tekst igre, 'placeholder', Object Spawner i duplikati.
+
+    Tekst je isti kao u pitanju za LUMI. Od ponovljenog teksta ostaje prva (najbliza);
+    redosled ostalih se ne menja.
+    """
+    kept, seen = [], set()
+    for option in options:
+        text = option.get("text") or option_text(option, strings, sim_name)
+        if "{" in text or "}" in text or "placeholder" in text.lower():
+            continue
+        if "Object Spawner" in text or "Object Spawner" in str(option.get("object", "")):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        kept.append(option)
+    return kept
 
 
 class LumiLead:
@@ -467,7 +481,12 @@ class LumiLead:
         if cooking_failed:
             options = [o for o in options if not is_cooking(o)]
         guarded = guard(state, options)
-        shown, notes = guarded.shown[:MAX_OPTIONS_SHOWN], list(guarded.notes)
+        # Ako je izbor suzen (opasnost), cistka ne sme da isprazni spisak: tada ostaje onaj iz igre.
+        shown = tidy_options(guarded.shown, self.player.strings, name)
+        if guarded.forced and not shown:
+            shown = guarded.shown
+        shown = shown[:MAX_OPTIONS_SHOWN]
+        notes = list(guarded.notes)
         if cooking_failed:
             notes.insert(0, "Cooking just failed (the ingredients came out and nothing got made), "
                             "so it is off the list for a while.")

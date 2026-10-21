@@ -36,7 +36,7 @@ OK, WARN, FAIL = "OK", "PAZI", "GRESKA"
 # Procene za trajanje strima. Glas: ~200 recenica na sat po ~60 znakova.
 VOICE_CHARS_PER_HOUR = 12_000
 VOICE_PRICE_PER_1000 = 0.0484      # ElevenLabs Flash v2.5
-CLAUDE_PER_HOUR = 0.65             # LUMI u igri (~$0,5) + odgovori chatu
+CLAUDE_PER_HOUR = 0.05             # Haiku 5.5: LUMI u igri ~$0,02 + chat ~$0,02
 REQUIRED_TWITCH_SCOPES = {"user:read:chat", "user:bot"}
 ELEVENLABS = "https://api.elevenlabs.io/v1"
 
@@ -59,7 +59,7 @@ def check_claude() -> list[tuple[str, str]]:
             continue
         try:
             anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=0).messages.create(
-                model=model, max_tokens=1, messages=[{"role": "user", "content": "ok"}])
+                model=model, max_tokens=1, thinking={"type": "disabled"}, messages=[{"role": "user", "content": "ok"}])
         except anthropic.AuthenticationError:
             return [(FAIL, "Claude: kljuc nije ispravan (napravi nov na console.anthropic.com i upisi ga u .env).")]
         except anthropic.NotFoundError:

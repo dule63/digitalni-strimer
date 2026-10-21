@@ -7,6 +7,8 @@ Claude-a. Ispisuje: situacija -> zasto je na potezu -> sta kaze -> sta radi.
     .venv\\Scripts\\python.exe scripts\\sims_dry_run.py                 # svi primeri
     .venv\\Scripts\\python.exe scripts\\sims_dry_run.py --only 4,5      # samo neki
     .venv\\Scripts\\python.exe scripts\\sims_dry_run.py --prompt 4      # ispisi pitanje za primer 4 (bez poziva)
+    .venv\\Scripts\\python.exe scripts\\sims_dry_run.py --model claude-haiku-4-5 --save logs\\staro.jsonl
+    .venv\\Scripts\\python.exe scripts\\compare_runs.py logs\\staro.jsonl logs\\novo.jsonl   # poredjenje dva modela
 
 Zove pravi API (Haiku): ceo spisak kosta nekoliko centi.
 """
@@ -25,7 +27,7 @@ import anthropic  # noqa: E402
 
 from config import LOG_DIR  # noqa: E402  (ucitava i .env)
 from persona import Persona  # noqa: E402
-from simsbot import lead  # noqa: E402
+from simsbot import lead, lumi  # noqa: E402
 from simsbot.lead import build_turn_prompt  # noqa: E402
 from simsbot.lumi import LumiPlayer, tidy_say  # noqa: E402
 from simsbot.strings import GameStrings, option_text  # noqa: E402
@@ -135,11 +137,37 @@ def summary(state: dict) -> str:
         f" | radi: {', '.join(state.get('doing') or []) or 'nista'}"
 
 
+SAY_SHORT_WORDS = 12  # koliko reci LUMI sme da kaze (vidi opis polja say u LumiTurn)
+
+
+def run_summary(records: list[dict], player: LumiPlayer, failures: int = 0) -> list[str]:
+    """Sazetak probe: poziva, prosecan ulaz/izlaz, kes, cena, razumljivi i kratki odgovori.
+
+    Poziv koji je pao (mreza, nerazumljiv ili odbijen odgovor) racuna se kao nerazumljiv.
+    """
+    calls = len(records)
+    if not calls:
+        return ["Nijedan poziv nije uspeo."]
+    understood = [r for r in records if r["ok"]]
+    short = [r for r in understood if len((r["say"] or "").split()) <= SAY_SHORT_WORDS]
+    return [
+        f"Model: {player.model}",
+        f"Poziva: {calls}, prosek {sum(r['tokens'][0] for r in records) / calls:.0f} ulaznih + "
+        f"{sum(r['tokens'][1] for r in records) / calls:.0f} izlaznih tokena",
+        f"Kes procitano ukupno: {player.cache_read_tokens} tokena (upisano {player.cache_write_tokens})",
+        f"Trosak probe: ~${player.cost():.4f}",
+        f"Razumljivih odgovora: {100 * len(understood) / (calls + failures):.0f}%",
+        f"Recenica do {SAY_SHORT_WORDS} reci: {100 * len(short) / max(len(understood), 1):.0f}%",
+    ]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="LUMI vodi - proba na suvo")
     parser.add_argument("--log", type=Path, default=DEFAULT_LOG)
     parser.add_argument("--only", default="", help="brojevi primera, npr. 4,5")
     parser.add_argument("--prompt", type=int, default=0, help="ispisi pitanje za primer N i izadji")
+    parser.add_argument("--model", default=lumi.MODEL, help="Claude model (podrazumevano %(default)s)")
+    parser.add_argument("--save", type=Path, help="upisi rezultate po primeru u ovaj .jsonl (za compare_runs.py)")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -156,15 +184,18 @@ def main() -> int:
         print("Nema ANTHROPIC_API_KEY u .env - proba na suvo zove pravi API.")
         return 1
     player = LumiPlayer(anthropic.Anthropic(api_key=key, timeout=30.0, max_retries=1),
-                        persona=Persona(PERSONA_PATH), strings=strings)
+                        persona=Persona(PERSONA_PATH), strings=strings, model=args.model)
     wanted = {int(n) for n in args.only.split(",") if n.strip()}
-    tokens_in = tokens_out = 0
+    records, failures = [], 0
     for number, scenario in enumerate(SCENARIOS, 1):
         if wanted and number not in wanted:
             continue
         state, shown, why, notes, happened = prepare(scenario, states)
         prompt = build_turn_prompt(state, shown, [], strings, why, notes, happened)
-        result = player._call(player.persona.text(), prompt, shown, state.get("time"))
+        try:
+            result = player._call(player.persona.text(), prompt, shown, state.get("time"))
+        except Exception as exc:  # jedan los odgovor ne sme da obori celu probu
+            result = {"retry": f"{type(exc).__name__}: {exc}"}
         print(f"\n[{number}] {scenario['title']}")
         print(f"    {summary(state)}")
         print(f"    Zasto je na potezu: {why}")
@@ -174,10 +205,20 @@ def main() -> int:
             print(f"    Desilo se: {item}")
         if "turn" not in result:
             print(f"    GRESKA: {result}")
+            failures += 1
             continue
         turn = result["turn"]
-        tokens_in += result["usage"][0]
-        tokens_out += result["usage"][1]
+        usage = result["usage"]
+        player.input_tokens += usage[0]
+        player.output_tokens += usage[1]
+        player.cache_read_tokens += usage[2]
+        player.cache_write_tokens += usage[3]
+        records.append({"example": number, "model": args.model, "say": turn.say if turn else None,
+                        "steps": list(turn.steps) if turn else None, "tokens": list(usage),
+                        "ms": result["ms"], "ok": turn is not None})
+        if turn is None:
+            print(f"    NERAZUMLJIV odgovor (stop: {result['stop_reason']})")
+            continue
         print(f"    Lista: {len(shown)} radnji")
         say = tidy_say(turn.say)
         print(f'    LUMI: "{say}"' if say else "    LUMI: (cuti)")
@@ -187,8 +228,16 @@ def main() -> int:
         for order, n in enumerate(steps, 1):
             option = shown[n - 1]
             print(f"    Radnja {order}: {option.get('text') or option_text(option, strings)}")
-    cost = tokens_in / 1e6 * 1.0 + tokens_out / 1e6 * 5.0
-    print(f"\nTrosak probe: {tokens_in} + {tokens_out} tokena, ~${cost:.3f}")
+    print()
+    for line in run_summary(records, player, failures):
+        print(line)
+    if failures:
+        print(f"Gresaka (bez odgovora): {failures}")
+    if args.save:
+        with open(args.save, "w", encoding="utf-8") as fh:
+            for record in records:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        print(f"Sacuvano: {args.save}")
     return 0
 
 
