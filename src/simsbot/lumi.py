@@ -24,7 +24,7 @@ from simsbot.strings import GameStrings
 
 log = logging.getLogger(__name__)
 
-MODEL = "claude-haiku-4-5"  # isto kao LUMI-in mozak za chat
+MODEL = "claude-haiku-5-5"  # isto kao LUMI-in mozak za chat
 MAX_TOKENS = 300
 PERSONA_PATH = REPO_ROOT / "persona" / "sims.md"
 
@@ -40,8 +40,11 @@ ERROR_BACKOFF_SECONDS = 30.0
 FATAL_BACKOFF_SECONDS = 60.0
 COST_REPORT_EVERY = 25  # ispis troska na svakih N poteza
 
-# Haiku 4.5, $ po milion tokena (ulaz, izlaz).
-PRICE_PER_MTOK = (1.00, 5.00)
+# Haiku 5.5, $ po milion tokena (ulaz, izlaz).
+PRICE_PER_MTOK = (0.10, 0.50)
+# Kes: citanje kosta 0.1 cene ulaza, upis u kes 1.25 cene ulaza.
+CACHE_READ_FACTOR = 0.1
+CACHE_WRITE_FACTOR = 1.25
 
 
 class LumiTurn(BaseModel):
@@ -100,6 +103,8 @@ class LumiPlayer:
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cache_read_tokens = 0
+        self.cache_write_tokens = 0
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lumi")
         self._future: Future | None = None
         self._asked_at = float("-inf")
@@ -117,7 +122,9 @@ class LumiPlayer:
 
     def cost(self) -> float:
         price_in, price_out = PRICE_PER_MTOK
-        return (self.input_tokens * price_in + self.output_tokens * price_out) / 1_000_000
+        return (self.input_tokens * price_in + self.output_tokens * price_out
+                + self.cache_read_tokens * price_in * CACHE_READ_FACTOR
+                + self.cache_write_tokens * price_in * CACHE_WRITE_FACTOR) / 1_000_000
 
     def can_ask(self, now: float) -> bool:
         if self.client is None or self._future is not None or now < self._not_before:
@@ -159,9 +166,15 @@ class LumiPlayer:
         self.calls += 1
         self.input_tokens += result["usage"][0]
         self.output_tokens += result["usage"][1]
+        self.cache_read_tokens += result["usage"][2]
+        self.cache_write_tokens += result["usage"][3]
         if self.calls % COST_REPORT_EVERY == 0:
             messages.append(f"LUMI trosak: {self.calls} poteza, {self.input_tokens} + {self.output_tokens} "
                             f"tokena, ~${self.cost():.2f}")
+        if result["stop_reason"] == "refusal":
+            self._not_before = now + ERROR_BACKOFF_SECONDS
+            messages.append(f"LUMI je odbila ovaj potez (refusal) - nova proba za {ERROR_BACKOFF_SECONDS:.0f} s.")
+            return {"failed": "odbijeno"}
         if result["turn"] is None:
             messages.append(f"LUMI-in odgovor nije razumljiv (stop: {result['stop_reason']}) - pitam ponovo.")
             return {"failed": "nerazumljiv odgovor"}
@@ -176,7 +189,8 @@ class LumiPlayer:
             response = self.client.messages.parse(
                 model=self.model,
                 max_tokens=MAX_TOKENS,
-                system=system,
+                system=[{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}],
+                thinking={"type": "disabled"},
                 messages=[{"role": "user", "content": prompt}],
                 output_format=LumiTurn,
             )
@@ -188,7 +202,9 @@ class LumiPlayer:
         return {
             "turn": response.parsed_output,
             "stop_reason": response.stop_reason,
-            "usage": (response.usage.input_tokens, response.usage.output_tokens),
+            "usage": (response.usage.input_tokens, response.usage.output_tokens,
+                      getattr(response.usage, "cache_read_input_tokens", 0) or 0,
+                      getattr(response.usage, "cache_creation_input_tokens", 0) or 0),
             "ms": int((time.perf_counter() - started) * 1000),
             "shown": shown,
             "game_time": game_time,

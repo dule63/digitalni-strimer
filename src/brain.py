@@ -11,8 +11,12 @@ from selector import OWN_LABEL
 
 log = logging.getLogger(__name__)
 
-MODEL = "claude-haiku-4-5"
+MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 150  # namerno malo: odgovori se izgovaraju naglas, kratki su
+# Haiku 5.5, $ po milion tokena (ulaz, izlaz); kes: citanje 0.1, upis 1.25 cene ulaza.
+PRICE_PER_MTOK = (0.10, 0.50)
+CACHE_READ_FACTOR = 0.1
+CACHE_WRITE_FACTOR = 1.25
 
 
 class Brain:
@@ -23,6 +27,8 @@ class Brain:
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
+        self.cache_read_tokens = 0
+        self.cache_write_tokens = 0
 
     @staticmethod
     def _history(context) -> str:
@@ -59,7 +65,8 @@ class Brain:
             response = await self.client.messages.create(
                 model=self.model,
                 max_tokens=MAX_TOKENS,
-                system=self.persona.text(),
+                system=[{"type": "text", "text": self.persona.text(), "cache_control": {"type": "ephemeral"}}],
+                thinking={"type": "disabled"},
                 messages=[{"role": "user", "content": prompt}],
             )
         except anthropic.AuthenticationError:
@@ -79,6 +86,8 @@ class Brain:
         self.calls += 1
         self.input_tokens += response.usage.input_tokens
         self.output_tokens += response.usage.output_tokens
+        self.cache_read_tokens += getattr(response.usage, "cache_read_input_tokens", 0) or 0
+        self.cache_write_tokens += getattr(response.usage, "cache_creation_input_tokens", 0) or 0
 
         if response.stop_reason == "refusal":
             log.warning("Model je odbio da odgovori na ovu poruku.")
@@ -95,10 +104,14 @@ class Brain:
         return text
 
     def usage_summary(self) -> str:
-        """Gruba procena troska po cenovniku Haiku 4.5 ($1 / $5 po M tokena)."""
-        cost = self.input_tokens / 1e6 * 1.0 + self.output_tokens / 1e6 * 5.0
+        """Gruba procena troska po cenovniku Haiku 5.5 ($0,10 / $0,50 po M tokena), sa kesom."""
+        price_in, price_out = PRICE_PER_MTOK
+        cost = (self.input_tokens * price_in + self.output_tokens * price_out
+                + self.cache_read_tokens * price_in * CACHE_READ_FACTOR
+                + self.cache_write_tokens * price_in * CACHE_WRITE_FACTOR) / 1e6
         return (
             f"{self.calls} poziva, "
-            f"{self.input_tokens} ulaznih + {self.output_tokens} izlaznih tokena, "
+            f"{self.input_tokens} ulaznih + {self.output_tokens} izlaznih tokena "
+            f"(kes: {self.cache_read_tokens} procitano, {self.cache_write_tokens} upisano), "
             f"~${cost:.4f}"
         )
