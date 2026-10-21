@@ -12,15 +12,12 @@ import safety
 from persona import Persona
 from prompts import render
 from selector import OWN_LABEL
+from simsbot.lumi import tokens_cost
 
 log = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 150  # namerno malo: odgovori se izgovaraju naglas, kratki su
-# Haiku 5.5, $ po milion tokena (ulaz, izlaz); kes: citanje 0.1, upis 1.25 cene ulaza.
-PRICE_PER_MTOK = (0.10, 0.50)
-CACHE_READ_FACTOR = 0.1
-CACHE_WRITE_FACTOR = 1.25
 
 
 class Brain:
@@ -135,11 +132,9 @@ class Brain:
             log.exception("Poziv nije upisan u log.")
 
     def usage_summary(self) -> str:
-        """Gruba procena troska po cenovniku Haiku 5.5 ($0,10 / $0,50 po M tokena), sa kesom."""
-        price_in, price_out = PRICE_PER_MTOK
-        cost = (self.input_tokens * price_in + self.output_tokens * price_out
-                + self.cache_read_tokens * price_in * CACHE_READ_FACTOR
-                + self.cache_write_tokens * price_in * CACHE_WRITE_FACTOR) / 1e6
+        """Gruba procena troska po cenovniku modela (Haiku 5.5: $0,10 / $0,50 po M tokena), sa kesom."""
+        cost = tokens_cost(self.model, self.input_tokens, self.output_tokens,
+                           self.cache_read_tokens, self.cache_write_tokens)
         return (
             f"{self.calls} poziva, "
             f"{self.input_tokens} ulaznih + {self.output_tokens} izlaznih tokena "

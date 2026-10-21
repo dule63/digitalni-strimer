@@ -140,8 +140,11 @@ def summary(state: dict) -> str:
 SAY_SHORT_WORDS = 12  # koliko reci LUMI sme da kaze (vidi opis polja say u LumiTurn)
 
 
-def run_summary(records: list[dict], player: LumiPlayer) -> list[str]:
-    """Sazetak probe: poziva, prosecan ulaz/izlaz, kes, cena, razumljivi i kratki odgovori."""
+def run_summary(records: list[dict], player: LumiPlayer, failures: int = 0) -> list[str]:
+    """Sazetak probe: poziva, prosecan ulaz/izlaz, kes, cena, razumljivi i kratki odgovori.
+
+    Poziv koji je pao (mreza, nerazumljiv ili odbijen odgovor) racuna se kao nerazumljiv.
+    """
     calls = len(records)
     if not calls:
         return ["Nijedan poziv nije uspeo."]
@@ -153,7 +156,7 @@ def run_summary(records: list[dict], player: LumiPlayer) -> list[str]:
         f"{sum(r['tokens'][1] for r in records) / calls:.0f} izlaznih tokena",
         f"Kes procitano ukupno: {player.cache_read_tokens} tokena (upisano {player.cache_write_tokens})",
         f"Trosak probe: ~${player.cost():.4f}",
-        f"Razumljivih odgovora: {100 * len(understood) / calls:.0f}%",
+        f"Razumljivih odgovora: {100 * len(understood) / (calls + failures):.0f}%",
         f"Recenica do {SAY_SHORT_WORDS} reci: {100 * len(short) / max(len(understood), 1):.0f}%",
     ]
 
@@ -189,7 +192,10 @@ def main() -> int:
             continue
         state, shown, why, notes, happened = prepare(scenario, states)
         prompt = build_turn_prompt(state, shown, [], strings, why, notes, happened)
-        result = player._call(player.persona.text(), prompt, shown, state.get("time"))
+        try:
+            result = player._call(player.persona.text(), prompt, shown, state.get("time"))
+        except Exception as exc:  # jedan los odgovor ne sme da obori celu probu
+            result = {"retry": f"{type(exc).__name__}: {exc}"}
         print(f"\n[{number}] {scenario['title']}")
         print(f"    {summary(state)}")
         print(f"    Zasto je na potezu: {why}")
@@ -223,7 +229,7 @@ def main() -> int:
             option = shown[n - 1]
             print(f"    Radnja {order}: {option.get('text') or option_text(option, strings)}")
     print()
-    for line in run_summary(records, player):
+    for line in run_summary(records, player, failures):
         print(line)
     if failures:
         print(f"Gresaka (bez odgovora): {failures}")

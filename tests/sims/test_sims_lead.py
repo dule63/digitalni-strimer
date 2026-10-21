@@ -213,6 +213,9 @@ class FakeMessages:
 brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
 moment = brain._moment(state(options=messy), ["sim-stand"], [], False, 1000.0)
 check("_moment salje ociscen spisak", ids(moment.shown), ["1:10", "20:1", "21:2", "22:2", "3:30"])
+junk_food = {"id": "2:99", "action": "fridge GrabSnack", "object": "Object Spawner 3", "text": "Grab a Snack (placeholder)", "distance": 1.0}
+moment = brain._moment(state(needs={"hunger": 8}, options=[TV, junk_food]), ["sim-stand"], [], False, 1000.0)
+check("opasnost: cistka ne prazni spisak, ostaje onaj iz igre", (moment.must, ids(moment.shown)), (True, ["2:99"]))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

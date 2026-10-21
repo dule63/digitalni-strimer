@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from config import REPO_ROOT
 from persona import Persona
@@ -40,11 +40,25 @@ ERROR_BACKOFF_SECONDS = 30.0
 FATAL_BACKOFF_SECONDS = 60.0
 COST_REPORT_EVERY = 25  # ispis troska na svakih N poteza
 
-# Haiku 5.5, $ po milion tokena (ulaz, izlaz).
-PRICE_PER_MTOK = (0.10, 0.50)
-# Kes: citanje kosta 0.1 cene ulaza, upis u kes 1.25 cene ulaza.
+# $ po milion tokena (ulaz, izlaz) za modele koje koristimo i poredimo.
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-haiku-4-5": (1.00, 5.00)}
+PRICE_PER_MTOK = PRICES["claude-haiku-5-5"]  # nepoznat model se racuna kao Haiku 5.5
+# Kes (isti faktori za oba Haiku-a): citanje kosta 0.1 cene ulaza, upis u kes 1.25 cene ulaza.
 CACHE_READ_FACTOR = 0.1
 CACHE_WRITE_FACTOR = 1.25
+
+
+def price_for(model: str) -> tuple[float, float]:
+    """Cena (ulaz, izlaz) po milion tokena za dati model."""
+    return PRICES.get(model, PRICE_PER_MTOK)
+
+
+def tokens_cost(model: str, tokens_in: int, tokens_out: int, cache_read: int = 0, cache_write: int = 0) -> float:
+    """Trosak u dolarima, sa kesom: citanje 0.1, upis 1.25 cene ulaza."""
+    price_in, price_out = price_for(model)
+    return (tokens_in * price_in + tokens_out * price_out
+            + cache_read * price_in * CACHE_READ_FACTOR
+            + cache_write * price_in * CACHE_WRITE_FACTOR) / 1_000_000
 
 
 class LumiTurn(BaseModel):
@@ -121,10 +135,8 @@ class LumiPlayer:
         return self._future is not None
 
     def cost(self) -> float:
-        price_in, price_out = PRICE_PER_MTOK
-        return (self.input_tokens * price_in + self.output_tokens * price_out
-                + self.cache_read_tokens * price_in * CACHE_READ_FACTOR
-                + self.cache_write_tokens * price_in * CACHE_WRITE_FACTOR) / 1_000_000
+        return tokens_cost(self.model, self.input_tokens, self.output_tokens,
+                           self.cache_read_tokens, self.cache_write_tokens)
 
     def can_ask(self, now: float) -> bool:
         if self.client is None or self._future is not None or now < self._not_before:
@@ -151,7 +163,11 @@ class LumiPlayer:
         if self._future is None or not self._future.done():
             return None
         future, self._future = self._future, None
-        result = future.result()
+        try:
+            result = future.result()
+        except Exception as exc:  # nista iz pozadinske niti ne sme da zaglavi LUMI
+            log.exception("LUMI poziv je pao.")
+            result = {"retry": f"{type(exc).__name__}: {exc}"}
         if "fatal" in result:
             self.disabled_reason = result["fatal"]
             self._not_before = now + FATAL_BACKOFF_SECONDS
@@ -170,7 +186,8 @@ class LumiPlayer:
         self.cache_write_tokens += result["usage"][3]
         if self.calls % COST_REPORT_EVERY == 0:
             messages.append(f"LUMI trosak: {self.calls} poteza, {self.input_tokens} + {self.output_tokens} "
-                            f"tokena, ~${self.cost():.2f}")
+                            f"tokena (kes: {self.cache_read_tokens} procitano, {self.cache_write_tokens} upisano), "
+                            f"~${self.cost():.2f}")
         if result["stop_reason"] == "refusal":
             self._not_before = now + ERROR_BACKOFF_SECONDS
             messages.append(f"LUMI je odbila ovaj potez (refusal) - nova proba za {ERROR_BACKOFF_SECONDS:.0f} s.")
@@ -199,6 +216,8 @@ class LumiPlayer:
             return {"fatal": f"{type(exc).__name__}: {getattr(exc, 'message', exc)}"}
         except anthropic.APIError as exc:  # 429, 5xx, mreza, timeout - probaj kasnije
             return {"retry": f"{type(exc).__name__}: {getattr(exc, 'message', exc)}"}
+        except ValidationError as exc:  # odbijen odgovor sa tekstom ili JSON presecen na MAX_TOKENS
+            return {"retry": f"nerazumljiv ili odbijen odgovor ({exc.error_count()} greska u formatu)"}
         return {
             "turn": response.parsed_output,
             "stop_reason": response.stop_reason,

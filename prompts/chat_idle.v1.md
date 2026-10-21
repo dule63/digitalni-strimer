@@ -7,7 +7,7 @@ Polja (menjaj tekst, ne imena polja; kod ih popunjava):
   $seconds  koliko sekundi je chat tih (ceo broj)
   $move     sta LUMI treba da uradi ovog puta (iz src/idle.py)
 
-Verzija: v1 je tekst preneat iz koda bez izmena. Nova verzija se pravi kao
+Verzija: v1 je tekst prenet iz koda bez izmena. Nova verzija se pravi kao
 kopija u chat_idle.v2.md, pa se u registry.json prebaci pokazivac (vidi README.md).
 Sve ispod prve linije koja pocinje sa tri crtice ide Claude-u.
 

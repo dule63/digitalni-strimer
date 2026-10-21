@@ -8,7 +8,7 @@ Polja (menjaj tekst, ne imena polja; kod ih popunjava):
   $user     ko je pisao
   $text     sta je napisao
 
-Verzija: v1 je tekst preneat iz koda bez izmena. Nova verzija se pravi kao
+Verzija: v1 je tekst prenet iz koda bez izmena. Nova verzija se pravi kao
 kopija u chat_reply.v2.md, pa se u registry.json prebaci pokazivac (vidi README.md).
 Sve ispod prve linije koja pocinje sa tri crtice ide Claude-u.
 

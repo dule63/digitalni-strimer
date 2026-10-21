@@ -12,10 +12,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "src"))
 
-from simsbot.lumi import CACHE_READ_FACTOR, CACHE_WRITE_FACTOR, PRICE_PER_MTOK  # noqa: E402
-
-# $ po milion tokena (ulaz, izlaz) za modele koje poredimo; nepoznat model dobija cenu iz lumi.py.
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-haiku-4-5": (1.00, 5.00)}
+from simsbot.lumi import tokens_cost  # noqa: E402 (cene po modelu su u lumi.py)
 
 
 def load(path: Path) -> dict[int, dict]:
@@ -30,10 +27,7 @@ def load(path: Path) -> dict[int, dict]:
 
 
 def call_cost(record: dict) -> float:
-    price_in, price_out = PRICES.get(record.get("model"), PRICE_PER_MTOK)
-    tokens_in, tokens_out, cache_read, cache_write = record["tokens"]
-    return (tokens_in * price_in + tokens_out * price_out
-            + cache_read * price_in * CACHE_READ_FACTOR + cache_write * price_in * CACHE_WRITE_FACTOR) / 1_000_000
+    return tokens_cost(record.get("model"), *record["tokens"])
 
 
 def first_step(record: dict):
@@ -62,11 +56,13 @@ def compare(first: dict[int, dict], second: dict[int, dict]) -> str:
     if not common:
         return "Nema zajednickih primera."
     a_records, b_records = [first[n] for n in common], [second[n] for n in common]
-    same = sum(1 for a, b in zip(a_records, b_records) if first_step(a) == first_step(b))
+    # Prvi korak se poredi samo kad su oba odgovora razumljiva (bez odgovora nema koraka).
+    pairs = [(a, b) for a, b in zip(a_records, b_records) if a["ok"] and b["ok"]]
+    same = sum(1 for a, b in pairs if first_step(a) == first_step(b))
     a, b = column(a_records), column(b_records)
     lines = [
         f"Zajednickih primera: {len(common)}",
-        f"Isti prvi korak: {same} od {len(common)}",
+        f"Isti prvi korak: {same} od {len(pairs)} poredjenih (oba odgovora razumljiva)",
         "",
         f"{'':<26}{'A':>14}{'B':>14}",
         f"{'model':<26}{a['model']:>14}{b['model']:>14}",

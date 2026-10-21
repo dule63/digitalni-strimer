@@ -6,7 +6,7 @@ Polja (menjaj tekst, ne imena polja; kod ih popunjava):
   $history      poslednje poruke chata, najstarija prva (ili "Chat has been empty so far.")
   $description  sta se desilo (npr. "new follower: kuma")
 
-Verzija: v1 je tekst preneat iz koda bez izmena. Nova verzija se pravi kao
+Verzija: v1 je tekst prenet iz koda bez izmena. Nova verzija se pravi kao
 kopija u chat_event.v2.md, pa se u registry.json prebaci pokazivac (vidi README.md).
 Sve ispod prve linije koja pocinje sa tri crtice ide Claude-u.
 

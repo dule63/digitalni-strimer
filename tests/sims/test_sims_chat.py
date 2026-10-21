@@ -62,6 +62,12 @@ check("brojaci (kes citanje, upis je None = 0)", (brain.calls, brain.input_token
 check("usage_summary", brain.usage_summary(),
       "1 poziva, 1000 ulaznih + 20 izlaznih tokena (kes: 3000 procitano, 0 upisano), ~$0.0001")
 
+old_brain = Brain(api_key="test", model="claude-haiku-4-5")
+old_brain.client = SimpleNamespace(messages=FakeMessages())
+asyncio.run(old_brain.respond("mile", "lumi jel ti se svidja igra?", context))
+# isti tokeni, 10x veca cena: 1000 * 1.00 + 20 * 5.00 + 3000 * 1.00 * 0.1 = 1400 -> $0.0014
+check("usage_summary po ceni svog modela (Haiku 4.5)", old_brain.usage_summary().endswith("~$0.0014"), True)
+
 print("\n== log poziva ==")
 log_dir = Path(tempfile.mkdtemp(prefix="brain-log-"))
 logged = Brain(api_key="test", log_dir=log_dir)
