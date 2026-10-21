@@ -295,6 +295,26 @@ LUMI_DOWN_PAUSE_SECONDS = 60.0
 HOLD_TEXT = "LUMI is not answering, so the game is paused. It resumes when she is back."
 MAX_STEPS = 3
 MAX_OPTIONS_SHOWN = 80    # lista iz igre ima ~50-70 stavki
+
+
+def tidy_options(options: list[dict], strings: GameStrings | None, sim_name: str | None) -> list[dict]:
+    """Spisak bez smeca: nepopunjen tekst igre, 'placeholder', Object Spawner i duplikati.
+
+    Tekst je isti kao u pitanju za LUMI. Od ponovljenog teksta ostaje prva (najbliza);
+    redosled ostalih se ne menja.
+    """
+    kept, seen = [], set()
+    for option in options:
+        text = option.get("text") or option_text(option, strings, sim_name)
+        if "{" in text or "}" in text or "placeholder" in text.lower():
+            continue
+        if "Object Spawner" in text or "Object Spawner" in str(option.get("object", "")):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        kept.append(option)
+    return kept
 # Kad Sim sam nesto zapocne: koliko to mora da traje da bi LUMI bila pitana, i
 # koliko se ceka pre nego sto se za istu radnju pita ponovo.
 OWN_AFTER_SECONDS = 8.0
@@ -461,7 +481,8 @@ class LumiLead:
         if cooking_failed:
             options = [o for o in options if not is_cooking(o)]
         guarded = guard(state, options)
-        shown, notes = guarded.shown[:MAX_OPTIONS_SHOWN], list(guarded.notes)
+        shown = tidy_options(guarded.shown, self.player.strings, name)[:MAX_OPTIONS_SHOWN]
+        notes = list(guarded.notes)
         if cooking_failed:
             notes.insert(0, "Cooking just failed (the ingredients came out and nothing got made), "
                             "so it is off the list for a while.")
