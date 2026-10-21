@@ -5,6 +5,7 @@ Lazni ekran i lazne ruke: nista ne pomera pravi mis, ne kuca i ne cita pravi ekr
     .venv\\Scripts\\python.exe tests\\sims\\test_sims_hands.py
 """
 
+import logging
 import math
 import random
 import struct
@@ -494,6 +495,16 @@ check("uz ivicu: nijedan pomeraj van bounds", inside["ok"], True)
 check("uz ivicu: klik uvek tacno na cilju", inside["end"], True)
 check("uz ivicu: prelet se i dalje desava", inside["over"] > 0, True)
 
+# polazak van bounds: kursor se ne hvata na ivicu u jednom koraku
+backend = Recorder(Clock())
+backend.pos = (1500, 50)
+hands = Hands(backend, random.Random(5))
+hands.bounds = box
+hands.move_to(500, 400, overshoot=False)
+trail = [(1500, 50)] + backend.trail
+check("polazak van bounds: nema skoka na ivicu", max(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(trail, trail[1:])) < 25.0, True)
+check("polazak van bounds: staje tacno na cilju", backend.pos, (500, 400))
+
 # igrac pomeri mis (ili igra izgubi prvi plan) tokom preleta
 seed = next(sd for sd in range(200) if overshot(long_click(sd).trail, long_start, long_target) >= 3)
 trail = long_click(seed).trail
@@ -767,6 +778,26 @@ check("za to vreme nijedan pomeraj", backend.moves, moves_then)
 idle_for(clock, backend, idler, 40.0)
 check("posle mira lutanje nastavlja", backend.moves > moves_then, True)
 
+# kursor vec stoji uz ivicu (izmedju ivice i uvlake): prvi pokret ulazi glatko, bez skoka
+biggest, started = 0.0, 0
+for seed in range(8):
+    for start in ((960, 1190), (30, 540), (1900, 600)):
+        clock, backend, hands, idler, calls = make_idler(seed)
+        backend.pos = start
+        idle_for(clock, backend, idler, 40.0)
+        started += backend.moves > 0
+        trail = [start] + backend.trail
+        biggest = max([biggest] + [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(trail, trail[1:])])
+check("start uz ivicu prozora: ruke se pokrenu", started, 24)
+check("start uz ivicu prozora: najveci korak < 25 px", biggest < 25.0, True)
+
+# kursor van prozora igre (drugi monitor): ruke ga ne diraju
+for start in ((2500, 500), (-300, 400), (960, 1250)):
+    clock, backend, hands, idler, calls = make_idler(2)
+    backend.pos = start
+    waits = idle_for(clock, backend, idler, 60.0)
+    check("kursor van prozora %s: nijedan pomeraj" % (start,), (backend.moves, calls, set(waits)), (0, [], {0.5}))
+
 print("\n== jedna nit za ruke ==")
 worker = windows.HandsWorker()
 done = threading.Event()
@@ -825,11 +856,24 @@ def failing_idle():
     raise ValueError("lutanje puklo")
 
 
+class Collect(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+collected = Collect()
+windows.log.addHandler(collected)
 worker = windows.HandsWorker(idle=failing_idle)
-time.sleep(0.2)
+time.sleep(0.3)
 worker.submit(lambda: "radi", lambda result, error: (got.append((result, error)), finished.set()))
 finished.wait(5)
 check("greska u lutanju ne gasi nit", (len(calls_failing) >= 1, got[-1]), (True, ("radi", None)))
+check("ista greska u lutanju se javlja jednom", (len(calls_failing) >= 3, len(collected.records)), (True, 1))
+windows.log.removeHandler(collected)
 windows.IDLE_FIRST_WAIT = 1.0
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))

@@ -20,16 +20,16 @@ Zatim u igri: klikni frizider pa "Cook...", ili u konzoli (Ctrl+Shift+C):
 
 i ne diraj mis dok se prozor ne zatvori. Ctrl+C gasi probu; mod se tada vraca na staro.
 
+    .venv\\Scripts\\python.exe scripts\\hands_probe.py look
+
+samo uslika igru i procita tekst (5 s posle pokretanja - prebaci se u igru).
+
 Kako se R2.0 (zivi kursor) proverava u igri: pokreni probu, prebaci se u igru i
 ne diraj mis. Kursor luta: na 5-15 s lagano ode na novo mesto (blizu, ka simu,
 potrebama ili satu) i blago drhti u mestu; nikad ne klikce. "Cook..." se i dalje
 resava, a lutanje i prozor se nikad ne preklapaju (isti radnik). Pomeri mis -
 ruke stanu ("Ruke stoje: igrac koristi mis" u logu), a posle 10 s mira nastave
-("Ruke nastavljaju posle 10 s mira"). --no-idle iskljucuje lutanje.
-
-    .venv\\Scripts\\python.exe scripts\\hands_probe.py look
-
-samo uslika igru i procita tekst (5 s posle pokretanja - prebaci se u igru).
+("Ruke nastavljaju posle 10 s mira"). Opcija --no-idle iskljucuje lutanje.
 """
 
 import argparse
@@ -117,6 +117,12 @@ class Probe:
             self._area_cache = (now, rect)
         return rect
 
+    def _job_done(self, result, error) -> None:
+        if error is not None:  # _run se pokvario pre svog try: bez ovoga _busy ostaje True
+            log.error("Posao ruku nije uspeo", exc_info=error)
+            with self._lock:
+                self._busy = False
+
     def _on_player(self, paused: bool) -> None:
         if paused:
             log.info("Ruke stoje: igrac koristi mis")
@@ -144,7 +150,7 @@ class Probe:
                 start = window
             command, self._command = self._command, None
         if start is not None:
-            self.worker.submit(lambda: self._run(start), lambda result, error: None)
+            self.worker.submit(lambda: self._run(start), self._job_done)
         reply = {"ok": True, "action": None, "want_options": False, "windows": True}
         if command:
             reply["window"] = command

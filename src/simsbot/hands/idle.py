@@ -65,18 +65,24 @@ class Idler:
             self._scheduled = False
             return NOT_READY_SECONDS
         backend = self.hands.backend
+        cursor = backend.cursor()
+        if not area.contains(*cursor):  # kursor je ostao na drugom monitoru: ruke ga ne hvataju
+            self._scheduled = False
+            return NOT_READY_SECONDS
         now = backend.now()
         if not self._scheduled:
             self._schedule(now)
         # Ruke ne smeju iz uvucenog prozora ni usput (putanja je kriva, drhtanje je sa strane).
+        # Ako kursor vec stoji izmedju ivice i uvlake, putanja sme u ceo prozor, pa ulazi glatko.
         inset = _inset(area)
-        saved, self.hands.bounds = self.hands.bounds, inset
+        work = inset if inset.contains(*cursor) else area
+        saved, self.hands.bounds = self.hands.bounds, work
         try:
             if now >= self._next_move:
                 self.hands.move_to(*self._wander_target(area, inset), slowness=self.rng.uniform(*SLOWNESS), overshoot=False)
                 self._schedule(backend.now())
             elif now >= self._next_tremble:
-                self.hands.move_to(*self._tremble_target(inset))
+                self.hands.move_to(*self._tremble_target(work), overshoot=False)
                 self._schedule(backend.now(), move=False)
         except HandsStopped:
             self._scheduled = False
@@ -85,7 +91,7 @@ class Idler:
             self.hands.bounds = saved
         return max(0.05, min(self._next_move, self._next_tremble) - backend.now())
 
-    def _tremble_target(self, inset: Rect) -> tuple[int, int]:
+    def _tremble_target(self, work: Rect) -> tuple[int, int]:
         """Celobrojni pomeraj od trenutnog mesta, TREMBLE_PX px (kad ostane u prozoru)."""
         cx, cy = self.hands.backend.cursor()
         low, high = TREMBLE_PX
@@ -93,7 +99,7 @@ class Idler:
         offsets = [(dx, dy) for dx in range(-reach, reach + 1) for dy in range(-reach, reach + 1)
                    if low <= math.hypot(dx, dy) <= high]
         dx, dy = self.rng.choice(offsets)
-        return _into(inset, cx + dx, cy + dy)
+        return _into(work, cx + dx, cy + dy)
 
     def _wander_target(self, area: Rect, inset: Rect) -> tuple[int, int]:
         names = list(ZONES)

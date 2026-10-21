@@ -338,14 +338,17 @@ class Hands:
                            target[1] + uy * beyond + ux * aside, OVERSHOOT_EDGE_PX)
 
     def _travel(self, end: tuple[int, int], slowness: float) -> None:
-        """Jedna putanja od trenutnog mesta kursora do end; sve tacke ostaju u bounds."""
-        path = mouse_path(self.backend.cursor(), end, self.rng, slowness=slowness)
+        """Jedna putanja od trenutnog mesta kursora do end; sve tacke ostaju u bounds (ako je polazak u njima)."""
+        start = self.backend.cursor()
+        path = mouse_path(start, end, self.rng, slowness=slowness)
+        # Ako kursor krece spolja (van bounds), ne hvata se na ivicu u jednom koraku.
+        clamp = self.bounds is None or self.bounds.contains(*start)
         for step, (px, py, pause) in enumerate(path):
             self.backend.sleep(pause)
             self._check_cursor()
             if step % FOCUS_CHECK_EVERY_STEPS == 0:
                 self._check_focus()
-            if step < len(path) - 1:  # krajnja tacka je tacno cilj
+            if clamp and step < len(path) - 1:  # krajnja tacka je tacno cilj
                 px, py = self._clamp(px, py)
             self.backend.move(px, py)
             self._at = (px, py)

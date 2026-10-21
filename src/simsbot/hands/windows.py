@@ -11,6 +11,7 @@ nije nadjen, prozor ostao otvoren, igrac uzeo mis), ishod je neuspeh i izbor
 predaje mod - igra nikad ne ostaje zaglavljena.
 """
 
+import logging
 import queue
 import random
 import threading
@@ -32,6 +33,8 @@ MAX_SCROLLS = 14
 # Citanje spiska: koliko se kursor zadrzi na jednom redu.
 HOVER_SECONDS = (0.35, 0.85)
 TYPED_MIN_SCORE = 0.75
+log = logging.getLogger(__name__)
+
 # Radnik ruku: prvo cekanje pre lutanja i najmanje cekanje izmedju koraka lutanja (s).
 IDLE_FIRST_WAIT = 1.0
 IDLE_MIN_WAIT = 0.01
@@ -293,6 +296,7 @@ class HandsWorker:
         self._pending = 0  # samo poslovi; lutanje se ne racuna
         self._lock = threading.Lock()
         self._idle = idle
+        self._idle_errors: set[type] = set()
         self._wait = IDLE_FIRST_WAIT  # koliko do sledeceg koraka lutanja
         self._thread = threading.Thread(target=self._run, name="lumi-hands", daemon=True)
         self._thread.start()
@@ -315,8 +319,12 @@ class HandsWorker:
             except queue.Empty:
                 try:
                     self._wait = max(IDLE_MIN_WAIT, float(self._idle()))
-                except Exception:  # greska u lutanju ne gasi nit
+                except Exception as exc:  # greska u lutanju ne gasi nit
                     self._wait = IDLE_FIRST_WAIT
+                    if type(exc) not in self._idle_errors:  # svaka vrsta greske se javlja jednom
+                        self._idle_errors.add(type(exc))
+                        log.error("Greska u lutanju kursora (%s); nastavlja za %.0f s", type(exc).__name__,
+                                  IDLE_FIRST_WAIT, exc_info=exc)
         return self._jobs.get()
 
     def _run(self) -> None:
