@@ -18,8 +18,8 @@ tastaturom, da igra vidi isto što i kad igra čovek. Etapa 1 su prozori koji is
 (spiskovi, polja za tekst, dugmići), etapa 2 obične radnje (klik na predmet, kružni
 meni). Proba u igri je potvrdila da kursor, klik i čitanje ekrana rade. Dopuna
 2026-10-21: na ruke prelazi sve što igrač radi mišem (predmeti, druženje,
-otkazivanje, brzina, telefon), a kursor dobija živ izgled (drhtanje, prelet,
-lutanje) — vidi „Ruke za sve" niže. Posle toga
+otkazivanje, brzina, telefon), a kursor dobija živ izgled (prelet, mirno čekanje
+sa retkim pokretom; izmena 2026-10-22: bez drhtanja) — vidi „Ruke za sve" niže. Posle toga
 slede glas i avatar (spajanje sa `src/main.py`). Istraživanje mogućnosti:
 `docs/sims-mogucnosti.md`.
 ---
@@ -269,7 +269,8 @@ uključeno „Capture Cursor".
 Odluka 2026-10-21: osim prozora koji iskaču, igra se trenutno igra preko API-ja —
 mod ubaci radnju Simu, a kursor stoji. Gledalac to primeti. Zato **sve što igrač
 radi mišem rade ruke**, a mod ostaje samo rezerva. Kursor uz to mora da izgleda kao
-ruka čoveka: blago drhti, ponekad preleti cilj, a dok se čeka lagano luta.
+ruka čoveka: putanja je glatka, ponekad preleti cilj, a dok se čeka stoji mirno
+(izmena 2026-10-22 posle probe u igri: bez drhtanja).
 
 **Cilj (kako znamo da je gotovo):** jedan dan u igri u kom gledalac vidi da se
 svaka radnja desi klikom — kursor ode do predmeta, otvori se kružni meni, klik na
@@ -290,7 +291,7 @@ izvrši); igra koja stoji jer ruke čekaju.
 |---|---|
 | Šta mora da se vidi | **Pravi klikovi za sve.** Igra radnju dobija od miša; mod uskače samo kad ruke ne uspeju. |
 | Kako ruke nađu predmet | **Mod pomeri kameru** na predmet (kao kad igrač klikne na portret), kursor ode na sredinu i klikne; mod javi šta je pogođeno i ruke isprave. |
-| Kursor dok se čeka | **Blago luta i drhti**: povremeno odluta, pređe preko Sima ili potreba i sata, ništa ne klikne. |
+| Kursor dok se čeka | ~~Blago luta i drhti.~~ **Izmena 2026-10-22 posle probe u igri** (korisnik: „random se treska i pomalo pomera"): **stoji potpuno mirno**, bez drhtanja i pomeranja u mestu; na svakih 20–60 s jedan miran pokret sa razlogom (do Sima, do potrebe koja opada ili do sata) i tamo ostane. Ništa ne klikne. |
 | Ljudske greške | **Preleti pa ispravi**: ponekad pređe malo preko cilja ili stane pored, pa se vrati. Klik uvek ide na pravo mesto. |
 | Šta još prelazi na ruke | **Sve četiri grupe**: brzina i pauza igre, druženje sa Simovima, otkazivanje radnji, telefon i meniji (veštine, karijera). |
 | Redosled | **Prvo živ kursor, pa klikovi**; korak 2 iz etape 1 (LUMI čita prozor) ulazi tamo gde se poklopi. |
@@ -301,22 +302,25 @@ izvrši); igra koja stoji jer ruke čekaju.
 #### Kako radi
 
 **Živ kursor** (`src/simsbot/hands/input.py`)
-- *Drhtanje:* na putanju se dodaje sitno, glatko odstupanje (šum, ne nasumičan skok
-  svake tačke), do ~2 px dok se kursor kreće i ~1–3 px dok stoji. Ruke posle svakog
-  svog pomeraja pamte gde su, pa sopstveno drhtanje ne sme da izgleda kao „igrač je
-  pomerio miš" (današnja granica `CURSOR_TOLERANCE = 6`).
+- *Bez drhtanja:* putanja je glatka kriva (izmena 2026-10-22 posle probe u igri;
+  prvobitno je dodavano sitno odstupanje do ~2 px, što je u igri izgledalo kao
+  treskanje). Ruke i dalje posle svakog svog pomeraja pamte gde su
+  (`CURSOR_TOLERANCE = 6`), da bi tuđi pomeraj miša prepoznali.
 - *Prelet:* kod dužih pokreta (npr. preko ~300 px) u oko trećini slučajeva kursor
   stane 5–25 px iza ili pored cilja, zastane 80–200 ms i kratkim drugim pokretom
   dođe na cilj. Klik se šalje tek kad je kursor na cilju.
-- *Lutanje:* dok nema posla, na svakih ~5–15 s kursor napravi kratak, spor pokret:
-  malo pomeranje u mestu, prelazak preko aktivnog Sima, preko potreba ili sata u
-  interfejsu. Lutanje se odmah prekida kad stigne posao.
+- *Mirno čekanje:* dok nema posla, kursor **stoji potpuno mirno** (nema drhtanja ni
+  sitnog pomeranja u mestu). Na svakih 20–60 s (nasumično) napravi jedan miran,
+  spor pokret (1,4–2 puta sporiji, bez preleta) sa razlogom: do Sima (težina 0,5),
+  do potrebe koja opada (0,3) ili do sata (0,2), i tamo ostane do sledećeg pokreta.
+  Pokret je uvek bar 20 px. Izmena 2026-10-22 posle probe u igri.
 - Lutanje drži razmak od ivica ekrana (~60 px), jer igra pomera kameru kad je kursor
-  uz ivicu, i nikad ne klikne, ne skroluje i ne pritiska taster.
+  uz ivicu, i nikad ne klikne, ne skroluje i ne pritiska taster. Kursor van prozora
+  igre se ne dira.
 
 **Igrač i ruke**
 - Ista provera kao danas (kursor nije tamo gde su ga ruke ostavile), ali radi i
-  dok kursor luta.
+  dok kursor čeka.
 - Kad igrač pomeri miš: tekući posao staje, a radnju završava mod. Ruke zatim
   čekaju 10 s bez pomeranja miša, uz igru u prvom planu, pa nastavljaju (lutanje i
   sledeći poslovi). `lumi.pause` ih i dalje gasi potpuno.
@@ -371,7 +375,7 @@ Svaki korak se završava probom u igri, pa commitom.
 
 | Korak | Šta | Gotovo kad |
 |---|---|---|
-| **R2.0** | Živ kursor: drhtanje, prelet, lutanje, nastavak posle 10 s | u igri, kursor između poslova luta i drhti; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave — napisano i testirano, čeka probu u igri (`hands_probe.py`) |
+| **R2.0** | Živ kursor: prelet, mirno čekanje sa pokretom na 20–60 s, nastavak posle 10 s (izmena 2026-10-22: bez drhtanja) | u igri, kursor između poslova stoji mirno i povremeno ode do Sima, potrebe ili sata; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave — napisano i testirano, čeka probu u igri (`hands_probe.py`) |
 | **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde |
 | **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju |
 | **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |

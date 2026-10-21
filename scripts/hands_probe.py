@@ -25,11 +25,12 @@ i ne diraj mis dok se prozor ne zatvori. Ctrl+C gasi probu; mod se tada vraca na
 samo uslika igru i procita tekst (5 s posle pokretanja - prebaci se u igru).
 
 Kako se R2.0 (zivi kursor) proverava u igri: pokreni probu, prebaci se u igru i
-ne diraj mis. Kursor luta: na 5-15 s lagano ode na novo mesto (blizu, ka simu,
-potrebama ili satu) i blago drhti u mestu; nikad ne klikce. "Cook..." se i dalje
+ne diraj mis. Kursor stoji potpuno mirno (bez drhtanja i sitnog
+pomeranja); na 20-60 s jedan miran pokret ka simu, potrebama ili satu, i tamo
+ostane; nikad ne klikce (izmena 2026-10-22 posle probe u igri). "Cook..." se i dalje
 resava, a lutanje i prozor se nikad ne preklapaju (isti radnik). Pomeri mis -
 ruke stanu ("Ruke stoje: igrac koristi mis" u logu), a posle 10 s mira nastave
-("Ruke nastavljaju posle 10 s mira"). Opcija --no-idle iskljucuje lutanje.
+("Ruke nastavljaju posle 10 s mira"). Opcija --no-idle iskljucuje i taj retki pokret.
 """
 
 import argparse
