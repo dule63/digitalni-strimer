@@ -45,3 +45,4 @@ sta je menjano, kako je bilo pre i posle, i kada se vraca na staru verziju.
 | chat_idle | v1 | 2026-10-21 | - | - | tekst prenet iz koda bez izmena | - | - |
 | chat_event | v1 | 2026-10-21 | - | - | tekst prenet iz koda bez izmena | - | - |
 | sims_turn | v1 | 2026-10-21 | - | - | tekst prenet iz koda bez izmena | - | - |
+| sims_window | v1 | 2026-10-22 | LUMI nije videla prozore (mod je birao nasumicno) | jedna kratka recenica + broj po prozoru, isti kesirani sistem | nov sablon | - | - |

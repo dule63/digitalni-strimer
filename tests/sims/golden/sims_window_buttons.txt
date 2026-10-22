@@ -1,0 +1,8 @@
+Your Sim: Andrew Lewandowski. Time in game: 14:05, day 2. Needs: hunger 60, energy 70, fun 50, social 0, hygiene 80, bladder 90.
+
+A window popped up in the game: "Teen HighSchool Event". It says: "Your teacher asks if you want to join the school play."
+The buttons:
+1. Join the play
+2. Not this time
+
+Pick one button by its number. Say one short line about what is on offer, then give the number.

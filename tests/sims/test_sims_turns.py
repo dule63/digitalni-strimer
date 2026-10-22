@@ -21,7 +21,7 @@ from pydantic import ValidationError  # noqa: E402
 import sims_bot  # noqa: E402
 from simsbot import lumi  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
-from simsbot.lumi import LumiPlayer, LumiTurn  # noqa: E402
+from simsbot.lumi import LumiPick, LumiPlayer, LumiTurn  # noqa: E402
 
 ok = True
 
@@ -45,12 +45,16 @@ class FakeMessages:
         self.error = None
         self.stop_reason = "end_turn"
         self.cache_read, self.cache_write = 1500, 0
+        self.pick = LumiPick(say="Mac and cheese, obviously.", choice=2, text="")
 
     def parse(self, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
-        turn = None if self.stop_reason == "refusal" else LumiTurn(say=self.say, steps=list(self.steps))
+        if kwargs["output_format"] is LumiPick:
+            turn = None if self.stop_reason == "refusal" else self.pick
+        else:
+            turn = None if self.stop_reason == "refusal" else LumiTurn(say=self.say, steps=list(self.steps))
         return SimpleNamespace(parsed_output=turn, stop_reason=self.stop_reason,
                                usage=SimpleNamespace(input_tokens=2000, output_tokens=30,
                                                      cache_read_input_tokens=self.cache_read,
@@ -466,6 +470,41 @@ check("najvise 2 pitanja na sat", len(fake.calls), 2)
 check("ispis troska (sa kesom)", any(m.startswith("LUMI trosak: 2 poteza, 4000 + 60 tokena (kes: 3000 procitano, 0 upisano), ~$0.00")
                                        for m in all_msgs), True)
 lumi.MAX_CALLS_PER_HOUR, lumi.COST_REPORT_EVERY = 240, 25
+
+print("\n== prozor igre: poseban poziv, isti kesirani sistem ==")
+window_log = Path(tempfile.mkdtemp(prefix="lumi-window-"))
+brain, fake = make(window_log)
+player = brain.player
+brain.decide(state())  # potez je upravo pitan
+wait(brain)
+check("potez je pitan sad: za potez jos ne, za prozor da", (player.can_ask(NOW[0]), player.can_ask_window(NOW[0])), (False, True))
+player.ask_window("window prompt", [], ["14:05", 2], NOW[0])
+check("dok prozor ceka, drugi prozor ne", player.can_ask_window(NOW[0]), False)
+futures.wait([player._window_future], timeout=5)
+picked = player.take_window(NOW[0] + 2, [])
+call = fake.calls[-1]
+check("format i duzina odgovora", (call["output_format"].__name__, call["max_tokens"], call["thinking"]),
+      ("LumiPick", 150, {"type": "disabled"}))
+check("isti sistemski blok kao potez, sa kesom", (call["system"] == fake.calls[0]["system"], call["system"][0]["cache_control"]),
+      (True, {"type": "ephemeral"}))
+check("poruka je pitanje o prozoru", call["messages"], [{"role": "user", "content": "window prompt"}])
+check("odgovor je LumiPick", (type(picked["turn"]).__name__, picked["turn"].choice, picked["turn"].say),
+      ("LumiPick", 2, "Mac and cheese, obviously."))
+check("tokeni se broje kao i za potez", (player.calls, player.input_tokens, player.cache_read_tokens), (1, 2000, 1500))
+check("pitanje za potez je jos otvoreno, prozor je preuzet", (player.waiting, player.can_ask_window(NOW[0])), (True, True))
+player.log_turn(picked, "window", "Mac and cheese, obviously.", ["Mac and Cheese"], None)
+entry = json.loads(next(window_log.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
+check("u logu je broj kao korak", (entry["kind"], entry["steps"], entry["did"]), ("window", [2], ["Mac and Cheese"]))
+player.ask_window("late", [], None, NOW[0])
+futures.wait([player._window_future], timeout=5)
+check("odgovor za prozor stariji od 10 s se baca", player.take_window(NOW[0] + 11, []), {"failed": "zakasnio"})
+fake.error = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+player.ask_window("down", [], None, NOW[0])
+futures.wait([player._window_future], timeout=5)
+failed = player.take_window(NOW[0], [])
+check("greska mreze: failed + down", (failed.get("down"), "failed" in failed), (True, True))
+check("posle greske prozor ceka pauzu", player.can_ask_window(NOW[0] + 10), False)
+check("pauza prolazi", player.can_ask_window(NOW[0] + 31), True)
 
 print("\n== bot salje modu njen potez ==")
 bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
