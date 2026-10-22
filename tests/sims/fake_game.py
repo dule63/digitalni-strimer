@@ -685,7 +685,8 @@ def category(guid, name_key, parent=None, special=None):
 FRIENDLY = category(7001, 0x7001)
 JOKES = category(7002, 0x7002, parent=FRIENDLY)
 MORE = category(7003, 0x7003, special=SpecialCategory.MORE_CATEGORY)
-CATEGORIES = {c.guid64: c for c in (FRIENDLY, JOKES, MORE)}
+HAVE_SNACK = category(7004, 0x7004)
+CATEGORIES = {c.guid64: c for c in (FRIENDLY, JOKES, MORE, HAVE_SNACK)}
 MANAGERS = {Types.STATISTIC: STATS, Types.INTERACTION: AFFORDANCES, Types.RECIPE: RECIPES,
             Types.PIE_MENU_CATEGORY: CATEGORIES}
 
@@ -710,7 +711,7 @@ def _camera_update(sim_id, target_position, camera_position, follow_mode):
 module("camera", focus_on_object=_focus_on_object, focus_on_position=_focus_on_position,
        update=_camera_update)
 
-# Stavke menija frizidera: (id stavke, kljuc imena, kategorija, radnja, tekst zabrane)
+# Stavke menija frizidera: (id stavke, kljuc imena, kategorija, radnja, tekst zabrane[, izabrane stavke podmenija])
 PICKER_AFF = aff("fridge_ChooseRecipe_Picker", 5006, base=PickerSuperInteraction)
 MENU_SPEC = [
     (11, 0x6001, 0, FRIDGE._super_affordances[0], None),            # Grab Snack: sigurna
@@ -718,6 +719,9 @@ MENU_SPEC = [
     (13, 0x6003, 7003, FRIDGE._super_affordances[2], None),         # debug: nesigurna (More Choices)
     (14, 0x6004, 0, PICKER_AFF, None),                              # prozor za izbor: nesigurna
     (15, 0x6005, 7001, FRIDGE._super_affordances[0], loc(0x6666)),  # zabranjena: nesigurna
+    # uzina iz podmenija "Have a Snack" - isti AOP-ovi kao u snack_menu (Chips = 9001, Fruit = 9002)
+    (21, 0x6011, 7004, FRIDGE._super_affordances[3], None, (9001,)),
+    (22, 0x6012, 7004, FRIDGE._super_affordances[3], None, (9002,)),
 ]
 MENU_ITEMS_FAIL = False  # True: poruka menija baca gresku kad se cita 'items'
 PICKS = []               # sta je _get_targets_from_pick dobio: (id mete, ime tipa)
@@ -726,7 +730,8 @@ INTERACTABLE = []        # sta je _send_interactable_message dobio: (id mete, is
 
 class ChoiceMenu:
     def __init__(self, target):
-        self.menu_items = {spec[0]: types.SimpleNamespace(aop=FakeAOP(spec[3], target)) for spec in MENU_SPEC}
+        self.menu_items = {spec[0]: types.SimpleNamespace(aop=FakeAOP(spec[3], target, spec[5] if len(spec) > 5 else ()))
+                           for spec in MENU_SPEC}
 
 
 class PieMenuCreate:
@@ -804,7 +809,7 @@ class Client:
         for spec in MENU_SPEC:
             if spec[0] == choice_id:
                 SIM_INSTANCE.queue.append(QueuedInteraction(spec[3], FRIDGE, InteractionContext.SOURCE_PIE_MENU))
-                return True
+                return TestResult(True)
         return False
 
 

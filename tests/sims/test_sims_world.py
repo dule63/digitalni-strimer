@@ -105,7 +105,7 @@ message = fg.generate_choices(101, OBJECT, 7)
 fg.CLIENT.select_interaction(11, 7)
 CAMERA.update(800, fg.pos(1, 2, 3), fg.pos(4, 5, 6), False)
 check("nijedan dogadjaj", EVENTS, [])
-check("igra je ipak radila svoje", (len(fg.PICKS) - ICM_PICKS_BEFORE, len(message.items), len(fg.INTERACTABLE) > 0), (2, 5, True))
+check("igra je ipak radila svoje", (len(fg.PICKS) - ICM_PICKS_BEFORE, len(message.items), len(fg.INTERACTABLE) > 0), (2, 7, True))
 for item in list(fg.SIM_INSTANCE.queue):
     item.cancel("USER_CANCEL", "ciscenje")
 fg.CANCELLED.clear()
@@ -130,18 +130,19 @@ check("jedan dogadjaj: menu (pick nije dogadjaj)", [e["what"] for e in EVENTS], 
 menu = EVENTS[0]
 check("ref, meta, pick", (menu["ref"], menu["target_id"], menu["target"], menu["pick"]["type"]),
       (7, 101, "fridgeCheap", "PICK_OBJECT"))
-check("broj stavki", (menu["count"], len(menu["items"])), (5, 5))
+check("broj stavki", (menu["count"], len(menu["items"])), (7, 7))
 check("imena kao kljucevi", [i["name"] for i in menu["items"]],
-      [{"key": "0x%08X" % k} for k in (0x6001, 0x6002, 0x6003, 0x6004, 0x6005)])
-check("kategorije stavki (0 = nema)", [i["cat"] for i in menu["items"]], [None, 7002, 7003, None, 7001])
+      [{"key": "0x%08X" % k} for k in (0x6001, 0x6002, 0x6003, 0x6004, 0x6005, 0x6011, 0x6012)])
+check("kategorije stavki (0 = nema)", [i["cat"] for i in menu["items"]], [None, 7002, 7003, None, 7001, 7004, 7004])
 check("radnje", [(i["aff"], i["guid"]) for i in menu["items"]],
       [("fridge_GrabSnack", 5001), ("fridge_Clean", 5002), ("fridge_Debug_Refill", 5003),
-       ("fridge_ChooseRecipe_Picker", 5006), ("fridge_GrabSnack", 5001)])
-check("sigurne: samo obicne", [i["safe"] for i in menu["items"]], [True, True, False, False, False])
-check("zabranjena stavka", [i["disabled"] for i in menu["items"]], [False, False, False, False, True])
+       ("fridge_ChooseRecipe_Picker", 5006), ("fridge_GrabSnack", 5001),
+       ("fridge_GrabSnack_PieMenu", 5004), ("fridge_GrabSnack_PieMenu", 5004)])
+check("sigurne: samo obicne", [i["safe"] for i in menu["items"]], [True, True, False, False, False, True, True])
+check("zabranjena stavka", [i["disabled"] for i in menu["items"]], [False, False, False, False, True, False, False])
 check("redosled i ocena", [(i["id"], i["priority"], i["score"]) for i in menu["items"]][:2], [(11, 3, 11.0), (12, 0, 12.0)])
 cats = menu["categories"]
-check("kategorije: sa roditeljima", sorted(cats), ["7001", "7002", "7003"])
+check("kategorije: sa roditeljima", sorted(cats), ["7001", "7002", "7003", "7004"])
 check("podkategorija ima roditelja", (cats["7002"]["parent"], cats["7001"]["parent"]), ("7001", None))
 check("More Choices je posebna", (cats["7003"]["special"], cats["7001"]["special"]), ("MORE_CATEGORY", None))
 check("ime kategorije", cats["7001"]["name"], {"key": "0x00007001"})
@@ -151,10 +152,10 @@ EVENTS.clear()
 
 print("\n-- izbor i kamera --")
 result = fg.CLIENT.select_interaction(11, 7)
-check("igra je primila izbor", result, True)
+check("igra je primila izbor", bool(result), True)
 select = EVENTS[-1]
 check("select", (select["what"], select["choice_id"], select["ref"], select["ok"], select["result"]),
-      ("select", 11, 7, True, "True"))
+      ("select", 11, 7, True, "TestResult(True)"))
 EVENTS.clear()
 CAMERA.update(800, fg.pos(1, 3, 2), fg.pos(4, 6, 5.123), False)
 check("camera", EVENTS, [{"what": "camera", "target": [1, 2, 3], "camera": [4, 5.12, 6], "follow": False}])
@@ -174,7 +175,7 @@ def boom(event):
 
 
 game_api._WORLD_EVENTS["callback"] = boom
-check("greska callback-a ne dira rezultat", fg.CLIENT.select_interaction(11, 9), True)
+check("greska callback-a ne dira rezultat", bool(fg.CLIENT.select_interaction(11, 9)), True)
 game_api._WORLD_EVENTS["callback"] = EVENTS.append
 for item in list(fg.SIM_INSTANCE.queue):
     item.cancel("USER_CANCEL", "ciscenje")
@@ -449,7 +450,7 @@ check("beleske ukljucene", (T.world_manual, game_api._WORLD_EVENTS["active"]), (
 fg.generate_choices(101, OBJECT, 5)
 fg.CONSOLE.clear()
 fg.REGISTERED["lumi.world"](_connection=1)
-check("lumi.world: broj stavki", any("menu: 5 stavki za fridgeCheap (101), pick PICK_OBJECT" in l for l in fg.CONSOLE), True)
+check("lumi.world: broj stavki", any("menu: 7 stavki za fridgeCheap (101), pick PICK_OBJECT" in l for l in fg.CONSOLE), True)
 check("lumi.world: prva imena kao kljucevi", any("0x00006001, 0x00006002" in l for l in fg.CONSOLE), True)
 check("lumi.world: ceo JSON u logu", '"what": "menu"' in log_text(), True)
 fg.REGISTERED["lumi.world"]("off", _connection=1)
