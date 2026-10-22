@@ -162,6 +162,82 @@ def lumi_window(kind="picker", _connection=None):
     log.info("lumi.window %s", kind)
 
 
+@sims4.commands.Command("lumi.camera", command_type=sims4.commands.CommandType.Live)
+def lumi_camera(kind="me", _connection=None):
+    """Pomera kameru na frizider, krevet, WC, drugog Sima ili na aktivnog Sima (me)."""
+    from . import game_api
+
+    output = sims4.commands.CheatOutput(_connection)
+    kind = str(kind).lower()
+    if kind not in ("fridge", "bed", "toilet", "sim", "me"):
+        output("LUMI: lumi.camera fridge | bed | toilet | sim | me")
+        return
+    try:
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            output("LUMI: nema aktivnog Sima.")
+            return
+        wanted = "self" if kind == "me" else kind
+        target = next((t for t in game_api.world_targets(sim_info) if t["kind"] == wanted), None)
+        if target is None:
+            output("LUMI: nema cilja '%s' na placu." % kind)
+            return
+        ok, how = game_api.focus_camera(target["id"])
+        output("LUMI: kamera na %s (%s) - %s" % (target["name"], target["id"], how) if ok
+               else "LUMI: kamera nije pomerena: %s" % how)
+    except Exception:
+        log.exception("lumi.camera nije uspeo.")
+        output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
+
+
+@sims4.commands.Command("lumi.world", command_type=sims4.commands.CommandType.Live)
+def lumi_world(mode=None, _connection=None):
+    """lumi.world on | off: belezi sta igra radi na klik (hover, meni, izbor); bez argumenta ispise poslednje."""
+    from . import game_api
+    from .ticker import TICKER
+
+    output = sims4.commands.CheatOutput(_connection)
+    mode = str(mode).lower() if mode is not None else None
+    try:
+        if mode == "on":
+            TICKER.world_manual = True
+            game_api.world_recording(True)
+            output("LUMI: beleske sveta ukljucene - klikni na predmet, pa lumi.world.")
+        elif mode == "off":
+            TICKER.world_manual = False
+            if TICKER._world is None:
+                game_api.world_recording(False)
+            output("LUMI: beleske sveta iskljucene.")
+        elif mode is None:
+            _print_world(output, TICKER)
+        else:
+            output("LUMI: lumi.world on | off")
+    except Exception:
+        log.exception("lumi.world nije uspeo.")
+        output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
+
+
+def _print_world(output, ticker):
+    events = list(ticker.world_events)
+    last = [next((e for e in reversed(events) if e.get("what") == what), None) for what in ("hover", "menu", "select")]
+    last = [e for e in last if e is not None]
+    if not last:
+        output("LUMI: jos nema beleski - lumi.world on, pa klikni na predmet.")
+        return
+    for event in last:
+        pick = (event.get("pick") or {}).get("type")
+        if event["what"] == "hover":
+            output("hover: %s (%s), pick %s" % (event.get("target"), event.get("target_id"), pick))
+        elif event["what"] == "menu":
+            names = [(i.get("name") or {}).get("key") or "?" for i in event["items"][:12]]
+            output("menu: %d stavki za %s (%s), pick %s" % (event["count"], event.get("target"),
+                                                          event.get("target_id"), pick))
+            output("  " + ", ".join(names))
+        else:
+            output("select: stavka %s, ok %s" % (event.get("choice_id"), event.get("ok")))
+    log.info("lumi.world %s", json.dumps(last, ensure_ascii=False, default=str))
+
+
 @sims4.commands.Command("lumi.reload", command_type=sims4.commands.CommandType.Live)
 def lumi_reload(_connection=None):
     """Ucitava novu verziju moda (posle build.py --install) bez izlaska iz igre."""

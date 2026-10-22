@@ -8,9 +8,19 @@ brzini 3 minut u igri traje manje od sekunde, pa bi bez toga bot bio zatrpan.
 Prozore igre sa izborom (koji bi zaustavili igru) mod odmah odgovara sam. Uz bot
 sa rukama ('windows') prozor ceka LUMI i ruke; mod pritom cuva njen plan (pogresan
 klik ne pusta igri, sam preda njen izbor) i rok: 20 s, ili odmah kad bot nestane.
+
+Dok igra stoji (pauza) mod kuca botu na 5 s lakim stanjem ('knock'): bez toga bot ne bi znao da
+je mod tu. Odgovor na kucanje mod obradjuje samo za probu sveta i 'reload_mod' - radnje i brzina
+cekaju dok igra ne krene. Bot sa poljem 'world' vodi probu sveta (kamera, klik, kruzni meni):
+mod tada salje lako stanje na 0.5 s, izvrsava numerisane komande ('start', 'focus', 'cancel',
+'end'), belezi dogadjaje kuka i otkazuje samo ono sto je proba pokrenula; kad bota nema 15 s,
+proba se zavrsava sama (igra ostaje pauzirana). 'reload_mod' u odgovoru: mod ucita noviju
+razvojnu kopiju (kao lumi.reload) ako je ima.
 """
 
+import collections
 import json
+import os
 import random
 import sys
 import time
@@ -41,6 +51,16 @@ WINDOW_MAX_SECONDS = 90.0
 WINDOW_BOT_MAX_SECONDS = 20.0
 # lumi.window: prozor se otvara posle ovoliko sekundi, da igrac stigne da zatvori konzolu.
 TEST_WINDOW_DELAY_SECONDS = 5.0
+# Dok igra stoji, mod kuca botu lakim stanjem ('knock') - inace bot ne zna da je mod tu.
+KNOCK_EVERY_SECONDS = 5.0
+# Proba sveta (faza R, R2.1): stanje ide botu na 0.5 s; bez bota 15 s proba se sama zavrsava.
+WORLD_SEND_EVERY_SECONDS = 0.5
+WORLD_IDLE_SECONDS = 15.0
+WORLD_MAX_EVENTS = 40        # poslednjih dogadjaja kuka koje mod pamti
+WORLD_EVENTS_PER_STATE = 20  # najvise dogadjaja u jednom stanju
+WORLD_MAX_STARTED = 20       # najvise radnji koje proba prati kao svoje
+# Kad je ovaj modul ucitan (posle lumi.reload je nov) - razvojna kopija novija od ovoga se ucitava.
+LOADED_AT = time.time()
 
 
 class Ticker:
@@ -67,6 +87,20 @@ class Ticker:
         self._window = None          # otvoren prozor koji ceka odgovor
         self._window_sent = 0.0
         self._answering = False      # odgovor upravo salje mod (ne igrac)
+        self._last_knock = 0.0       # kad je poslednji put kucano (igra stoji)
+        self._knock_logged = False
+        # Proba sveta: None dok nije pocela; inace {"speed_before", "targets", "at_start", "started"}.
+        self._world = None
+        self._world_done = None      # ishod poslednje komande: {"cmd", "do", "ok", "result"}
+        self._world_last_cmd = 0
+        self._world_ack = 0          # bot je primio dogadjaje do ovog broja
+        self._world_seen_at = 0.0    # kad je stigla poslednja komanda/signal bota
+        self._world_sent = 0.0
+        self._world_n = 0
+        self.world_events = collections.deque(maxlen=WORLD_MAX_EVENTS)
+        self.world_manual = False    # lumi.world on: dogadjaji se beleze i bez probe
+        self._reload_due = False
+        self._reload_noted = False
         self._reset_guard()
 
     def _reset_guard(self):
@@ -84,6 +118,7 @@ class Ticker:
         self._scan = self._ready = None
         self._reset_guard()
         _hook_dialogs()  # posle lumi.reload kuka mozda jos ne postoji
+        _hook_world()
         self._timer = game_api.start_repeating_timer(self, self._tick, sim_minutes=1)
         try:
             self._scan_timer = game_api.start_real_time_timer(self, self._scan_tick, SCAN_EVERY_SECONDS)
@@ -145,6 +180,8 @@ class Ticker:
         if window is not None:
             snap["window"] = dict(window["info"], events=list(window["events"]), plan=window.get("plan"),
                                   open_seconds=round(time.monotonic() - window["opened"], 1))
+        if self._world is not None:
+            snap["world"] = self._world_state()
         return snap
 
     def _guard_bot(self, now):
@@ -235,6 +272,12 @@ class Ticker:
             self.test_window = False
 
     def _scan_tick(self):
+        if self._reload_due:
+            self._reload_due = False
+            from . import reload
+
+            reload.reload_all()
+            return
         if not self.enabled:
             return
         if self._test_due is not None and time.monotonic() >= self._test_due[0]:
@@ -246,6 +289,14 @@ class Ticker:
             except Exception:
                 self._window = None
                 log.exception("Otvoren prozor nije obradjen - ostaje igracu.")
+        try:
+            if self._world is not None:
+                self._world_tick(time.monotonic())
+                return
+            if not self._held and self._window is None and game_api.game_speed() == "PAUSED":
+                self._knock(time.monotonic())
+        except Exception:
+            log.exception("Proba sveta ili kucanje nije obradjeno.")
         if self._held:
             try:
                 self._probe()
@@ -283,6 +334,9 @@ class Ticker:
             self._plan_window(reply["window_plan"])
         if reply.get("window"):
             self._window_command(reply["window"])
+        self._world_reply(reply.get("world"))
+        if reply.get("reload_mod"):
+            self._want_reload()
         self._hold_for_lumi(reply.get("hold"))
         self._set_speed(reply.get("speed"))
         actions = reply.get("actions")
@@ -351,6 +405,151 @@ class Ticker:
         self.last_action = {"id": option_id, "label": label, "ok": ok, "result": result}
         return ok, result
 
+
+    # ------------------------------------------------------------ kucanje i osvezavanje
+    def _knock(self, now):
+        """Igra stoji: javi botu da smo tu, i obradi samo njegov nalog za probu sveta ili osvezavanje."""
+        reply = self.bridge.take_reply()
+        if reply:
+            if not self._knock_logged:
+                self._knock_logged = True
+                log.info("Odgovor dok igra stoji - izvrsavam samo proba/reload")
+            self._world_reply(reply.get("world"))
+            if reply.get("reload_mod"):
+                self._want_reload()
+        if now - self._last_knock >= KNOCK_EVERY_SECONDS and now - self._last_sent >= KNOCK_EVERY_SECONDS:
+            self._last_knock = now
+            self.bridge.offer(self._attach(snapshot.light(knock=True)))
+
+    def _want_reload(self):
+        """Bot trazi osvezavanje: ako je razvojna kopija novija od ucitanog koda, ucitaj je."""
+        from . import reload
+
+        folder = reload.dev_folder()
+        stamp = reload._dev_time(folder) if folder is not None and os.path.isdir(folder) else None
+        if stamp is not None and stamp > LOADED_AT + 1.0:
+            self._reload_due = True
+            log.info("reload_mod: nova razvojna kopija - ucitavam")
+        elif not self._reload_noted:
+            self._reload_noted = True
+            log.info("reload_mod: nema novije kopije")
+
+    # ------------------------------------------------------------ proba sveta
+    def on_world_event(self, event):
+        """Kuka je cula nesto (hover, meni, izbor, kamera): zapamti pod rednim brojem."""
+        self._world_n += 1
+        self.world_events.append(dict(event, n=self._world_n))
+
+    def _world_state(self):
+        world = self._world
+        sim_info = game_api.active_sim_info()
+        try:
+            queue = game_api.queue_details(sim_info) if sim_info is not None else []
+        except Exception:
+            queue = []
+            log.exception("Red radnji za probu nije procitan.")
+        events = [e for e in self.world_events if e["n"] > self._world_ack][:WORLD_EVENTS_PER_STATE]
+        return {"active": True, "done": self._world_done, "speed_before": world["speed_before"],
+                "targets": world["targets"], "queue": queue, "started": list(world["started"]),
+                "events": events, "loaded_at": LOADED_AT}
+
+    def _world_reply(self, command):
+        """Nalog bota za probu sveta; svaki numerisani nalog se izvrsava jednom."""
+        if not command:
+            return
+        self._world_seen_at = time.monotonic()
+        self._world_ack = max(self._world_ack, int(command.get("seen") or 0))
+        cmd = int(command.get("cmd") or 0)
+        if cmd <= self._world_last_cmd:
+            return
+        self._world_last_cmd = cmd
+        do = command.get("do")
+        if do == "end":
+            running = self._world is not None
+            self._world_done = {"cmd": cmd, "do": do, "ok": running,
+                                "result": "kraj probe" if running else "proba nije pocela"}
+            self._world_end("kraj probe")
+            return
+        try:
+            ok, result = self._world_run(do, command)
+        except Exception as exc:
+            log.exception("Komanda probe sveta '%s' nije uspela.", do)
+            ok, result = False, "greska: %s" % exc
+        self._world_done = {"cmd": cmd, "do": do, "ok": bool(ok), "result": result}
+
+    def _world_run(self, do, command):
+        if do == "start":
+            if self._world is not None:
+                return True, "vec radi"
+            sim_info = game_api.active_sim_info()
+            if sim_info is None:
+                return False, "nema aktivnog Sima"
+            speed = game_api.pause_game()
+            before = getattr(speed, "name", str(speed)) if speed is not None else "PAUSED"
+            targets = game_api.world_targets(sim_info)
+            at_start = set(row["id"] for row in game_api.queue_details(sim_info))
+            self._world = {"speed_before": before, "targets": targets, "at_start": at_start, "started": []}
+            game_api.world_recording(True)
+            log.info("Proba sveta: pocinje (igra pauzirana, bila %s), ciljeva %d", before, len(targets))
+            return True, "pocelo"
+        if self._world is None:
+            return False, "proba nije pocela"
+        if do == "focus":
+            return game_api.focus_camera(command.get("target"))
+        if do == "cancel":
+            if command.get("id") not in self._world["started"]:
+                return False, "nije pokrenuto u probi"  # mod ne otkazuje tudje radnje
+            sim_info = game_api.active_sim_info()
+            if sim_info is None:
+                return False, "nema aktivnog Sima"
+            return game_api.cancel_interaction(sim_info, command["id"])
+        return False, "nepoznata komanda '%s'" % do
+
+    def _world_tick(self, now):
+        """U probi: primi nalog bota, prati radnje koje je proba pokrenula, salji lako stanje."""
+        if now - self._world_seen_at > WORLD_IDLE_SECONDS:
+            self._world_end("bot nestao")
+            return
+        if now - self._world_sent < WORLD_SEND_EVERY_SECONDS:
+            return
+        self._world_sent = now
+        self._handle_reply(self.bridge.take_reply())
+        world = self._world
+        if world is None:
+            return  # nalog je upravo zavrsio probu
+        sim_info = game_api.active_sim_info()
+        if sim_info is not None:
+            for row in game_api.queue_details(sim_info):
+                if (row["id"] not in world["at_start"] and row["source"] == "pie_menu"
+                        and row["id"] not in world["started"] and len(world["started"]) < WORLD_MAX_STARTED):
+                    world["started"].append(row["id"])
+        self.bridge.offer(self._attach(snapshot.light()))
+
+    def _world_end(self, why):
+        """Kraj probe: otkazi sto je proba pokrenula, kamera na Sima. Igra OSTAJE pauzirana."""
+        world = self._world
+        if world is None:
+            return
+        cancelled = 0
+        sim_info = game_api.active_sim_info()
+        if sim_info is not None:
+            try:
+                waiting = set(row["id"] for row in game_api.queue_details(sim_info))
+                for interaction_id in world["started"]:
+                    if interaction_id in waiting and game_api.cancel_interaction(sim_info, interaction_id)[0]:
+                        cancelled += 1
+                sim = sim_info.get_sim_instance()
+                if sim is not None:
+                    game_api.focus_camera(sim.id)
+            except Exception:
+                log.exception("Kraj probe sveta: ciscenje nije do kraja uspelo.")
+        if not self.world_manual:
+            game_api.world_recording(False)
+        self._world = None
+        snap = self._attach(snapshot.light())
+        snap["world"] = {"active": False, "done": self._world_done, "why": why}
+        self.bridge.offer(snap)
+        log.info("Proba sveta: kraj (%s), otkazano %d", why, cancelled)
 
     # ------------------------------------------------------------ vidljivi prozori
     def _shows_window(self, info):
@@ -558,6 +757,17 @@ def _on_dialog_guard(event):
     return sys.modules[__name__].TICKER.guard_dialog_call(event)
 
 
+def _on_world_event(event):
+    return sys.modules[__name__].TICKER.on_world_event(event)
+
+
+def _hook_world():
+    try:
+        game_api.on_world_events(_on_world_event)
+    except Exception:
+        log.exception("Kuke za probu sveta nisu postavljene - kamera i meni se ne beleze.")
+
+
 def _hook_dialogs():
     try:
         game_api.on_dialog_shown(_on_dialog)
@@ -572,4 +782,5 @@ def _hook_dialogs():
 def install():
     game_api.on_zone_ready(_on_zone_ready)
     _hook_dialogs()
+    _hook_world()
     log.info("Ceka se ucitavanje sejva.")

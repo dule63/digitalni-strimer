@@ -556,5 +556,18 @@ bot.brain.down_since = NOW[0] - 100
 check("LUMI ne odgovara: mod dobija 'hold' sa tekstom obavestenja", bot.on_state({"state": state()}).get("hold"),
       "LUMI is not answering, so the game is paused. It resumes when she is back.")
 
+print("\n== mod kuca dok igra stoji: bez poziva mozga ==")
+decide_calls = []
+real_decide = rules_bot.brain.decide
+rules_bot.brain.decide = lambda s: decide_calls.append(s) or real_decide(s)
+knock = {"state": {"knock": True, "features": ["world", "reload_mod", "knock"], "game_running": True}}
+check("pravila: odgovor na kucanje", rules_bot.on_state(knock), {"ok": True, "action": None, "want_options": False})
+check("pravila: decide nije pozvan", decide_calls, [])
+rules_bot.on_state({"state": state()})
+check("obicno stanje i dalje ide u mozak", len(decide_calls), 1)
+lumi_calls = len(window_fake.calls)
+check("LUMI: isti odgovor", window_bot.on_state(knock), {"ok": True, "action": None, "want_options": False})
+check("LUMI ne trosi poziv na kucanje", len(window_fake.calls), lumi_calls)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

@@ -83,6 +83,9 @@ class SimsBot:
         # LUMI (Claude) razmislja u pozadini, pa njen potez ide u odgovoru na
         # neko od sledecih stanja. Pravila (--brain rules) odgovaraju odmah.
         state = payload.get("state") or {}
+        if state.get("knock"):
+            # Mod kuca dok igra stoji: samo potvrda, LUMI ne trosi pozive.
+            return {"ok": True, "action": None, "want_options": False}
         result, want_options, messages = self.brain.decide(state)
         # Prozori koji iskacu: LUMI bira, ruke klikcu, mod garantuje (poruke idu u isti ispis).
         window_reply = self.windows.on_state(state, messages) if self.windows is not None else {}
