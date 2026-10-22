@@ -7,7 +7,7 @@ stizu, a greska se upise u 'errors' i u log.
 from . import game_api, log
 
 # Sta ovaj mod ume, da bot zna sta sme da trazi (stariji mod ovo polje nema).
-FEATURES = ("world", "reload_mod", "knock")
+FEATURES = ("world", "reload_mod", "knock", "hands_actions")
 
 
 def _field(snap, key, fn, *args):

@@ -16,6 +16,12 @@ mod tada salje lako stanje na 0.5 s, izvrsava numerisane komande ('start', 'focu
 'end'), belezi dogadjaje kuka i otkazuje samo ono sto je proba pokrenula; kad bota nema 15 s,
 proba se zavrsava sama (igra ostaje pauzirana). 'reload_mod' u odgovoru: mod ucita noviju
 razvojnu kopiju (kao lumi.reload) ako je ima.
+
+Radnje rukama (R2.2): grupa radnji sa 'hands' se ne zadaje odmah - mod ceka da bot kursorom klikne na
+predmet i izabere stavku u kruznom meniju. Mod pritom javlja gde je koja radnja ('hands_batch'), cuva
+izbor u meniju (samo LUMI-ina stavka prolazi) i potvrdjuje kad se radnja pojavi u redu od igraca.
+Ako ruke ne stignu (rok 15 s po radnji, 8 s kad je hitno, bot ne javlja 3 s, pozar, bot nestao),
+mod sam zadaje sve sto je preostalo - kao i pre.
 """
 
 import collections
@@ -59,6 +65,12 @@ WORLD_IDLE_SECONDS = 15.0
 WORLD_MAX_EVENTS = 40        # poslednjih dogadjaja kuka koje mod pamti
 WORLD_EVENTS_PER_STATE = 20  # najvise dogadjaja u jednom stanju
 WORLD_MAX_STARTED = 20       # najvise radnji koje proba prati kao svoje
+# Radnje rukama (R2.2): najduze ovoliko po radnji dok ruke rade, pa mod ubacuje sam.
+HANDS_ACTION_MAX_SECONDS = 15.0
+HANDS_SILENT_SECONDS = 3.0      # bot ne javlja (nema 'hands_job') ovoliko - mod preuzima
+HANDS_SEND_EVERY_SECONDS = 0.5  # lako stanje botu dok grupa radnji postoji
+HANDS_OPEN = ("waiting", "focus", "clicking")         # radnja jos nije gotova
+HANDS_EVENTS = ("hover", "menu", "select", "camera")  # dogadjaji kuka koji idu botu (pie_events)
 # Kad je ovaj modul ucitan (posle lumi.reload je nov) - razvojna kopija novija od ovoga se ucitava.
 LOADED_AT = time.time()
 
@@ -101,6 +113,9 @@ class Ticker:
         self.world_manual = False    # lumi.world on: dogadjaji se beleze i bez probe
         self._reload_due = False
         self._reload_noted = False
+        # Grupa radnji za ruke (R2.2): None dok je nema; vidi _hands_begin.
+        self._hands = None
+        self._pie_seen = 0           # bot je primio dogadjaje kuka do ovog broja
         self._reset_guard()
 
     def _reset_guard(self):
@@ -182,6 +197,10 @@ class Ticker:
                                   open_seconds=round(time.monotonic() - window["opened"], 1))
         if self._world is not None:
             snap["world"] = self._world_state()
+        if self._hands is not None:
+            snap["hands_batch"] = self._hands_state()
+            snap["pie_events"] = [e for e in self.world_events if e["n"] > self._pie_seen
+                                  and e.get("what") in HANDS_EVENTS][:WORLD_EVENTS_PER_STATE]
         return snap
 
     def _guard_bot(self, now):
@@ -279,6 +298,8 @@ class Ticker:
             reload.reload_all()
             return
         if not self.enabled:
+            if self._hands is not None:
+                self._hands_drop("lumi.pause")  # igrac preuzima: cuvar izbora ne sme da ostane
             return
         if self._test_due is not None and time.monotonic() >= self._test_due[0]:
             kind, self._test_due = self._test_due[1], None
@@ -289,11 +310,18 @@ class Ticker:
             except Exception:
                 self._window = None
                 log.exception("Otvoren prozor nije obradjen - ostaje igracu.")
+        if self._hands is not None:
+            try:
+                self._hands_tick(time.monotonic())
+            except Exception:
+                log.exception("Grupa radnji za ruke nije obradjena - mod zadaje sve sto je preostalo.")
+                self._hands_abort("greska u modu")
         try:
             if self._world is not None:
                 self._world_tick(time.monotonic())
                 return
-            if not self._held and self._window is None and game_api.game_speed() == "PAUSED":
+            if (not self._held and self._window is None and self._hands is None
+                    and game_api.game_speed() == "PAUSED"):
                 self._knock(time.monotonic())
         except Exception:
             log.exception("Proba sveta ili kucanje nije obradjeno.")
@@ -339,9 +367,16 @@ class Ticker:
             self._want_reload()
         self._hold_for_lumi(reply.get("hold"))
         self._set_speed(reply.get("speed"))
+        try:
+            self._pie_seen = max(self._pie_seen, int(reply.get("pie_seen") or 0))
+        except (TypeError, ValueError):
+            pass
+        if reply.get("hands_job"):
+            self._hands_reply(reply["hands_job"])
         actions = reply.get("actions")
         if actions:
-            self.run_batch(reply.get("batch"), actions)
+            self.run_batch(reply.get("batch"), actions, hands=bool(reply.get("hands")),
+                           max_seconds=reply.get("hands_max_seconds") or HANDS_ACTION_MAX_SECONDS)
             return
         action = reply.get("action")
         if action:
@@ -363,11 +398,17 @@ class Ticker:
         else:
             self.execute(action.get("id", ""), action.get("reason", ""), bool(action.get("interrupt")))
 
-    def run_batch(self, batch, actions):
+    def run_batch(self, batch, actions, hands=False, max_seconds=HANDS_ACTION_MAX_SECONDS):
         """Vise radnji redom - idu u red igre (ikonice gore levo), kao kad ih igrac naklika.
 
         Svaka se proverava i zadaje posebno; ishod svake ide botu u 'last_batch'.
+        Sa hands=True (bot koji klika misem) radnje ne idu odmah u red nego cekaju ruke - vidi _hands_begin.
         """
+        if self._hands is not None:
+            self._hands_flush("nova grupa")  # ne bi trebalo da se desi - LUMI ne pita dok ceka potvrdu
+        if hands and self.bridge.connected is True and self.enabled:
+            self._hands_begin(batch, actions, max_seconds)
+            return
         results = []
         for action in list(actions)[:MAX_BATCH]:
             self._run(action)
@@ -439,6 +480,11 @@ class Ticker:
         """Kuka je cula nesto (hover, meni, izbor, kamera): zapamti pod rednim brojem."""
         self._world_n += 1
         self.world_events.append(dict(event, n=self._world_n))
+        if self._hands is not None:
+            try:
+                self._hands_event(event)
+            except Exception:
+                log.exception("Dogadjaj sveta nije obradjen za ruke.")
 
     def _world_state(self):
         world = self._world
@@ -550,6 +596,269 @@ class Ticker:
         snap["world"] = {"active": False, "done": self._world_done, "why": why}
         self.bridge.offer(snap)
         log.info("Proba sveta: kraj (%s), otkazano %d", why, cancelled)
+
+    # ------------------------------------------------------------ radnje rukama (R2.2)
+    def _hands_begin(self, batch, actions, max_seconds):
+        """Grupa radnji za ruke. Odbijene (nije u listi, nema Sima) dobijaju ishod odmah, kao danas;
+        ostale cekaju kursor jedna po jedna. Radnja bez mete: mod odmah zadaje sam."""
+        now = time.monotonic()
+        sim_info = game_api.active_sim_info()
+        items = []
+        for index, action in enumerate(list(actions)[:MAX_BATCH]):
+            option_id = action.get("id", "")
+            item = {"index": index, "id": option_id, "label": self.offered.get(option_id),
+                    "reason": action.get("reason", ""), "interrupt": bool(action.get("interrupt")),
+                    "status": "waiting", "target": None, "attempt": 0, "step": None, "why": None,
+                    "interaction": None, "ok": False, "result": None, "by": "mod"}
+            if action.get("cancel"):
+                # Prekid (npr. budjenje) ide odmah, kao i pre - ne ceka kursor.
+                item["id"] = "cancel:%s" % action["cancel"]
+                item["ok"], item["result"] = self.cancel(action["cancel"], item["reason"])
+                item["label"], item["status"] = self.last_action["label"], "skipped"
+            elif item["label"] is None:
+                self._hands_reject(item, "radnja nije bila u ponudjenoj listi")
+            elif sim_info is None:
+                self._hands_reject(item, "nema aktivnog Sima")
+            items.append(item)
+        pairs = game_api.hold_pairs([item["id"] for item in items if item["status"] == "waiting"])
+        self._hands = {"batch": batch, "items": items, "max": min(float(max_seconds), HANDS_ACTION_MAX_SECONDS),
+                       "pairs": pairs, "current": 0, "heard": now, "started": now, "tick_at": now, "sent": now}
+        for item in items:
+            if item["status"] != "waiting":
+                continue
+            try:
+                item["target"] = game_api.action_target(item["id"], pairs.get(item["id"]))
+            except Exception:
+                log.exception("Meta radnje %s nije procitana.", item["id"])
+            if item["target"] is None:
+                self._hands_push(item, "nema mete")
+        waiting = sum(1 for item in items if item["status"] == "waiting")
+        if waiting:
+            game_api.world_recording(True)
+            log.info("Ruke: grupa %s - %d radnji ceka kursor", batch, waiting)
+        self._hands_sync(now)
+
+    @staticmethod
+    def _hands_reject(item, why):
+        item["status"], item["result"] = "skipped", why
+        log.info("Radnja %s ODBIJENA: %s%s", item["label"] or item["id"], why,
+                 (" (bot: %s)" % item["reason"]) if item["reason"] else "")
+
+    def _hands_state(self):
+        hands = self._hands
+        keys = ("index", "id", "label", "status", "target", "step", "attempt", "why", "interaction")
+        return {"batch": hands["batch"], "current": hands["current"],
+                "items": [dict((key, item[key]) for key in keys) for item in hands["items"]]}
+
+    def _hands_item(self):
+        """Radnja na kojoj ruke sada rade (prva koja nije gotova), ili None."""
+        hands = self._hands
+        if hands is None:
+            return None
+        for item in hands["items"]:
+            if item["status"] in HANDS_OPEN:
+                return item
+        return None
+
+    def _hands_sync(self, now):
+        """Tekuca radnja; kad se promeni, njeni rokovi krecu iznova. Nema je = kraj grupe."""
+        hands = self._hands
+        item = self._hands_item()
+        if item is None:
+            self._hands_finish()
+            return None
+        if item["index"] != hands["current"]:
+            hands["current"], hands["started"], hands["heard"] = item["index"], now, now
+        return item
+
+    @staticmethod
+    def _hands_guard(item, value):
+        item["guard"] = value
+        game_api.guard_select(value)
+
+    def _hands_want(self, item):
+        game_api.want_menu_item(item["target"]["id"], item["id"], self._hands["pairs"].get(item["id"]))
+
+    def _hands_reply(self, job):
+        """Nalog bota za tekucu radnju: focus (kamera), clicking (trazi se stavka u meniju) ili giveup."""
+        hands = self._hands
+        item = self._hands_item()
+        if hands is None or item is None or job.get("batch") != hands["batch"] or job.get("index") != item["index"]:
+            return
+        hands["heard"] = time.monotonic()
+        do, attempt = job.get("do"), int(job.get("attempt") or 0)
+        if do == "focus":
+            if item.get("focused") != attempt:  # jednom po pokusaju, i kad se nalog ponavlja
+                item.update(focused=attempt, status="focus", step="focus", attempt=attempt, selected_at=None)
+                self._hands_guard(item, None)
+                self._hands_want(item)
+                ok, result = game_api.focus_camera(item["target"]["id"])
+                if not ok:
+                    log.info("Ruke: %s - kamera nije pomerena: %s", item["label"], result)
+        elif do == "clicking":
+            if item["status"] != "clicking" or item["attempt"] != attempt:
+                item.update(status="clicking", step="clicking", attempt=attempt, selected_at=None)
+                self._hands_guard(item, None)  # do menija nema sta da se cuva; meni sam postavlja cuvara
+                self._hands_want(item)
+                sim_info = game_api.active_sim_info()
+                rows = game_api.queue_details(sim_info) if sim_info is not None else []
+                item["queue_before"] = set(row["id"] for row in rows)
+        elif do == "giveup":
+            self._hands_push(item, job.get("why") or "ruke odustale")
+            self._hands_sync(time.monotonic())
+
+    def _hands_event(self, event):
+        """Dogadjaj kuke dok ruke rade: meni dobija cuvara, a izbor LUMI-ine stavke se pamti."""
+        item = self._hands_item()
+        if item is None or item["status"] not in ("focus", "clicking"):
+            return
+        what = event.get("what")
+        if what == "menu":
+            want = event.get("want")
+            if want is not None and event.get("target_id") == item["target"]["id"]:
+                # Samo LUMI-ina stavka sme da se izabere (-1: stavke nema u meniju - ne sme nista).
+                self._hands_guard(item, want["item_id"] if want.get("item_id") is not None else -1)
+            else:
+                self._hands_guard(item, -1)  # meni nekog drugog predmeta: ruke ga zatvaraju
+        elif (what == "select" and event.get("ok") and item.get("guard") is not None
+              and event.get("choice_id") == item["guard"]):
+            item["selected_at"] = time.monotonic()
+
+    def _hands_tick(self, now):
+        """Na 0.1 s dok grupa postoji: odgovor bota, potvrda, rokovi, a na 0.5 s lako stanje botu."""
+        hands = self._hands
+        dt, hands["tick_at"] = max(0.0, now - hands["tick_at"]), now
+        if self._window is not None:  # vreme dok je otvoren prozor igre se ne broji
+            hands["started"] += dt
+            hands["heard"] += dt
+        reply = self.bridge.take_reply()
+        if reply:
+            self._handle_reply(reply)
+        if self._hands is not hands:
+            return  # odgovor je zavrsio ili zamenio grupu
+        item = self._hands_sync(now)
+        if item is None:
+            return
+        if self._hands_confirm(item):
+            item = self._hands_sync(now)
+            if item is None:
+                return
+        if self.bridge.connected is False:
+            self._hands_flush("bot nestao")
+            return
+        if now - hands["sent"] >= HANDS_SEND_EVERY_SECONDS:
+            hands["sent"] = now
+            if game_api.fire_count() > 0:
+                self._hands_flush("pozar - mod odmah")
+                return
+            self.bridge.offer(self._attach(snapshot.light()))
+        if now - hands["started"] > hands["max"]:
+            self._hands_push(item, "istekao rok ruku")
+        elif now - hands["heard"] > HANDS_SILENT_SECONDS:
+            self._hands_push(item, "bot ne javlja")
+        self._hands_sync(now)
+
+    def _hands_confirm(self, item):
+        """Radnja je u redu od igraca (izvor pie_menu) posle izbora LUMI-ine stavke: gotovo."""
+        if item["status"] != "clicking" or item.get("selected_at") is None:
+            return False
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            return False
+        before = item.get("queue_before") or set()
+        new = [row for row in game_api.queue_details(sim_info)
+               if row["id"] not in before and row["source"] == "pie_menu"]
+        if not new:
+            return False
+        pair = self._hands["pairs"].get(item["id"])
+        guid = getattr(getattr(pair, "affordance", None), "guid64", None)
+        if guid is None:
+            parts = item["id"].split(":")
+            guid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        same = [row for row in new if row["guid"] == guid]
+        row = (same or new)[0]
+        if not same:
+            log.info("Ruke: %s - u redu je druga radnja nego sto se ocekivalo: %s (guid %s, trazen %s)",
+                     item["label"], row["name"], row["guid"], guid)
+        item.update(status="done", interaction=row["id"], ok=True, result="u redu od igraca", by="hands")
+        self._hands_guard(item, None)
+        game_api.want_menu_item(None)
+        if item["interrupt"]:  # zabavu (TV...) zaustavlja mod tek sada, kao pre ubacivanja
+            try:
+                stopped = game_api.stop_leisure(sim_info)
+            except Exception:
+                stopped = []
+                log.exception("Zabava nije zaustavljena.")
+            if stopped:
+                log.info("Ruke: %s - zaustavljeno: %s", item["label"], ", ".join(stopped))
+        log.info("Ruke: %s - u redu od igraca", item["label"] or item["id"])
+        return True
+
+    def _hands_push(self, item, why):
+        """Ruke nisu uspele (ili ih nema): mod sam zadaje radnju, kao pre ruku."""
+        self._hands_guard(item, None)
+        game_api.want_menu_item(None)
+        hands = self._hands
+        pair = hands["pairs"].get(item["id"]) if hands is not None else None
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            ok, result = False, "nema aktivnog Sima"
+        else:
+            try:
+                ok, result = game_api.push_held(sim_info, item["id"], pair, item["interrupt"])
+            except Exception as exc:
+                log.exception("Radnja %s nije zadata.", item["id"])
+                ok, result = False, "greska: %s" % exc
+        item.update(status="pushed" if ok else "failed", why=why, ok=bool(ok), result=result, by="mod")
+        log.info("Ruke: %s - mod ubacio sam (%s): %s", item["label"] or item["id"], why, result)
+
+    def _hands_flush(self, why):
+        """Sve preostale radnje odmah zadaje mod (pozar, bot nestao, nova grupa)."""
+        while True:
+            item = self._hands_item()
+            if item is None:
+                break
+            self._hands_push(item, why)
+        self._hands_sync(time.monotonic())
+
+    def _hands_drop(self, why):
+        """lumi.pause usred grupe: preostale radnje se ne zadaju, samo se javlja da nisu uradjene."""
+        for item in self._hands["items"]:
+            if item["status"] in HANDS_OPEN:
+                item.update(status="failed", why=why, ok=False, result=why, by="mod")
+        log.info("Ruke: grupa %s - odustalo se (%s)", self._hands["batch"], why)
+        self._hands_sync(time.monotonic())
+
+    def _hands_abort(self, why):
+        """Greska u obradi grupe: preostalo zadaje mod, grupa se zatvara."""
+        try:
+            self._hands_flush(why)
+        except Exception:
+            log.exception("Grupa radnji za ruke nije zatvorena kako treba.")
+        if self._hands is not None:
+            self._hands = None
+            game_api.guard_select(None)
+            game_api.want_menu_item(None)
+            game_api.world_recording(self._world is not None or self.world_manual)
+
+    def _hands_finish(self):
+        """Nijedna radnja nije u toku: ishod grupe ide botu u 'last_batch' (isti oblik kao i pre + 'by')."""
+        hands = self._hands
+        results = [{"id": item["id"], "label": item["label"], "ok": bool(item["ok"]),
+                    "result": item["result"], "by": item["by"]} for item in hands["items"]]
+        by_hands = sum(1 for row in results if row["by"] == "hands")
+        game_api.guard_select(None)
+        game_api.want_menu_item(None)
+        self.last_batch = {"batch": hands["batch"], "results": results}
+        if results:
+            self.last_action = dict((key, results[-1][key]) for key in ("id", "label", "ok", "result"))
+        log.info("Ruke: grupa %s - %d rukama, %d mod", hands["batch"], by_hands, len(results) - by_hands)
+        try:
+            self.bridge.offer(self._attach(snapshot.build()))  # ishod odmah, ne tek na sledecem tiku
+        except Exception:
+            log.exception("Ishod grupe radnji nije poslat odmah.")
+        self._hands = None
+        game_api.world_recording(self._world is not None or self.world_manual)
 
     # ------------------------------------------------------------ vidljivi prozori
     def _shows_window(self, info):

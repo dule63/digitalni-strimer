@@ -228,7 +228,7 @@ SENT = []
 T.bridge.offer = SENT.append
 ticker._hook_world()  # prvi blok je preusmerio dogadjaje na svoju listu
 game_api.world_recording(False)
-FEATURES = ["world", "reload_mod", "knock"]
+FEATURES = ["world", "reload_mod", "knock", "hands_actions"]
 CMD = [0]
 
 
