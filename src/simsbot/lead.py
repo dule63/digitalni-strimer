@@ -397,6 +397,7 @@ class LumiLead:
         self.down_since: float | None = None  # od kada LUMI ne odgovara
         self.holding = False                  # igra je zbog toga na pauzi
         self._baseline = False               # prvo stanje samo postavlja polazno (bez dogadjaja)
+        self.window_ids: set = set()          # prozori koje resava WindowLead (LUMI je vec rekla svoje)
         self._dialog_at = None
         self._was_at_work = False
         self._fire_was = False
@@ -445,7 +446,9 @@ class LumiLead:
             self.down_since = None
             return self._apply(asked, result, state, doing, queue, now, messages), want_options
 
-        if self.pending is not None or now < self.quiet_until or at_work or on_fire(doing, queue):
+        # Dok je prozor igre otvoren, potez ceka: prozor resava WindowLead (nov poziv bi samo zakasnio).
+        if (self.pending is not None or now < self.quiet_until or at_work or on_fire(doing, queue)
+                or state.get("window")):
             return None, want_options
         moment = self._moment(state, doing, queue, asleep, now)
         if moment is None or not self.player.can_ask(now):
@@ -619,6 +622,10 @@ class LumiLead:
         self.quiet_until = self.clock() + AFTER_ACTION_SECONDS
         self.player.log_turn(result, moment.kind, say, did, note)
 
+    def note_window(self, state: dict, say: str, did: str) -> None:
+        """Prozor koji je LUMI resila ulazi u njene skorasnje poteze (kontinuitet u sledecem pitanju)."""
+        self.history.append({"time": (state.get("time") or ["?"])[0], "say": say, "did": did})
+
     # ------------------------------------------------------------ sta se desilo u igri
 
     def _confirm(self, state: dict, now: float, messages: list[str]) -> None:
@@ -665,7 +672,7 @@ class LumiLead:
         fire = bool(state.get("fire"))
         if self._baseline:
             name = (state.get("name") or "Your Sim").split()[0]
-            if dialog.get("at") and dialog.get("at") != self._dialog_at:
+            if dialog.get("at") and dialog.get("at") != self._dialog_at and dialog.get("id") not in self.window_ids:
                 self.happened.append(self._dialog_text(dialog))
             if self._was_at_work and not at_work:
                 self.happened.append(f"{name} just got back from school or work.")
