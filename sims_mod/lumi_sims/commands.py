@@ -205,7 +205,7 @@ def lumi_world(mode=None, _connection=None):
             output("LUMI: beleske sveta ukljucene - klikni na predmet, pa lumi.world.")
         elif mode == "off":
             TICKER.world_manual = False
-            if TICKER._world is None:
+            if TICKER._world is None and TICKER._hands is None:
                 game_api.world_recording(False)
             output("LUMI: beleske sveta iskljucene.")
         elif mode is None:

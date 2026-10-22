@@ -809,6 +809,7 @@ def action_target(option_id, pair=None):
             obj = None
     if obj is None:
         return None
+    obj = getattr(obj, "part_owner", None) or obj  # deo predmeta (npr. sedista): meni i kamera koriste vlasnika
     return {"id": obj.id, "type": _target_type(obj), "name": _thing_name(obj),
             "level": getattr(obj, "level", None)}
 
@@ -1278,8 +1279,9 @@ def _dialog_event(name, args, kwargs):
     rest = values[1:]
     if name == "dialog_pick_result":
         event["picks"] = _plain(rest[0] if rest else kwargs.get("picked_results", []))
-        if kwargs.get("recipe_id") is not None:
-            event["recipe_id"] = _plain(kwargs["recipe_id"])
+        recipe_id = kwargs.get("recipe_id", rest[3] if len(rest) > 3 else None)
+        if recipe_id is not None:
+            event["recipe_id"] = _plain(recipe_id)
     elif name == "dialog_pick_result_def_ids_and_counts":
         event["defs"] = _plain(rest[0] if rest else kwargs.get("picked_def_ids", []))
     elif name == "dialog_text_input":
@@ -2119,4 +2121,6 @@ def _world_hook(kind, original, args, kwargs):
         from . import log
 
         log.exception("Dogadjaj sveta nije zabelezen.")
+        if kind == "menu" and _WORLD_EVENTS["want"] is not None:
+            _WORLD_EVENTS["guard"] = -1  # meni se nije obradio: stari cuvar ne sme da vazi za nov meni
     return result

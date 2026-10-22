@@ -327,6 +327,70 @@ check("probni prozor ne zavisi od bota", T._window is not None, True)
 T.bridge.connected = True
 SERVICE.dialog_respond(fg.SHOWN_DIALOGS[0].dialog_id, OK)
 
+print("\n== zavrsna ispravka: recepti, klik bez plana pod rukama, greske ==")
+T.bridge.connected = True
+T._handle_reply({"windows": True})
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5]}})
+result = SERVICE.dialog_pick_result(picker.dialog_id, [], recipe_id=77)
+check("M5: izbor recepta (prazan izbor + recipe_id) prolazi", (result, T._window is not None,
+                                                            [e for e in T._window["events"] if e.get("ignored")]),
+      (True, True, []))
+check("M5: recipe_id u dogadjaju", T._window["events"][-1].get("recipe_id"), 77)
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5],
+                                                  "recipe_id": 5}})
+result = SERVICE.dialog_pick_result(picker.dialog_id, [], recipe_id=77)
+check("M5: drugi recept od onog u planu se ne pusta", (result, T._window, picker.picked_results), (False, None, [5]))
+
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._hands = {"stub": True}  # ruke rade
+result = SERVICE.dialog_pick_result(picker.dialog_id, [3])
+check("ruke rade, plana nema: klik se ne pusta", (result, picker.picked_results, T._window is not None,
+                                                  [e.get("ignored") for e in T._window["events"]]),
+      (False, [], True, [True]))
+T._hands = None
+check("bez grupe i bez plana klik prolazi kao pre", (SERVICE.dialog_pick_result(picker.dialog_id, [3]),
+                                                     picker.picked_results), (True, [3]))
+SERVICE.dialog_respond(picker.dialog_id, CANCEL)
+
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5]}})
+real_answer = game_api.answer_window
+
+
+def failing_answer(*args, **kwargs):
+    raise RuntimeError("odgovor puca")
+
+
+game_api.answer_window = failing_answer
+result = SERVICE.dialog_pick_result(picker.dialog_id, [3])
+game_api.answer_window = real_answer
+check("m5: greska pri ispravci klika - klik se odbija", (result, picker.picked_results, T._window), (False, [], None))
+check("m5: u logu", "Cuvar klika u prozoru nije uspeo - klik se odbija" in log_text(), True)
+SERVICE._active_dialogs.pop(picker.dialog_id, None)
+
+answers, dialog = school_dialog()
+dialog.show_dialog()
+check("prozor za bota otvoren", T._window is not None, True)
+
+
+def boom():
+    raise RuntimeError("tik puca")
+
+
+T._window_tick = boom
+T._scan_tick()
+del T._window_tick
+check("m6: greska u obradi prozora - mod preda izbor", (len(answers), T._window), (1, None))
+answers, dialog = school_dialog()
+dialog.show_dialog()
+T.start()
+check("m8: promena zone zatvara otvoren prozor", (len(answers), T._window), (1, None))
+T.stop()
+
 print("\n== pogresna vrsta ==")
 fg.CONSOLE.clear()
 fg.REGISTERED["lumi.window"]("nesto", _connection=1)

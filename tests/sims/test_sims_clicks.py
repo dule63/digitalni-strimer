@@ -279,7 +279,7 @@ check("nalog za drugu grupu se preskace", len(fg.FOCUSED), 1)
 print("\n-- clicking: meni daje cuvara --")
 job(0, "clicking", 1)
 item0 = T._hands["items"][0]
-check("status clicking, cuvara jos nema", (item0["status"], game_api._WORLD_EVENTS["guard"]), ("clicking", None))
+check("status clicking, do menija nista se ne sme izabrati", (item0["status"], game_api._WORLD_EVENTS["guard"]), ("clicking", -1))
 n_before = T._world_n
 fg.generate_choices(101, OBJECT, 3)
 check("cuvar je LUMI-ina stavka (Fruit)", game_api._WORLD_EVENTS["guard"], 22)
@@ -306,7 +306,7 @@ new_id = fg.SIM_INSTANCE.queue[-1].id
 tick()
 check("potvrda: done i id radnje", (item0["status"], item0["interaction"]), ("done", new_id))
 check("sledeca je tekuca", (T._hands["current"], statuses()), (1, ["done", "waiting", "waiting"]))
-check("cuvar i trazena stavka skinuti", (game_api._WORLD_EVENTS["guard"], game_api._WORLD_EVENTS["want"]), (None, None))
+check("posle potvrde: trazena stavka skinuta, cuvar -1 do kraja grupe", (game_api._WORLD_EVENTS["guard"], game_api._WORLD_EVENTS["want"]), (-1, None))
 check("u logu: u redu od igraca", "u redu od igraca" in log_text(), True)
 check("nista nije zadato sa strane mod", fg.PUSHED, [])
 
@@ -424,8 +424,8 @@ fg.generate_choices(102, OBJECT, 5)
 check("meni drugog predmeta: nista se ne sme izabrati", game_api._WORLD_EVENTS["guard"], -1)
 check("izbor iz tudjeg menija odbijen", fg.CLIENT.select_interaction(22, 5), None)
 job(0, "focus", 2)
-check("novi pokusaj: cuvar skinut, status focus", (game_api._WORLD_EVENTS["guard"], T._hands["items"][0]["status"],
-                                                 T._hands["items"][0]["attempt"]), (None, "focus", 2))
+check("novi pokusaj: stari cuvar ne vazi (-1), status focus", (game_api._WORLD_EVENTS["guard"], T._hands["items"][0]["status"],
+                                                 T._hands["items"][0]["attempt"]), (-1, "focus", 2))
 check("kamera ponovo za novi pokusaj", fg.FOCUSED, [("object", 101, False), ("object", 101, False)])
 job(0, "clicking", 2)
 fg.generate_choices(101, OBJECT, 6)
@@ -479,6 +479,108 @@ check("lumi.pause usred grupe: nista se ne zadaje, cuvar skinut",
       (T._hands, fg.PUSHED, game_api._WORLD_EVENTS["guard"], game_api._WORLD_EVENTS["want"]), (None, [], None, None))
 check("ishod: nije uradjeno", [(r["ok"], r["result"], r["by"]) for r in T.last_batch["results"]],
       [(False, "lumi.pause", "mod")] * 2)
+
+print("\n-- zavrsna ispravka --")
+from lumi_sims import reload as lumi_reload  # noqa: E402
+
+RELOADS = []
+real_reload_all = lumi_reload.reload_all
+lumi_reload.reload_all = lambda: RELOADS.append(1)
+reset()
+start([TOILET])
+T._reload_due = True
+T._scan_tick()
+check("M1: reload ceka dok grupa radi", (RELOADS, T._reload_due, T._hands is not None), ([], True, True))
+job(0, "giveup", 1, why="test")
+check("M1: akcija je ipak zadata", [p[:2] for p in fg.PUSHED], [("toilet_Use_Sitting", 103)])
+T._scan_tick()
+check("M1: posle grupe se osvezava", (RELOADS, T._reload_due), ([1], False))
+T._window = {"info": {"id": 1}, "events": [], "opened": CLOCK[0]}
+T._window_tick = lambda: None
+T._reload_due = True
+T._scan_tick()
+check("M1: reload ceka dok je prozor otvoren", (len(RELOADS), T._reload_due), (1, True))
+T._window = None
+del T._window_tick
+T._scan_tick()
+check("M1: pa se osvezava", (len(RELOADS), T._reload_due), (2, False))
+lumi_reload.reload_all = lambda: 1 / 0
+T._reload_due = True
+T._scan_tick()
+check("m1: greska u reload-u se loguje, ne baca", "nije uspeo - ostaje stari kod" in log_text(), True)
+lumi_reload.reload_all = real_reload_all
+
+reset()
+start([FRUIT])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 9)
+fg.CLIENT.select_interaction(22, 9)
+del fg.PUSHED[:]
+job(0, "giveup", 1, why="red nije potvrdjen")
+check("M2: izbor primljen, a red nepotvrdjen: mod ne ubacuje drugi put",
+      (fg.PUSHED, [(r["ok"], r["by"], r["result"]) for r in T.last_batch["results"]]),
+      ([], [(True, "hands", "izbor primljen, red nije potvrdjen")]))
+
+reset()
+start([FRUIT, TOILET])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 10)
+tick(4, heard=False)
+check("M3: ubaceno zbog tisine", T._hands["items"][0]["status"], "pushed")
+check("M3: kasni izbor posle ubacivanja ne prolazi", (fg.CLIENT.select_interaction(22, 10), list(fg.SIM_INSTANCE.queue)),
+      (None, []))
+job(1, "giveup", 1, why="test")
+check("M3: posle kraja grupe cuvara nema", (T._hands, game_api._WORLD_EVENTS["guard"]), (None, None))
+check("M3: izbor opet prolazi", bool(fg.CLIENT.select_interaction(22, 11)), True)
+
+reset()
+start([BED, TOILET, GRAB], hands_max_seconds=8)
+job(0, "focus", 1)
+tick(5)
+job(0, "giveup", 1, why="test")
+check("M4: prva zadata, ostale jos ceka", (len(fg.PUSHED), T._hands["current"]), (1, 1))
+tick(4)
+check("M4: hitna grupa: ukupan rok 8 s, ostalo odjednom", (len(fg.PUSHED), T._hands), (3, None))
+
+reset()
+start([BED, TOILET])
+T._hands["heard"] = CLOCK[0] - 2
+job(1, "focus", 1)
+check("m2: nalog za drugu radnju iste grupe osvezava tisinu", T._hands["heard"], CLOCK[0])
+job(0, "giveup", 1, why="test")
+job(1, "giveup", 1, why="test")
+
+reset()
+start([TOILET])
+fg.REGISTERED["lumi.world"]("on", _connection=1)
+fg.REGISTERED["lumi.world"]("off", _connection=1)
+check("m3: lumi.world off ne gasi beleske pod grupom", game_api._WORLD_EVENTS["active"], True)
+T._world = {"started": [], "speed_before": "NORMAL", "targets": [], "at_start": set()}
+T._world_end("test")
+check("m3: kraj probe takodje ne", game_api._WORLD_EVENTS["active"], True)
+job(0, "giveup", 1, why="test")
+check("m3: posle grupe se gase", game_api._WORLD_EVENTS["active"], False)
+
+T.on_world_event({"what": "x", "obj": object(), "ids": {1, 2}})
+check("m4: dogadjaj je JSON", json.loads(json.dumps(T.world_events[-1]))["what"], "x")
+check("m4: nepoznati tipovi postaju tekst", isinstance(T.world_events[-1]["obj"], str), True)
+
+part = fg.GameObject(111, "object_fridge_part", fg.pos(2, 0), [fg.aff("part_x", 5099)])
+part.part_owner = fg.FRIDGE
+fg.OBJECTS.append(part)
+check("m7: deo predmeta -> vlasnik", game_api.action_target("111:5099")["id"], 101)
+fg.OBJECTS.remove(part)
+
+reset()
+start([FRUIT, TOILET])
+offered_backup = dict(T.offered)
+T.start()
+T.offered = offered_backup
+check("m8: promena zone zatvara grupu", (T._hands, [r["result"] for r in T.last_batch["results"]],
+                                         game_api._WORLD_EVENTS["guard"]), (None, ["promena zone"] * 2, None))
+T.stop()
 
 print("\n-- greska u obradi grupe --")
 reset()

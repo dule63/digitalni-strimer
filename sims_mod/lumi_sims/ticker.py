@@ -132,6 +132,14 @@ class Ticker:
         self.offered = {}
         self._scan = self._ready = None
         self._reset_guard()
+        if self._hands is not None:  # nova zona: stari parovi i mete ne vaze, cuvar ne sme da ostane
+            try:
+                self._hands_drop("promena zone")
+            except Exception:
+                log.exception("Grupa radnji za ruke nije zatvorena pri promeni zone.")
+                self._hands_abort("promena zone")
+        if self._window is not None:
+            self._expire_safely("promena zone")
         _hook_dialogs()  # posle lumi.reload kuka mozda jos ne postoji
         _hook_world()
         self._timer = game_api.start_repeating_timer(self, self._tick, sim_minutes=1)
@@ -291,11 +299,15 @@ class Ticker:
             self.test_window = False
 
     def _scan_tick(self):
-        if self._reload_due:
+        if self._reload_due and self._hands is None and self._window is None and self._world is None:
+            # Osvezavanje ceka dok grupa radnji, prozor ili proba rade (svi imaju rok) - inace bi se izgubili.
             self._reload_due = False
             from . import reload
 
-            reload.reload_all()
+            try:
+                reload.reload_all()
+            except Exception:
+                log.exception("lumi.reload (reload_mod) nije uspeo - ostaje stari kod.")
             return
         if not self.enabled:
             if self._hands is not None:
@@ -308,8 +320,8 @@ class Ticker:
             try:
                 self._window_tick()
             except Exception:
-                self._window = None
-                log.exception("Otvoren prozor nije obradjen - ostaje igracu.")
+                log.exception("Otvoren prozor nije obradjen - mod preda izbor.")
+                self._expire_safely("greska")
         if self._hands is not None:
             try:
                 self._hands_tick(time.monotonic())
@@ -479,12 +491,18 @@ class Ticker:
     def on_world_event(self, event):
         """Kuka je cula nesto (hover, meni, izbor, kamera): zapamti pod rednim brojem."""
         self._world_n += 1
+        try:
+            event = json.loads(json.dumps(event, default=str))  # sve sto nije prost podatak postaje tekst
+        except Exception:
+            log.exception("Dogadjaj sveta nije pretvoren u JSON.")
+            event = {"what": event.get("what")}
         self.world_events.append(dict(event, n=self._world_n))
         if self._hands is not None:
             try:
                 self._hands_event(event)
             except Exception:
                 log.exception("Dogadjaj sveta nije obradjen za ruke.")
+                game_api.guard_select(-1)  # greska: nista se ne sme izabrati dok meni ne bude obradjen
 
     def _world_state(self):
         world = self._world
@@ -589,9 +607,8 @@ class Ticker:
                     game_api.focus_camera(sim.id)
             except Exception:
                 log.exception("Kraj probe sveta: ciscenje nije do kraja uspelo.")
-        if not self.world_manual:
-            game_api.world_recording(False)
         self._world = None
+        game_api.world_recording(self._hands is not None or self.world_manual)
         snap = self._attach(snapshot.light())
         snap["world"] = {"active": False, "done": self._world_done, "why": why}
         self.bridge.offer(snap)
@@ -622,7 +639,8 @@ class Ticker:
             items.append(item)
         pairs = game_api.hold_pairs([item["id"] for item in items if item["status"] == "waiting"])
         self._hands = {"batch": batch, "items": items, "max": min(float(max_seconds), HANDS_ACTION_MAX_SECONDS),
-                       "pairs": pairs, "current": 0, "heard": now, "started": now, "tick_at": now, "sent": now}
+                       "pairs": pairs, "current": 0, "heard": now, "started": now, "begun": now, "tick_at": now,
+                       "sent": now}
         for item in items:
             if item["status"] != "waiting":
                 continue
@@ -635,6 +653,7 @@ class Ticker:
         waiting = sum(1 for item in items if item["status"] == "waiting")
         if waiting:
             game_api.world_recording(True)
+            game_api.guard_select(-1)  # dok grupa postoji ne sme nista da se izabere osim LUMI-ine stavke
             log.info("Ruke: grupa %s - %d radnji ceka kursor", batch, waiting)
         self._hands_sync(now)
 
@@ -682,15 +701,17 @@ class Ticker:
     def _hands_reply(self, job):
         """Nalog bota za tekucu radnju: focus (kamera), clicking (trazi se stavka u meniju) ili giveup."""
         hands = self._hands
-        item = self._hands_item()
-        if hands is None or item is None or job.get("batch") != hands["batch"] or job.get("index") != item["index"]:
+        if hands is None or job.get("batch") != hands["batch"]:
             return
-        hands["heard"] = time.monotonic()
+        hands["heard"] = time.monotonic()  # bot je ziv, pa i kad nalog nije za tekucu radnju
+        item = self._hands_item()
+        if item is None or job.get("index") != item["index"]:
+            return
         do, attempt = job.get("do"), int(job.get("attempt") or 0)
         if do == "focus":
             if item.get("focused") != attempt:  # jednom po pokusaju, i kad se nalog ponavlja
                 item.update(focused=attempt, status="focus", step="focus", attempt=attempt, selected_at=None)
-                self._hands_guard(item, None)
+                self._hands_guard(item, -1)
                 self._hands_want(item)
                 ok, result = game_api.focus_camera(item["target"]["id"])
                 if not ok:
@@ -698,7 +719,7 @@ class Ticker:
         elif do == "clicking":
             if item["status"] != "clicking" or item["attempt"] != attempt:
                 item.update(status="clicking", step="clicking", attempt=attempt, selected_at=None)
-                self._hands_guard(item, None)  # do menija nema sta da se cuva; meni sam postavlja cuvara
+                self._hands_guard(item, -1)  # do menija nista ne sme da se izabere; meni sam postavlja cuvara
                 self._hands_want(item)
                 sim_info = game_api.active_sim_info()
                 rows = game_api.queue_details(sim_info) if sim_info is not None else []
@@ -731,6 +752,7 @@ class Ticker:
         if self._window is not None:  # vreme dok je otvoren prozor igre se ne broji
             hands["started"] += dt
             hands["heard"] += dt
+            hands["begun"] += dt
         reply = self.bridge.take_reply()
         if reply:
             self._handle_reply(reply)
@@ -752,6 +774,9 @@ class Ticker:
                 self._hands_flush("pozar - mod odmah")
                 return
             self.bridge.offer(self._attach(snapshot.light()))
+        if hands["max"] < HANDS_ACTION_MAX_SECONDS and now - hands["begun"] > hands["max"]:
+            self._hands_flush("istekao rok ruku (hitno)")  # hitno: cela grupa ima isti rok, ne po radnji
+            return
         if now - hands["started"] > hands["max"]:
             self._hands_push(item, "istekao rok ruku")
         elif now - hands["heard"] > HANDS_SILENT_SECONDS:
@@ -781,7 +806,7 @@ class Ticker:
             log.info("Ruke: %s - u redu je druga radnja nego sto se ocekivalo: %s (guid %s, trazen %s)",
                      item["label"], row["name"], row["guid"], guid)
         item.update(status="done", interaction=row["id"], ok=True, result="u redu od igraca", by="hands")
-        self._hands_guard(item, None)
+        self._hands_guard(item, -1)
         game_api.want_menu_item(None)
         if item["interrupt"]:  # zabavu (TV...) zaustavlja mod tek sada, kao pre ubacivanja
             try:
@@ -796,8 +821,14 @@ class Ticker:
 
     def _hands_push(self, item, why):
         """Ruke nisu uspele (ili ih nema): mod sam zadaje radnju, kao pre ruku."""
-        self._hands_guard(item, None)
+        self._hands_guard(item, -1)  # kasni klik u meniju ne sme da prodje posle ubacivanja
         game_api.want_menu_item(None)
+        if item.get("selected_at") is not None:
+            # Igra je primila LUMI-in izbor, samo red nije potvrdjen: ubacivanje bi udvostrucilo radnju.
+            item.update(status="done", why=why, ok=True, result="izbor primljen, red nije potvrdjen", by="hands")
+            log.info("Ruke: %s - izbor primljen, red nije potvrdjen (%s) - mod ne ubacuje drugi put",
+                     item["label"] or item["id"], why)
+            return
         hands = self._hands
         pair = hands["pairs"].get(item["id"]) if hands is not None else None
         sim_info = game_api.active_sim_info()
@@ -930,29 +961,57 @@ class Ticker:
         window = self._window
         if window is None or self._answering or event.get("id") != window["info"]["id"]:
             return True
-        plan = window.get("plan")
-        if plan is None:
-            return True
-        response = window["plan_response"]
-        what = event.get("what")
-        if what == "pick":
-            differs = list(event.get("picks") or []) != plan.get("picks")
-        elif what == "text":
-            wanted = plan.get("text") or {}
-            differs = event.get("name") in wanted and wanted[event["name"]] != event.get("value")
-        elif what == "respond":
-            differs = response is not None and int(event.get("response")) != response
-        else:
-            differs = False
-        if not differs:
-            return True
-        # Odbijeni klik se belezi ovde: odgovor plana zatvara prozor pre nego sto igra javi 'ignored'.
-        t = round(time.monotonic() - window["opened"], 2)
-        window["events"].append(dict(event, ok=False, ignored=True, by="player", t=t))
-        window["events"].append({"what": "guard", "got": event})
-        log.info("Prozor %s: klik nije LUMI-in izbor (%s) - mod predaje plan", event["id"], event)
-        self._answer(window, response, plan.get("picks"), plan.get("text"), "ispravka klika")
+        try:
+            plan = window.get("plan")
+            if plan is None:
+                if self._hands is None:
+                    return True
+                # Dok ruke rade, kursor ne sme da odgovori na prozor koji LUMI nije izabrala:
+                # prozor ide svojim putem (plan, rok).
+                window["events"].append(dict(event, ok=False, ignored=True, by="player",
+                                             t=round(time.monotonic() - window["opened"], 2)))
+                log.info("Prozor %s: klik bez LUMI-inog plana se ne pusta dok ruke rade (%s)", event["id"], event)
+                return False
+            response = window["plan_response"]
+            what = event.get("what")
+            if what == "pick":
+                if event.get("recipe_id") is not None and not event.get("picks"):
+                    # Izbor recepta ide kroz dialog_pick_result(id, [], recipe_id=X): prazan izbor nije greska.
+                    differs = plan.get("recipe_id") is not None and plan["recipe_id"] != event["recipe_id"]
+                else:
+                    differs = list(event.get("picks") or []) != plan.get("picks")
+            elif what == "text":
+                wanted = plan.get("text") or {}
+                differs = event.get("name") in wanted and wanted[event["name"]] != event.get("value")
+            elif what == "respond":
+                differs = response is not None and int(event.get("response")) != response
+            else:
+                differs = False
+            if not differs:
+                return True
+            # Odbijeni klik se belezi ovde: odgovor plana zatvara prozor pre nego sto igra javi 'ignored'.
+            t = round(time.monotonic() - window["opened"], 2)
+            window["events"].append(dict(event, ok=False, ignored=True, by="player", t=t))
+            window["events"].append({"what": "guard", "got": event})
+            log.info("Prozor %s: klik nije LUMI-in izbor (%s) - mod predaje plan", event["id"], event)
+            self._answer(window, response, plan.get("picks"), plan.get("text"), "ispravka klika")
+        except Exception:
+            # Cuvar ne sme da pusti klik kad ne zna sta je LUMI izabrala: klik se odbija, prozor ide po roku.
+            log.exception("Cuvar klika u prozoru nije uspeo - klik se odbija.")
+            self._expire_safely("greska u cuvaru")
         return False
+
+    def _expire_safely(self, reason):
+        """Otvoren prozor se zatvara odgovorom (plan ili pravilo); ako ni to ne ide, ostaje igracu."""
+        window = self._window
+        if window is None:
+            return
+        try:
+            self._expire(window, reason)
+        except Exception:
+            log.exception("Prozor nije zatvoren odgovorom - ostaje igracu.")
+            if self._window is window:
+                self._window = None
 
     def _expire(self, window, reason):
         """Rok je istekao ili bota nema: mod preda LUMI-in izbor, a bez plana pravilo."""
