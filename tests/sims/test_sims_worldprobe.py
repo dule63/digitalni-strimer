@@ -739,6 +739,14 @@ check("port zauzet: kod 2", (code, out_lines[-2]), (2, "NIJE POKRENUTO: port %d 
 code, out_lines, text, _ = run_script("--port", str(free_port()), find_game_hwnd=lambda: 1, STATE_WAIT_SECONDS=0.5)
 check("mod ne salje stanje: kod 2", (code, out_lines[-2].startswith("NIJE POKRENUTO: mod ne salje stanje")), (2, True))
 
+code, out_lines, text, _ = run_script("--front-only", find_game_hwnd=lambda: None, bring_game_to_front=lambda hwnd: 1 / 0)
+check("--front-only bez igre: kod 4, FRONT: nije uspelo, bez summary", (code, out_lines, text), (4, ["FRONT: nije uspelo"], None))
+brought = []
+code, out_lines, text, _ = run_script("--front-only", find_game_hwnd=lambda: 7, bring_game_to_front=lambda hwnd: brought.append(hwnd) or True)
+check("--front-only sa igrom: kod 0, FRONT: ok, igra dovedena napred", (code, out_lines, brought), (0, ["FRONT: ok"], [7]))
+code, out_lines, text, _ = run_script("--front-only", find_game_hwnd=lambda: 7, bring_game_to_front=lambda hwnd: False)
+check("--front-only: igra se ne da dovesti napred: kod 4", (code, out_lines), (4, ["FRONT: nije uspelo"]))
+
 check("nepoznat cilj", subprocess.run([sys.executable, str(REPO / "scripts" / "world_probe.py"), "--targets", "fridge,tv"],
                                       capture_output=True, text=True, cwd=REPO).returncode, 2)
 
@@ -768,7 +776,8 @@ script.WINDOW_WAIT_SECONDS = 10.0
 
 print("\n-- scripts/world_probe.py --help --")
 helped = subprocess.run([sys.executable, str(REPO / "scripts" / "world_probe.py"), "--help"], capture_output=True, text=True, cwd=REPO)
-check("--help radi", (helped.returncode, "--targets" in helped.stdout, "--no-front" in helped.stdout), (0, True, True))
+check("--help radi", (helped.returncode, "--targets" in helped.stdout, "--no-front" in helped.stdout, "--front-only" in helped.stdout),
+      (0, True, True, True))
 
 print("\nSVE PROLAZI" if ok else "\nIMA PADOVA")
 sys.exit(0 if ok else 1)

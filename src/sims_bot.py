@@ -29,6 +29,7 @@ import anthropic
 
 from config import LOG_DIR, REPO_ROOT
 from simsbot import DEFAULT_PORT
+from simsbot.action_lead import ActionLead
 from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
 from simsbot.lumi import MODEL, LumiPlayer
@@ -42,6 +43,8 @@ log = logging.getLogger("sims-bot")
 
 # Bez stanja ovoliko sekundi = igra pauzirana, u meniju ili zatvorena.
 SILENCE_SECONDS = 15.0
+# Toliko posle prvog stanja moda koji zna za osvezavanje bot trazi da mod ucita noviju razvojnu kopiju.
+RELOAD_MOD_SECONDS = 5.0
 
 
 def lumi_plays(kind: str) -> bool:
@@ -67,9 +70,12 @@ def describe_brain(brain: "RuleBrain | LumiLead") -> str:
 class SimsBot:
     def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi", strings: GameStrings | None = None,
                  hands=None) -> None:
-        """`hands`: bilo sta sa start(job) - u botu BotHands (pravi kursor), u testovima lazne ruke ili nista."""
+        """`hands`: bilo sta sa start(job) i start_click(...) - u botu BotHands (pravi kursor), u testovima lazne ruke ili nista."""
         self.brain = make_brain(brain, log_dir, strings)
         self.windows = WindowLead(self.brain, hands) if isinstance(self.brain, LumiLead) else None
+        self.actions = ActionLead(hands) if isinstance(self.brain, LumiLead) and hands is not None else None
+        self.clock = time.monotonic
+        self._reload_since: float | None = None
         self.monitor = StateMonitor(log_dir, strings, show_options=not isinstance(self.brain, LumiLead))
         self._messages: list[str] = []
         self._lock = threading.Lock()
@@ -87,6 +93,12 @@ class SimsBot:
             # Mod kuca dok igra stoji: samo potvrda, LUMI ne trosi pozive.
             return {"ok": True, "action": None, "want_options": False}
         result, want_options, messages = self.brain.decide(state)
+        # Obicne radnje: ruke ih zadaju klikom, mod ih ubacuje tek kad ruke zakazu (ActionLead).
+        action_reply = {}
+        if self.actions is not None:
+            if result and result.get("actions"):
+                result = self.actions.mark(result, state, *self.brain.last_mark)
+            action_reply = self.actions.on_state(state, messages, (payload.get("mod_version"), payload.get("seq")))
         # Prozori koji iskacu: LUMI bira, ruke klikcu, mod garantuje (poruke idu u isti ispis).
         window_reply = self.windows.on_state(state, messages) if self.windows is not None else {}
         with self._lock:
@@ -99,13 +111,23 @@ class SimsBot:
         if isinstance(self.brain, LumiLead):
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
             reply.update(window_reply)  # 'windows', 'window_plan', 'window'
+            reply.update(action_reply)  # 'hands_job', 'pie_seen' dok ruke rade na radnji
             reply["speed"] = self.brain.speed(payload.get("state") or {})
             hold = self.brain.hold()
             if hold:
                 reply["hold"] = hold  # LUMI ne odgovara - mod drzi igru na pauzi
         else:
             reply["action"] = result
+        if self._reload_wanted(state):
+            reply["reload_mod"] = True  # mod ucita noviju razvojnu kopiju (build.py --install) ako postoji
         return reply
+
+    def _reload_wanted(self, state: dict) -> bool:
+        """Prvih RELOAD_MOD_SECONDS posle prvog stanja moda koji zna za 'reload_mod'."""
+        now = self.clock()
+        if self._reload_since is None and "reload_mod" in (state.get("features") or []):
+            self._reload_since = now
+        return self._reload_since is not None and now - self._reload_since <= RELOAD_MOD_SECONDS
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
@@ -154,15 +176,15 @@ async def main() -> None:
     log.info("Tekstovi igre: %d (prava imena radnji, predmeta i prozora).", len(strings.strings))
     hands = None
     if lumi_plays(args.brain) and not args.no_hands and sys.platform == "win32":
-        hands = BotHands(LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S"))
+        hands = BotHands(LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S"), strings=strings)
     bot = SimsBot(args.log_dir, args.brain, strings, hands)
     server = StateServer(port, bot.on_state)
     server.start()
     log.info("Sims bot slusa na 127.0.0.1:%d. Pokreni Sims i ucitaj sejv. Ctrl+C za kraj.", port)
     log.info(describe_brain(bot.brain))
     if bot.windows is not None:
-        log.info("Ruke: ukljucene (kursor miruje, prozore bira LUMI, klikce kursor)." if hands is not None
-                 else "Ruke: iskljucene (--no-hands) - prozore bira LUMI, predaje mod.")
+        log.info("Ruke: ukljucene (prozori i radnje kursorom; mod preuzima posle 2 neuspeha ili 15 s)." if hands is not None
+                 else "Ruke: iskljucene (--no-hands) - prozore i radnje bira LUMI, predaje mod.")
     try:
         await bot.run()
     finally:

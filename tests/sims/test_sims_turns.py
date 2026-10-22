@@ -20,6 +20,7 @@ from pydantic import ValidationError  # noqa: E402
 
 import sims_bot  # noqa: E402
 from simsbot import lumi  # noqa: E402
+from simsbot.action_lead import ActionLead  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPick, LumiPlayer, LumiTurn  # noqa: E402
 from simsbot.window_lead import WindowLead  # noqa: E402
@@ -568,6 +569,91 @@ check("obicno stanje i dalje ide u mozak", len(decide_calls), 1)
 lumi_calls = len(window_fake.calls)
 check("LUMI: isti odgovor", window_bot.on_state(knock), {"ok": True, "action": None, "want_options": False})
 check("LUMI ne trosi poziv na kucanje", len(window_fake.calls), lumi_calls)
+
+print("\n== bot i radnje klikom ==")
+
+
+class FakeActionHands:
+    """Ruke koje samo pamte posao za radnju (nista se ne pomera)."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def start(self, job):
+        pass
+
+    def start_click(self, job, events, done):
+        self.jobs.append(job)
+
+
+def hands_batch(batch, status="waiting"):
+    return {"batch": batch, "current": 0, "items": [
+        {"index": 0, "id": "2:20:0", "label": "Cereal", "status": status, "step": None, "attempt": 0, "why": None,
+         "interaction": None, "target": {"id": 101, "type": "object_fridge", "name": "Fridge", "level": 0}}]}
+
+
+def action_bot_with(steps, **needs):
+    new = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+    new.brain, new_fake = make()
+    new_fake.steps = steps
+    new.windows = WindowLead(new.brain, None, clock=lambda: NOW[0])
+    new.actions = ActionLead(FakeActionHands(), clock=lambda: NOW[0])
+    new.on_state({"state": state(**needs)})
+    wait(new.brain)
+    later(5)
+    return new
+
+
+action_bot = action_bot_with([2])
+reply = action_bot.on_state({"state": state(), "mod_version": "0.9", "seq": 1})
+check("odgovor sa radnjama nosi hands i rok od 15 s", (reply["hands"], reply["hands_max_seconds"], [a["id"] for a in reply["actions"]]),
+      (True, 15.0, ["2:20:0"]))
+check("grupa ima broj, a 'action' za stariji mod ostaje", (reply["batch"], reply["action"]["id"]), (1, "2:20:0"))
+check("jos nema posla za ruke (mod nije javio hands_batch)", action_bot.actions.hands.jobs, [])
+reply = action_bot.on_state({"state": state(hands_batch=hands_batch(1)), "mod_version": "0.9", "seq": 2})
+check("mod javio radnju: ruke dobijaju posao", [(j.batch, j.index, j.label) for j in action_bot.actions.hands.jobs], [(1, 0, "Cereal")])
+check("odgovor modu nosi hands_job i pie_seen", (reply["hands_job"]["do"], reply["pie_seen"]), ("wait", 0))
+check("prozori i dalje rade", reply["windows"], True)
+later(2)
+reply = action_bot.on_state({"state": state(last_batch={"batch": 1, "results": [
+    {"id": "2:20:0", "label": "Cereal", "ok": True, "result": "u redu od igraca", "by": "hands"}]}), "mod_version": "0.9", "seq": 3})
+check("kraj grupe: poruke u ispisu bota", [m for m in action_bot._messages if m.startswith(("  -> Cereal", "Radnje"))],
+      ["  -> Cereal: rukama", "Radnje: 1 rukama, 0 mod"])
+check("posle kraja nema naloga", "hands_job" in reply, False)
+
+hunger_bot = action_bot_with([1], needs={"hunger": 5})
+reply = hunger_bot.on_state({"state": state(needs={"hunger": 5})})
+check("opasnost (glad ispod 10): rok ruku 8 s", (reply["hands"], reply["hands_max_seconds"]), (True, 8.0))
+
+fire_bot = action_bot_with([1], fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])
+reply = fire_bot.on_state({"state": state(fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])})
+check("pozar: radnja bez ruku (mod ubacuje odmah)", ("actions" in reply, "hands" in reply), (True, False))
+
+rules_hands = FakeActionHands()
+rules_with_hands = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules", hands=rules_hands)
+rules_reply = rules_with_hands.on_state({"state": state()})
+check("--brain rules: nema ActionLead ni hands u odgovoru", (rules_with_hands.actions, "hands" in rules_reply), (None, False))
+no_hands_bot = action_bot_with([2])
+no_hands_bot.actions = None
+check("bez ruku (--no-hands): odgovor kao pre ruku", "hands" in no_hands_bot.on_state({"state": state()}), False)
+knock_reply = action_bot.on_state({"state": {"knock": True, "features": ["world", "reload_mod", "knock"], "game_running": True}})
+check("kucanje se i dalje odbija pre svega", knock_reply, {"ok": True, "action": None, "want_options": False})
+
+print("\n== osvezavanje moda (reload_mod) ==")
+reload_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+clock_now = [100.0]
+reload_bot.clock = lambda: clock_now[0]
+check("mod bez 'reload_mod' u features: nikad", "reload_mod" in reload_bot.on_state({"state": state()}), False)
+clock_now[0] += 30
+featured = state(features=["world", "reload_mod"])
+check("prvo stanje sa feature-om: reload_mod", reload_bot.on_state({"state": featured}).get("reload_mod"), True)
+clock_now[0] += 4
+check("4 s posle: i dalje", reload_bot.on_state({"state": featured}).get("reload_mod"), True)
+clock_now[0] += 2
+check("6 s posle: vise ne (nema kucanja lumi.reload)", "reload_mod" in reload_bot.on_state({"state": featured}), False)
+check("LUMI bot takodje trazi osvezavanje, a samo uz feature",
+      ("reload_mod" in action_bot_with([2]).on_state({"state": state()}), action_bot_with([2]).on_state({"state": featured}).get("reload_mod")),
+      (False, True))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

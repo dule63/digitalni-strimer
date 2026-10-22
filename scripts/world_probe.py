@@ -7,6 +7,7 @@ Esc, i to samo dok je meni na ekranu. Igra ostaje pauzirana.
 
     .venv\\Scripts\\python.exe scripts\\world_probe.py
     .venv\\Scripts\\python.exe scripts\\world_probe.py --targets fridge,bed
+    .venv\\Scripts\\python.exe scripts\\world_probe.py --front-only
 
 Pre pokretanja: igra otvorena (Windowed Fullscreen) sa ucitanim sejvom, mod sa
 funkcijom "world" (build.py --install, pa u igri lumi.reload ili restart igre),
@@ -16,6 +17,10 @@ prekida probu.
 
 Rezultati su u logs/hands/<vreme>/world/: summary.txt (kratak izvestaj), world.json,
 slike i menu.json po cilju. Poslednji red na izlazu je "SUMMARY: <putanja>".
+
+--front-only: samo dovede igru u prvi plan, ispise "FRONT: ok" ili "FRONT: nije uspelo" i izadje
+(0 ili 4); bez servera, bez probe i bez pokreta misa. Za kontrolera koji pre sims_bot.py
+treba da dovede igru napred kad korisnika nema.
 
 Izlazni kodovi: 0 GOTOVO, 2 nije pokrenuto (nema igre, port zauzet, mod ne salje
 stanje, sejv nije ucitan, otvoren prozor), 3 stara verzija moda, 4 igra nije u
@@ -208,6 +213,16 @@ def run(args, out_dir: Path) -> tuple[int, str]:
         server.stop()
 
 
+def front_only() -> int:
+    """Igra u prvi plan i izlaz: 0 ako je napred, 4 ako nije (ili nije pokrenuta). Mis se ne pomera."""
+    hwnd = find_game_hwnd()
+    if hwnd is not None and bring_game_to_front(hwnd):
+        print("FRONT: ok")
+        return 0
+    print("FRONT: nije uspelo")
+    return 4
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     parser = argparse.ArgumentParser(description="Proba sveta u igri: kamera, klik na predmet, kruzni meni (R2.1)")
@@ -215,8 +230,12 @@ def main() -> int:
                         help="ciljevi redom (podrazumevano %(default)s)")
     parser.add_argument("--max-seconds", type=float, default=wp.RUN_MAX_SECONDS, help="najduze trajanje probe (podrazumevano %(default)s)")
     parser.add_argument("--no-front", action="store_true", help="ne dovodi igru u prvi plan; odbrojava 5 s da to uradis sam")
+    parser.add_argument("--front-only", action="store_true",
+                        help="samo dovede igru u prvi plan i izadje (FRONT: ok -> 0, nije uspelo -> 4); bez probe i bez misa")
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    if args.front_only:
+        return front_only()
     unknown = [k for k in args.targets.split(",") if k.strip() and k.strip() not in wp.TARGET_ORDER]
     if unknown:
         parser.error("nepoznat cilj: %s (postoje: %s)" % (", ".join(unknown), ", ".join(wp.TARGET_ORDER)))

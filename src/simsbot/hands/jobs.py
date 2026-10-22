@@ -15,12 +15,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable
 
-from config import LOG_DIR
+from config import LOG_DIR, REPO_ROOT
 
 from . import screen, windows
 from .idle import Idler
 from .input import PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend
-from .pie import ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, Failure, wait_still
+from .pie import ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, ClickMemory, Failure, PieHands, wait_still
 from .windows import HandsWorker, Outcome, Task, WindowHands
 
 log = logging.getLogger(__name__)
@@ -399,15 +399,29 @@ class _LastLook:
 
 
 class BotHands:
-    """Ruke u botu: jedan radnik sa lutanjem kursora i poslovima za prozore. Nikad u testovima (pravi miš)."""
+    """Ruke u botu: jedan radnik sa lutanjem kursora, poslovima za prozore i radnjama klikom. Nikad u testovima (pravi miš).
 
-    def __init__(self, out_dir: Path | None = None, idle: bool = True) -> None:
+    strings: tekstovi igre (GameStrings) - treba ih kruznom meniju da bi znao imena natpisa.
+    """
+
+    def __init__(self, out_dir: Path | None = None, idle: bool = True, strings=None) -> None:
         self.out_dir = out_dir or LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S")
         self.hands = Hands(WinBackend())
         self.hands.on_player = self._on_player
         self.eyes = _LastLook(windows.Eyes())
         self._area_cache: tuple[float, screen.Rect | None] = (float("-inf"), None)
         self.worker = HandsWorker(idle=Idler(self.hands, self._area).step if idle else None)
+        self.memory = ClickMemory(REPO_ROOT / "cache" / "hands_world.json")
+        # events (ModEvents) stize sa svakim poslom; PieHands radi samo u niti ruku, jedan posao odjednom.
+        self.pie = PieHands(self.hands, self.eyes, self._grab, screen.Reader().read, None, self.memory,
+                            self.hands.backend.sleep, self.hands.backend.now, strings=strings, area=self._area)
+
+    def _grab(self, region: screen.Rect | None = None):
+        """Slika regiona ekrana (None = prozor igre), bez citanja teksta."""
+        rect = region or self._area()
+        if rect is None:
+            raise HandsStopped("prozor igre nije nadjen")
+        return screen.capture(rect)
 
     def _area(self) -> screen.Rect | None:
         """Prozor igre za lutanje (pamti se AREA_CACHE_SECONDS)."""
@@ -428,6 +442,21 @@ class BotHands:
     def start(self, job: HandsJob) -> None:
         """Posao ide u nit ruku; ishod se upisuje u job.outcome."""
         self.worker.submit(lambda: run_window_job(job, self.hands, self.eyes), lambda result, error: self._done(job, result, error))
+
+    def start_click(self, job: ClickJob, events: ModEvents, done: Callable[[Outcome], None]) -> None:
+        """Radnja klikom ide u istu nit ruku (prozori i lutanje se nikad ne preklapaju); done(ishod) na kraju."""
+        self.pie.events = events
+        self.worker.submit(lambda: run_click_job(job, self.pie, events, self.memory, self.out_dir),
+                           lambda result, error: self._click_done(job, events, result, error, done))
+
+    def _click_done(self, job: ClickJob, events: ModEvents, result: Outcome | None, error: Exception | None,
+                    done: Callable[[Outcome], None]) -> None:
+        if error is not None or result is None:
+            log.error("Posao ruku za radnju %s nije uspeo", job.label or job.option_id, exc_info=error)
+            result = Outcome(False, "greska: %s" % (error,))
+            events.command(job.batch, job.index, 1, "giveup", result.why)   # mod odmah preuzima
+        log.info("Ruke: %s - %s", job.label or job.option_id, "rukama" if result.ok else "ruke odustale (%s)" % result.why)
+        done(result)
 
     def _done(self, job: HandsJob, result: Outcome | None, error: Exception | None) -> None:
         if error is not None or result is None:

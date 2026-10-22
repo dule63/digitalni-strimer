@@ -364,6 +364,45 @@ izvrši); igra koja stoji jer ruke čekaju.
    → `Client.select_interaction`, izvor radnje je „pie menu").
    Ne uđe → još jedan pokušaj od koraka 3 → pa mod ubaci radnju sam.
 
+*Kako sada radi (R2.2, napisano i testirano, čeka probu u igri):*
+1. LUMI-in odgovor sa radnjama dobije `hands: true` i rok (`hands_max_seconds`: 15 s,
+   a 8 s kad je radnja zbog opasnosti — glad, WC, energija; za požar nema ruku, mod
+   ubacuje odmah). Mod grupu čuva i šalje `hands_batch` (po radnji: meta, korak,
+   pokušaj, razlog); dok ruke rade, mod radnju **ne** ubacuje sam. Bot čuva rok
+   13 s (ili rok − 2 s) po radnji; igra sve vreme teče. `lumi.pause` odbacuje ostatak grupe.
+2. Radnje idu jedna po jedna: sledeća krene tek kad mod javi da je prethodna gotova
+   (`done` / `pushed` / `failed`), i ne dok je otvoren prozor igre (njega vodi
+   `WindowLead`). Tok jedne radnje (`run_click_job`): nalog `focus` (kamera) →
+   ruke čekaju da se slika smiri **poređenjem slika** (do 3 mirne slike zaredom, najviše
+   2,5 s) → nišan → nalog `clicking` (mod traži LUMI-inu stavku u meniju) → klik →
+   put kroz meni → pogled ~1 s samo pred poslednjim klikom → klik → mod potvrdi da je
+   radnja u redu **od igrača** (izvor `pie_menu`).
+3. Nišan se **uči** (`cache/hands_world.json`): za svaku vrstu predmeta pamti se pomak
+   klika od sredine slike koji je pogodio (i promašaji); počinje se podrazumevanim
+   (0, −5, −10, +5, −15, −20 % visine), pa pogođenim pomacima te vrste, pa zbirnim.
+   Ako igra javlja hover, ruke prelaze preko prvih tačaka i klikću tek tamo gde je
+   igra rekla da je meta. Pamte se i: da li hover radi, da li Esc otvara meni igre
+   (tada se meni zatvara klikom u prazno), najduže smirivanje slike i raspored natpisa u
+   kružnom meniju (za pogađanje kad OCR ne vidi natpis).
+4. Natpis u meniju: prvo obično traženje teksta, pa uz **tačan spisak natpisa iz moda**
+   (svaki red sa ekrana se dodeli najsličnijem natpisu iz spiska, pa se traži onaj
+   koji je LUMI-in), pa uvećani isečak oko tačke klika, pa „More Choices", pa zapamćeno
+   mesto. Putanja kroz kategorije dolazi iz moda (`want.path`).
+5. **Mod odbija pogrešan izbor u meniju**: dok ruke rade, `select` koji nije LUMI-ina
+   stavka ne stiže do igre (u logu: `select ... ignored`), pa pogrešan klik ne izvrši ništa.
+6. Neuspeh: pogrešan predmet / zid / bez menija → Esc (samo dok je meni na ekranu) pa
+   drugi pokušaj malo pomereno (isti pomak se ne ponavlja); dva promašaja, ili drugi sprat,
+   ili ruke stanu (igrač pomerio miš, igra nije u prvom planu) → nalog `giveup` i mod
+   ubacuje radnju sam (`push_super_affordance`, kao pre ruku). U `logs/hands/bot-*/<grupa>-<i>.png`
+   i `.json` ostaju slika (krstić na tačkama klika) i razlog. Ako igra primi izbor, a mod ne
+   vidi radnju u redu, nema trećeg pokušaja (radnja bi ušla dvaput).
+7. Ishod: konzola bota ispisuje `-> <radnja>: rukama` ili `-> <radnja>: mod (<razlog>)` i
+   `Radnje: N rukama, M mod`; LUMI-ina potvrda (`krenulo`) dobija ` (mod)` kad je radnju zadao
+   mod. Rok od 15 s za potvrdu igre ne važi dok mod javlja `hands_batch` te grupe.
+8. `sims_bot.py` šalje `reload_mod` u prvih 5 s posle prvog stanja (mod učita noviju
+   razvojnu kopiju); `--no-hands` gasi i radnje (mod ubacuje kao pre). `scripts/world_probe.py
+   --front-only` dovede igru u prvi plan i izađe (0 ili 4), bez servera i bez miša.
+
 **Kad LUMI sama čita meni**
 - Mod pošalje šta piše u otvorenom meniju; LUMI kaže rečenicu i izabere jednu
   stavku. Format odgovora je isti kao za prozore (korak 2 etape 1), pa se ta dva
@@ -392,7 +431,7 @@ Svaki korak se završava probom u igri, pa commitom.
 |---|---|---|
 | **R2.0** | Živ kursor: prelet, mirno čekanje sa pokretom na 20–60 s, nastavak posle 10 s (izmena 2026-10-22: bez drhtanja) | u igri, kursor između poslova stoji mirno i povremeno ode do Sima, potrebe ili sata; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave — napisano i testirano, čeka probu u igri (`hands_probe.py`) |
 | **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde — napisano i testirano (`scripts/world_probe.py`), čeka probu u igri |
-| **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju |
+| **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju; brojač `Radnje: N rukama, M mod` u konzoli bota bar 9 od 10 rukama — napisano i testirano, čeka probu u igri |
 | **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |
 | **R2.4** | Druženje, otkazivanje, brzina igre | ove radnje se na strimu vide kao klikovi i tasteri |
 | **R2.5** | Telefon i meniji | poziv prijatelju i panel veština rade rukama |
@@ -414,6 +453,53 @@ Svaki korak se završava probom u igri, pa commitom.
   skupo, smanjuje se „ponekad nasumično".
 - Rezultati probe sveta (R2.1) su u `logs/hands/<vreme>/world/summary.txt` i
   upisuju se ovde posle probe u igri.
+
+**Proba u igri za R2.2** (radi korisnik ili kontroler; igra u „Windowed Fullscreen",
+sejv učitan, Sim kod kuće; OBS „Capture Cursor" uključen ako se snima)
+1. `.venv\Scripts\python.exe tests\sims\run_all.py` (svi osim `m2`/`m3` prolaze), pa
+   `.venv\Scripts\python.exe sims_mod\build.py --install`.
+2. Osvežavanje moda: pokretanje `sims_bot.py` šalje `reload_mod`; u
+   `Documents\Electronic Arts\The Sims 4\mod_logs\lumi_sims.log` mora da piše
+   `lumi.reload: osvezeno ...` sa vremenom posle `--install`. Ako mod u igri nema
+   `"reload_mod"` (stariji od R2.1), korisnik jednom ukuca `lumi.reload` (Ctrl+Shift+C)
+   ili restartuje igru.
+3. Kontroler (korisnika nema): `scripts\world_probe.py --front-only` → `FRONT: ok`; odmah
+   zatim `src\sims_bot.py` → u konzoli „Ruke: ukljucene…". Pauziranu igru bot ne pušta
+   (LUMI ne igra dok igra stoji): korisnik je pre odlaska ostavi da teče, ili se proba
+   radi uz korisnika.
+4. Šta se proverava:
+   - **a. Jedna radnja** (uz korisnika, ne dira miš): kad LUMI izabere npr. „Have a Quick
+     Meal" — kamera ode na frižider, kursor ode na njega, klik, meni, kursor ~1 s pored
+     stavke, klik; Sim krene. Konzola bota: `-> <tekst>: rukama`; log moda:
+     `Ruke: ... - u redu od igraca`.
+   - **b. Podmeni**: radnja sa kategorijom (npr. uzina iz podmenija, „More Choices" kod
+     predmeta sa mnogo radnji) — dva klika u meniju.
+   - **c. Promašaj**: kad prvi klik pogodi drugi predmet — Esc, drugi pokušaj malo
+     pomereno; dva promašaja → `-> <tekst>: mod (<razlog>)` i slika
+     `logs\hands\bot-*\<grupa>-<i>.png`.
+   - **d. Igrač**: pomeri miš dok kursor radi → `Ruke stoje: igrac koristi mis`, radnju
+     odmah ubaci mod; posle 10 s mira ruke nastavljaju.
+   - **e. Prozor posle klika**: ako stavka otvori prozor, posle klika preuzima tok
+     prozora (LUMI-ina rečenica, klik u prozoru); radnja se ne broji kao promašaj.
+   - **f. Opasnost**: glad ispod 10 → radnja ide rukama najviše 8 s, inače mod; požar →
+     mod odmah, bez kursora.
+   - **g. Igra**: 15–20 min običnog igranja (može i kontroler bez korisnika, korak 3).
+5. Šta kontroler čita posle (bez gledanja ekrana): konzola bota — zbir svih redova
+   `Radnje: N rukama, M mod` (cilj ≥ 9/10); log moda — `Ruke: grupa ... - N rukama, M mod`
+   i razlozi `mod ubacio sam (...)`; `logs\hands\bot-*\*.json` — razlozi promašaja;
+   `cache\hands_world.json` — naučeni pomaci po vrsti predmeta, `hover`, `esc_opens_menu`,
+   `settle.max`. Nijednom u logu moda ne sme da piše da je izvršena stavka koja nije
+   LUMI-ina (čuvar: `select ... ignored` je dozvoljen, to je odbijen pogrešan klik).
+6. Gotovo kad: a–f se vide kako je opisano, g daje ≥ 9/10 rukama i nijednu igru koja
+   stoji zbog ruku. Tek posle potvrde korisnika kontroler pravi završni commit i upisuje
+   mere ovde (push po dogovoru sa korisnikom).
+
+Odluke planera za R2.2: požar → mod odmah; ivica (glad/WC/energija) čeka ruke najviše
+8 s; radnja sa prekidom (TV) ide rukama, a zabavu zaustavlja mod posle potvrde (klik na X
+je R2.4); meta na drugom spratu → odmah mod, bez drugog pokušaja; socijalne radnje se ne
+nude u spisku (R2.4); pomaci se pamte po tačnom tipu predmeta uz zbirni „podrazumevani"
+za nepoznate tipove (posle R2.1 početni pomaci se mogu zameniti izmerenim); pauziranu
+igru bot ne pušta.
 
 ### Profil Sima (šta može sada)
 

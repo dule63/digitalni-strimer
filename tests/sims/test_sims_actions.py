@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from simsbot import action_lead  # noqa: E402
 from simsbot.action_lead import ActionLead  # noqa: E402
+from simsbot.hands import jobs as jobs_module  # noqa: E402
 from simsbot.hands import pie  # noqa: E402
 from simsbot.hands.input import KEYS, Hands  # noqa: E402
 from simsbot.hands.jobs import ClickJob, ModEvents, run_click_job  # noqa: E402
@@ -555,6 +556,51 @@ check("ActionLead.mark sa tim", lead_with().mark(dict(command), {}, *brain.last_
 fire_brain, fire_command = new_turn(fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])
 check("last_mark: pozar", fire_brain.last_mark, (True, True))
 check("ActionLead.mark sa pozarom: bez ruku", "hands" in lead_with().mark(dict(fire_command), {}, *fire_brain.last_mark), False)
+
+print("\n== BotHands.start_click (lazni radnik; prave ruke se ne prave) ==")
+
+
+class FakeWorker:
+    """Radnik ruku koji samo pamti posao; test sam ga izvrsi ili javi gresku."""
+
+    def __init__(self):
+        self.submitted = []
+
+    def submit(self, job, done):
+        self.submitted.append((job, done))
+
+
+def bare_bot_hands(worker):
+    """BotHands bez konstruktora: bez WinBackend-a, ekrana i OCR-a."""
+    bot_hands = object.__new__(jobs_module.BotHands)
+    bot_hands.worker, bot_hands.pie, bot_hands.memory, bot_hands.out_dir = worker, SimpleNamespace(events=None), "memorija", TMP / "bothands"
+    return bot_hands
+
+
+worker = FakeWorker()
+bot_hands = bare_bot_hands(worker)
+events, outcomes = ModEvents(), []
+click = ClickJob(7, 0, "101:5004:0", "Cereal", dict(FRIDGE_TARGET), 0.0)
+bot_hands.start_click(click, events, outcomes.append)
+check("posao ide u radnika ruku, PieHands dobija dogadjaje moda", (len(worker.submitted), bot_hands.pie.events is events), (1, True))
+worker.submitted[0][1](None, RuntimeError("nema ekrana"))
+check("izuzetak u radniku: done dobija giveup 'greska: ...'", [(o.ok, o.why) for o in outcomes], [(False, "greska: nema ekrana")])
+check("i mod odmah dobija nalog da preuzme", events.reply_fields()["hands_job"], {"batch": 7, "index": 0, "attempt": 1, "do": "giveup", "why": "greska: nema ekrana"})
+
+worker, events, outcomes = FakeWorker(), ModEvents(), []
+bot_hands = bare_bot_hands(worker)
+calls = []
+real_run = jobs_module.run_click_job
+jobs_module.run_click_job = lambda *args: calls.append(args) or Outcome(True, "rukama")
+try:
+    bot_hands.start_click(click, events, outcomes.append)
+    result = worker.submitted[0][0]()
+finally:
+    jobs_module.run_click_job = real_run
+check("radnik izvrsava run_click_job sa pie, pamcenjem i fasciklom za slike", (result.ok, calls[0][1:]), (True, (bot_hands.pie, events, "memorija", TMP / "bothands")))
+worker.submitted[0][1](result, None)
+check("uspeh stize do done bez naloga modu", ([o.ok for o in outcomes], events.reply_fields()), ([True], {}))
+check("izuzetak je u logu", any(level == logging.ERROR and "nije uspeo" in text for level, text in RECORDS.lines), True)
 
 print("\n== ulazi ruku ==")
 kinds = {e[0] for backend in ENVS for e in backend.events}
