@@ -22,6 +22,7 @@ import sims_bot  # noqa: E402
 from simsbot import lumi  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPick, LumiPlayer, LumiTurn  # noqa: E402
+from simsbot.window_lead import WindowLead  # noqa: E402
 
 ok = True
 
@@ -517,6 +518,29 @@ reply = bot.on_state({"state": state()})
 check("odgovor modu: radnje redom + lista se trazi stalno", ([a["id"] for a in reply["actions"]], reply["batch"], reply["want_options"], reply["ok"]),
       (["2:20:0", "3:30"], 1, True, True))
 check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-5-5): svaki potez je njen - prvo kaze, pa uradi.")
+
+print("\n== bot i prozori igre ==")
+rules_reply = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").on_state({"state": state()})
+check("pravila: odgovor kao danas, bez 'windows'", ("windows" in rules_reply, "window_plan" in rules_reply), (False, False))
+check("bot sa pravilima nema WindowLead", sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").windows, None)
+window_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+window_bot.brain, window_fake = make()
+window_bot.windows = WindowLead(window_bot.brain, None, clock=lambda: NOW[0])
+reply = window_bot.on_state({"state": state(options=None)})
+check("LUMI bot: odgovor ima windows", reply.get("windows"), True)
+picker = {"id": 41, "type": "picker", "kind": "UiObjectPicker", "cancel_id": 2, "choices": [], "open_seconds": 0.1,
+          "rows": [{"id": 3, "enabled": True, "sim": "Mila"}, {"id": 4, "enabled": True, "sim": "Zoe"}]}
+wait(window_bot.brain)
+window_fake.calls.clear()
+reply = window_bot.on_state({"state": state(window=picker)})
+if window_bot.brain.player._window_future is not None:  # odgovor je mozda vec preuzet
+    futures.wait([window_bot.brain.player._window_future], timeout=5)
+reply = window_bot.on_state({"state": state(window=picker)})
+check("prozor u stanju: odgovor nosi plan sa LUMI-inim izborom", (reply["windows"], reply.get("window_plan")),
+      (True, {"id": 41, "response": "ok", "picks": [4], "text": None}))
+check("poruke bota o prozoru", [m for m in window_bot._messages if m.startswith(("PROZOR", "LUMI:", "  -> prozor"))],
+      ['PROZOR 41 (picker, UiObjectPicker): "" - 2 izbora', 'LUMI: "Mac and cheese, obviously."', "  -> prozor: Zoe"])
+check("jedan poziv za prozor", [c["output_format"].__name__ for c in window_fake.calls], ["LumiPick"])
 
 print("\n== brzina igre, kao kad igra covek ==")
 check("budan kod kuce: brzina 2", reply["speed"], "SPEED2")

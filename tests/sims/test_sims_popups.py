@@ -4,6 +4,7 @@
 """
 
 import json
+import random
 import sys
 import tempfile
 import threading
@@ -13,12 +14,15 @@ from types import SimpleNamespace
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).parent))
 
 import anthropic  # noqa: E402
 import httpx2  # noqa: E402
 
-from simsbot.hands.jobs import HandsJob  # noqa: E402
-from simsbot.hands.windows import Outcome, Target, Typing  # noqa: E402
+from hands_fakes import RECIPES as ROW_NAMES, SIZES, Clock, FakeBackend, FakeEyes, FakePicker  # noqa: E402
+from simsbot.hands.input import PLAYER_QUIET_SECONDS, Hands, HandsStopped  # noqa: E402
+from simsbot.hands.jobs import HandsJob, run_window_job  # noqa: E402
+from simsbot.hands.windows import Outcome, Target, Task, Typing  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPick, LumiPlayer, LumiTurn  # noqa: E402
 from simsbot.window_lead import (  # noqa: E402
@@ -427,6 +431,93 @@ brain.decide(state())
 if brain.player._future is not None:
     futures.wait([brain.player._future], timeout=5)
 check("bez prozora pita", [c["output_format"].__name__ for c in fake.calls], ["LumiTurn"])
+
+# ================================================================== nit ruku (lazni ekran, lazan mis)
+
+print("\n== run_window_job: klik tek posle move_at ==")
+
+
+class TimedBackend(FakeBackend):
+    """Lazne ruke koje pamte u koje vreme (lazni sat) je pao klik."""
+
+    def __init__(self, clock, ui):
+        super().__init__(clock, ui)
+        self.down_times = []
+
+    def button(self, down):
+        if down:
+            self.down_times.append(self.clock.now)
+        super().button(down)
+
+
+def hands_world(**job_fields):
+    ui = FakePicker(ROW_NAMES, SIZES)
+    clock = Clock()
+    backend = TimedBackend(clock, ui)
+    hands = Hands(backend, random.Random(7))
+    fields = dict(window_id=1, rows=list(ROW_NAMES), opened=0.0, move_at=5.5, give_up_at=16.0, is_closed=lambda: ui.closed)
+    fields.update(job_fields)
+    job = HandsJob(**fields)
+    job.task = Task(clicks=[Target("Mac and Cheese"), Target("Family Size (4)", below="Mac and Cheese")], rows=list(ROW_NAMES))
+    return SimpleNamespace(ui=ui, clock=clock, backend=backend, hands=hands, eyes=FakeEyes(ui), job=job)
+
+
+def player_grabs_mouse(world):
+    """Igrac uzima mis: ruke to primete pri sledecem pokretu i staju."""
+    world.hands.move_to(400, 400)
+    world.backend.pos = (520, 460)
+    try:
+        world.hands.move_to(600, 300)
+    except HandsStopped:
+        pass
+
+
+world = hands_world()
+world.job.go.set()
+outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
+check("ishod ok, igra je dobila tacan red i porciju", (outcome.ok, world.ui.picked), (True, ("Mac and Cheese", "Family Size (4)")))
+check("prvi klik tek posle move_at (sat lazan)", world.backend.down_times[0] >= world.job.move_at, True)
+check("pre klika kursor je vec usao u prozor (pogled + pokret)", world.eyes.looks >= 2 and world.backend.moves > 0, True)
+
+print("\n== run_window_job: odluka nikad ne stize ==")
+world = hands_world()
+outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
+check("nema klika, ishod nije ok", (outcome.ok, outcome.why, world.backend.down_times, world.ui.picked),
+      (False, "nema odluke na vreme", [], None))
+check("cekalo je do give_up_at", world.clock.now >= world.job.give_up_at, True)
+
+print("\n== run_window_job: igra nije u prvom planu ==")
+world = hands_world()
+world.job.go.set()
+world.backend.exe = "opera.exe"
+outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
+check("ruke stale, nema klika", (outcome.ok, outcome.stopped, "igra nije u prvom planu" in outcome.why, world.backend.down_times),
+      (False, True, True, []))
+
+print("\n== run_window_job: igrac pomerio mis pa miruje 10 s ==")
+world = hands_world()
+world.job.go.set()
+pauses = []
+world.hands.on_player = pauses.append
+player_grabs_mouse(world)
+check("pauza igraca je poceta", pauses, [True])
+outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
+check("ruke nastavile i kliknule", (outcome.ok, world.ui.picked), (True, ("Mac and Cheese", "Family Size (4)")))
+check("tek posle 10 s mira", world.backend.down_times[0] >= PLAYER_QUIET_SECONDS, True)
+check("pauza zavrsena", pauses, [True, False])
+world = hands_world(give_up_at=8.0)
+world.job.go.set()
+player_grabs_mouse(world)
+outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
+check("rok prosao pre mira: stale, mod preuzima, bez klika", (outcome.ok, outcome.stopped, outcome.why, world.backend.down_times),
+      (False, True, "igrac drzi mis", []))
+
+print("\n== run_window_job: prozor zatvoren pre move_at ==")
+world = hands_world()
+world.job.is_closed = lambda: world.clock.now >= 3.0
+world.job.go.set()
+outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
+check("mod ga je zatvorio: ok, nema klika", (outcome.ok, outcome.why, world.backend.down_times), (True, "zatvoren pre klika", []))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

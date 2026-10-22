@@ -4,28 +4,39 @@ Prima stanje iz igre (sims_mod) i vraca sta Sim radi. Igra LUMI (Claude sa
 njenom licnoscu, persona/sims.md): svaki potez je njen - prvo kaze, pa uradi
 (simsbot/lead.py). Bez ANTHROPIC_API_KEY u .env igraju samo pravila.
 
+Prozore koji iskacu (spisak, recepti, polje za tekst, dugmici) bira LUMI jednim
+kratkim pozivom, a pravi kursor klikne njen izbor (simsbot/window_lead.py, ruke u
+simsbot/hands/); mod zna njen plan i sam preda izbor ako ruke zakasne ili zakazu.
+--no-hands: LUMI i dalje bira, ali mod predaje izbor bez kursora.
+
 Pokretanje (iz foldera projekta, pre ili posle igre - svejedno):
     .venv\\Scripts\\python.exe src\\sims_bot.py
+
+Ne radi zajedno sa scripts/hands_probe.py: oba slusaju isti port (8770).
 """
 
 import argparse
 import asyncio
 import logging
 import os
+import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import anthropic
 
 from config import LOG_DIR, REPO_ROOT
 from simsbot import DEFAULT_PORT
+from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
 from simsbot.lumi import MODEL, LumiPlayer
 from simsbot.monitor import StateMonitor
 from simsbot.rules import RuleBrain
 from simsbot.server import StateServer
 from simsbot.strings import GameStrings
+from simsbot.window_lead import WindowLead
 
 log = logging.getLogger("sims-bot")
 
@@ -33,10 +44,15 @@ log = logging.getLogger("sims-bot")
 SILENCE_SECONDS = 15.0
 
 
+def lumi_plays(kind: str) -> bool:
+    """Igra li LUMI (a ne pravila): zadato 'lumi' i ima kljuca."""
+    return kind != "rules" and bool(os.getenv("ANTHROPIC_API_KEY", "").strip())
+
+
 def make_brain(kind: str, log_dir: Path, strings: GameStrings | None = None) -> "RuleBrain | LumiLead":
     """'lumi' (podrazumevano) ili 'rules' - testovi nikad ne zovu pravi API."""
     key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if kind == "rules" or not key:
+    if not lumi_plays(kind):
         return RuleBrain()
     client = anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=1)
     return LumiLead(LumiPlayer(client, log_dir=log_dir, strings=strings))
@@ -49,8 +65,11 @@ def describe_brain(brain: "RuleBrain | LumiLead") -> str:
 
 
 class SimsBot:
-    def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi", strings: GameStrings | None = None) -> None:
+    def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi", strings: GameStrings | None = None,
+                 hands=None) -> None:
+        """`hands`: bilo sta sa start(job) - u botu BotHands (pravi kursor), u testovima lazne ruke ili nista."""
         self.brain = make_brain(brain, log_dir, strings)
+        self.windows = WindowLead(self.brain, hands) if isinstance(self.brain, LumiLead) else None
         self.monitor = StateMonitor(log_dir, strings, show_options=not isinstance(self.brain, LumiLead))
         self._messages: list[str] = []
         self._lock = threading.Lock()
@@ -63,7 +82,10 @@ class SimsBot:
         """Poziva ga HTTP nit za svako stanje iz igre. Mora biti brz."""
         # LUMI (Claude) razmislja u pozadini, pa njen potez ide u odgovoru na
         # neko od sledecih stanja. Pravila (--brain rules) odgovaraju odmah.
-        result, want_options, messages = self.brain.decide(payload.get("state") or {})
+        state = payload.get("state") or {}
+        result, want_options, messages = self.brain.decide(state)
+        # Prozori koji iskacu: LUMI bira, ruke klikcu, mod garantuje (poruke idu u isti ispis).
+        window_reply = self.windows.on_state(state, messages) if self.windows is not None else {}
         with self._lock:
             self._latest = payload
             self._received_at = time.monotonic()
@@ -73,6 +95,7 @@ class SimsBot:
         reply = {"ok": True, "action": None, "want_options": want_options}
         if isinstance(self.brain, LumiLead):
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
+            reply.update(window_reply)  # 'windows', 'window_plan', 'window'
             reply["speed"] = self.brain.speed(payload.get("state") or {})
             hold = self.brain.hold()
             if hold:
@@ -119,16 +142,24 @@ async def main() -> None:
     parser.add_argument("--port", type=int, default=DEFAULT_PORT, help=argparse.SUPPRESS)
     parser.add_argument("--log-dir", type=Path, default=LOG_DIR, help=argparse.SUPPRESS)
     parser.add_argument("--brain", choices=("lumi", "rules"), default="lumi", help=argparse.SUPPRESS)
+    parser.add_argument("--no-hands", action="store_true",
+                        help="LUMI bira u prozorima, mod predaje bez kursora")
     args = parser.parse_args()
     port = args.port
 
     strings = GameStrings(REPO_ROOT / "cache")
     log.info("Tekstovi igre: %d (prava imena radnji, predmeta i prozora).", len(strings.strings))
-    bot = SimsBot(args.log_dir, args.brain, strings)
+    hands = None
+    if lumi_plays(args.brain) and not args.no_hands and sys.platform == "win32":
+        hands = BotHands(LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S"))
+    bot = SimsBot(args.log_dir, args.brain, strings, hands)
     server = StateServer(port, bot.on_state)
     server.start()
     log.info("Sims bot slusa na 127.0.0.1:%d. Pokreni Sims i ucitaj sejv. Ctrl+C za kraj.", port)
     log.info(describe_brain(bot.brain))
+    if bot.windows is not None:
+        log.info("Ruke: ukljucene (kursor miruje, prozore bira LUMI, klikce kursor)." if hands is not None
+                 else "Ruke: iskljucene (--no-hands) - prozore bira LUMI, predaje mod.")
     try:
         await bot.run()
     finally:

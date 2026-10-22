@@ -6,7 +6,8 @@ spisak, pa klikne izabrani red (kod recepata: recept, pa velicinu); u polje za
 tekst prvo klikne, pa kuca. Sta ce izabrati odlucuje sama proba (red otprilike
 na dve trecine spiska) - ovde se gledaju ruke, ne izbor.
 
-Slike i nalazi idu u logs/hands/<vreme>/.
+Slike i nalazi idu u logs/hands/<vreme>/. Sims bot sada ima ruke (src/sims_bot.py,
+LUMI bira u prozorima); ova proba ostaje za merenje i slike, a ne radi zajedno sa botom (isti port).
 
 Pokretanje (Sims bot mora biti ugasen, igra otvorena sa ucitanim sejvom):
 

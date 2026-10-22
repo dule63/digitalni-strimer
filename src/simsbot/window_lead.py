@@ -16,7 +16,7 @@ import time
 from dataclasses import dataclass, field
 
 from prompts import render
-from simsbot.hands.jobs import HandsJob
+from simsbot.hands.jobs import MOVE_LEAD_SECONDS, HandsJob
 from simsbot.hands.windows import Target, Task, Typing
 from simsbot.lead import LumiLead
 from simsbot.lumi import tidy_say
@@ -33,7 +33,6 @@ BODY_MAX_CHARS = 300      # tekst prozora u pitanju
 SHORT_OPEN_SECONDS = 5.0
 LONG_OPEN_SECONDS = 7.0
 SHORT_LIST_ROWS = 12
-MOVE_LEAD_SECONDS = 1.5
 # Rokovi (od otvaranja prozora, ako nije drugacije): LUMI mora da odgovori, ruke da zavrse, mod da potvrdi.
 ANSWER_MAX_SECONDS = 8.0
 PLAN_ACK_MAX_SECONDS = 3.0      # od odluke: mod mora da potvrdi plan

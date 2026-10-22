@@ -171,7 +171,7 @@ osnovu; S-faze su plan „LUMI igra celu igru" (odobren 2026-09-28).
 | **S0** | Temelj istine: `lumi.catalog` u igri + čitanje engleskih imena iz `Strings_ENG_US.package` | tačni spiskovi u `docs/sims-mogucnosti.md`; LUMI vidi prava imena radnji/recepata/placeva — ✅ završeno |
 | **L** | **LUMI vodi** (spoj dela S1 i S4, pre S2): LUMI bira skoro sve — i hitno; zna raspored škole/posla; preuzima i ono što Sim sam započne; komentariše i radnje pravila. Korak 1: mod (raspored, „sam izabrao", nivo recepta, pauza kad bot nestane). Korak 2: bot i persona | dan u igri u kom LUMI donosi ~90% odluka: Sim ustane za školu, jede u normalno vreme, ne propusti školu; pravila uskaču samo na ivici opasnosti |
 | **S1** | Ostatak profila Sima u stanju i promptu (osobine, odnosi, želje i strahovi, mesto) | LUMI obrazlaže izbor profilom („teen bez para → posao") |
-| **R** | **Ruke** (zamenjuje S2): LUMI igra pravim mišem i tastaturom. Etapa 1: prozori koji iskaču — spiskovi (pickeri), polja za tekst, prozori događaja. Etapa 2 (R2.0–R2.5): živ kursor, pa sve obične radnje mišem — kamera na predmet, klik, kružni meni, druženje, otkazivanje, brzina, telefon. Mod opisuje prozor, vidi šta je igra primila i sam predaje izbor ako ruke ne uspeju | na strimu se vidi: prozor se otvori, kursor „čita" spisak, LUMI kaže šta bira, kursor klikne; tekst se kuca slovo po slovo; svaka radnja je klik; kursor nikad ne stoji „mrtav"; igra nikad ne ostane zaglavljena |
+| **R** | **Ruke** (zamenjuje S2): LUMI igra pravim mišem i tastaturom. Etapa 1: prozori koji iskaču — spiskovi (pickeri), polja za tekst, prozori događaja (etapa 1 korak 2: u botu (2026-10-22), čeka probu u igri). Etapa 2 (R2.0–R2.5): živ kursor, pa sve obične radnje mišem — kamera na predmet, klik, kružni meni, druženje, otkazivanje, brzina, telefon. Mod opisuje prozor, vidi šta je igra primila i sam predaje izbor ako ruke ne uspeju | na strimu se vidi: prozor se otvori, kursor „čita" spisak, LUMI kaže šta bira, kursor klikne; tekst se kuca slovo po slovo; svaka radnja je klik; kursor nikad ne stoji „mrtav"; igra nikad ne ostane zaglavljena |
 | **S3** | Novi izvori: telefon, drugi Simovi (društvene + mixeri), panel odnosa, inventar (domaći!) | Social raste; Andrew radi domaći; zove prijatelja telefonom |
 | **S4** | Slojevi odlučivanja: ciljevi + oblasti + budžet | 1 dan u igri sa ciljem koji LUMI sama izabere, trošak u granici |
 | **S5** | Svet: izlasci (park, biblioteka, teretana…), posete, povratak kući, stanje „van kuće" | LUMI ode negde, radi nešto tamo, vrati se |
@@ -240,14 +240,24 @@ pogledaj ekran → nađi natpis (po potrebi skroluj) → klikni → pitaj mod da
 prozor zatvorio → dalje. Nova vrsta prozora traži samo da mod opiše šta u njoj piše.
 Ono što ruke još ne umeju rešava mod, a slika prozora ostaje u `logs/hands/`.
 
-Tok jednog prozora:
+Tok jednog prozora (korak 2 etape 1 — u botu od 2026-10-22, čeka probu u igri):
 1. Igra otvori prozor; mod ga pusti da se prikaže i botu pošalje opis: naslov, redovi
    (ime, cena, da li je dozvoljen i zašto nije), polja za tekst, dugmići.
-2. Kursor ode na spisak i „čita": prelazi preko redova, skroluje ako ih ima još.
-   Traje najmanje ~2 s + ~0,5 s po redu, a najmanje dok LUMI ne odluči.
-3. LUMI kaže rečenicu i izabere; kursor ode na taj red, kratko zastane, klik.
-4. Mod javi šta je igra primila. Ako to nije LUMI-in izbor ili prozor nije zatvoren,
-   mod sam preda njen izbor.
+2. Kursor **jednom uđe u prozor** (kratak pogled, bez „čitanja" svakog reda; ruke
+   pamte gde je koji red). Istovremeno LUMI dobija jedan kratak poziv
+   (`prompts/sims_window.v1.md`) i odgovara rečenicom o ponuđenom i brojem
+   (+ tekstom za polje). Nikad ne otkazuje spisak.
+3. Bot javi modu njen izbor („plan") pre klika, pa kursor ode na taj red i klikne:
+   prozor je otvoren oko **5 s** (kratak spisak, dugmići, tekst) ili oko **7 s**
+   (recepti i dugi spiskovi; recept traži dva klika). Ako LUMI ne stigne za 8 s, bira
+   pravilo: prvi red spiska, odnosno „Cancel" za dugmiće.
+4. Mod javi šta je igra primila i **pogrešan klik ne propušta**: ako klik nije
+   LUMI-in izbor, igri se ne preda ništa, nego mod sam preda njen izbor.
+   Ruke zakažu, stanu (igrač uzeo miš, igra nije u prvom planu) ili ne stignu — mod
+   preda njen izbor; bot ga traži najkasnije posle 16 s, a mod sam preuzima na 20 s
+   (rok). Nestane li bota, mod odmah preda izbor, pa igra ne stoji.
+   Prozor koji igrač sam otvori mišem ostaje otvoren ~10–12 s, jer ruke čekaju
+   10 s mira misa.
 
 Potvrđeno u igri (1.128, 2026-10-07):
 - kursor i klik preko `SendInput` stižu do igre; slika ekrana (GDI) radi dok je igra
