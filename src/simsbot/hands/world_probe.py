@@ -8,14 +8,21 @@ salje ih botu; bot salje numerisane naloge (start, focus, cancel, end). Ruke sam
 klikcu i pomeraju mis; sta je igra stvarno primila zna mod.
 """
 
+import json
+import logging
+import math
 import threading
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 
 from . import screen
+from .input import HandsStopped
 from ..strings import loc_text
+
+log = logging.getLogger(__name__)
 
 CAMERA_WATCH_SECONDS = 3.0      # koliko se gleda kamera posle komande
 FRAME_EVERY_SECONDS = 0.05
@@ -255,7 +262,7 @@ def _target_row(row: dict) -> list[str]:
     if not click:
         hit_text = "-"
     elif click.get("menu_event") is False:
-        hit_text = "nema menija"
+        hit_text = "nema menija" + (" (%s)" % click["pick"]["type"] if click.get("pick") else "")
     else:
         pick = click.get("pick") or {}
         what = click.get("target") or "nista"
@@ -275,7 +282,10 @@ def _target_row(row: dict) -> list[str]:
         else:
             choice_text += " " + choice.get("note", "nije u redu")
     close = row.get("close") or {}
-    close_text = "-" if not close else "%s: %s" % (close.get("method"), {True: "zatvoren", False: "OSTAO", None: "?"}[close.get("closed")])
+    if close.get("note"):
+        close_text = "%s: %s" % (close.get("method"), close["note"])
+    else:
+        close_text = "-" if not close else "%s: %s" % (close.get("method"), {True: "zatvoren", False: "OSTAO", None: "?"}[close.get("closed")])
     return [row["kind"], _ms(row.get("camera")), center, best_text, hit_text, menu_text, choice_text, close_text]
 
 
@@ -421,3 +431,597 @@ class ModLink:
         with self._lock:
             if window_id not in self._close:
                 self._close.append(window_id)
+
+
+# ---------------------------------------------------------------- tok probe
+class _Abort(Exception):
+    """Proba staje: (status, razlog)."""
+
+    def __init__(self, status: str, reason: str) -> None:
+        super().__init__(reason)
+        self.status, self.reason = status, reason
+
+
+class WorldProbe:
+    """Jedna proba sveta: ivica, pa za svaki cilj kamera, hover, klik, meni, izbor, zatvaranje.
+
+    grab(region) daje sliku bez citanja teksta (region None = ceo prozor igre),
+    refocus() vraca igru u prvi plan. Sva cekanja idu kroz hands.backend (u testu lazni sat).
+    Jedini taster je Esc, i to samo dok je meni na ekranu.
+    """
+
+    def __init__(self, hands, eyes, grab, link, out_dir: Path, strings, refocus) -> None:
+        self.hands, self.eyes, self.grab, self.link = hands, eyes, grab, link
+        self.out, self.strings, self.refocus = Path(out_dir), strings, refocus
+        self.rect: screen.Rect | None = None
+        self.targets: dict[str, dict] = {}
+        self.report: dict = {"status": "GOTOVO", "reason": None, "targets": [], "notes": []}
+        self.hover_works: bool | None = None
+        self._hover_points = 0
+        self._open_menu: dict | None = None     # 'menu' dogadjaj koji je (verovatno) jos na ekranu
+        self._open_labels: list[str] = []       # natpisi tog menija (i podmenija), za proveru na ekranu
+        self._started_ids: set = set()
+        self._cancelled = 0
+        self._target_started = 0.0
+
+    # ------------------------------------------------------------ pomocno
+    def _now(self) -> float:
+        return self.hands.backend.now()
+
+    def _sleep(self, seconds: float) -> None:
+        self.hands.backend.sleep(seconds)
+
+    def _note(self, text: str) -> None:
+        log.info("  %s", text)
+        self.report["notes"].append(text)
+
+    def _world(self) -> dict:
+        return self.link.state().get("world") or {}
+
+    def _png(self, name: str, image, marks: list[tuple[int, int]] | None = None) -> None:
+        if image is not None:
+            screen.save_png(self.out / name, image, [self._rel(x, y) for x, y in marks or ()])
+
+    def _rel(self, x: int, y: int) -> tuple[int, int]:
+        return x - self.rect.x, y - self.rect.y
+
+    def _center(self) -> tuple[int, int]:
+        return self.rect.x + self.rect.w // 2, self.rect.y + self.rect.h // 2
+
+    def _target_over(self) -> bool:
+        return self._now() - self._target_started > TARGET_MAX_SECONDS
+
+    # ------------------------------------------------------------ tok
+    def run(self, kinds=TARGET_ORDER, max_seconds: float = RUN_MAX_SECONDS) -> dict:
+        kinds = list(kinds)
+        started = self._now()
+        deadline = started + max_seconds
+        self.report["time"] = time.strftime("%Y-%m-%d %H:%M:%S")
+        self.out.mkdir(parents=True, exist_ok=True)
+        try:
+            try:
+                self._begin()
+                self._unit(self._edge)
+                for index, kind in enumerate(kinds):
+                    if self._now() >= deadline:
+                        self._note("vreme probe je isteklo (%d s) - preskoceno: %s" % (max_seconds, ", ".join(kinds[index:])))
+                        break
+                    self._unit(lambda index=index, kind=kind: self._target(index, kind))
+            except _Abort as stop:
+                self.report["status"], self.report["reason"] = stop.status, stop.reason
+            except HandsStopped as exc:
+                self.report["status"], self.report["reason"] = "PREKINUTO", str(exc)
+            except KeyboardInterrupt:
+                self.report["status"], self.report["reason"] = "PREKINUTO", "prekinuto sa tastature"
+                raise
+            except Exception as exc:
+                log.exception("Greska u probi sveta")
+                self.report["status"], self.report["reason"] = "PREKINUTO", "greska: %r" % (exc,)
+        finally:
+            self._finish(started)
+        return self.report
+
+    def _unit(self, work) -> None:
+        """Jedan deo probe; ako igra nije u prvom planu, jednom je vrati napred pa ponovi deo."""
+        for attempt in (0, 1):
+            try:
+                work()
+                return
+            except HandsStopped as exc:
+                reason = str(exc)
+                if "igrac" in reason:
+                    raise _Abort("PREKINUTO", "igrac je uzeo mis")
+                if "prvom planu" in reason and attempt == 0:
+                    self._note("igra nije bila u prvom planu - vracam je napred i ponavljam")
+                    if not self.refocus():
+                        raise _Abort("PREKINUTO", "igra nije u prvom planu")
+                    self._dismiss_open()
+                    continue
+                raise _Abort("PREKINUTO", reason)
+
+    def _finish(self, started: float) -> None:
+        report = self.report
+        try:
+            self._dismiss_open()
+        except HandsStopped as exc:
+            self._note("ciscenje menija nije uspelo: %s" % exc)
+        except Exception:
+            log.exception("Ciscenje menija nije uspelo")
+        try:
+            self._started_ids |= set(self._world().get("started") or [])
+            cmd = self.link.send("end")
+            if self.link.wait_done(cmd, DONE_WAIT_SECONDS) is None:
+                self._note("mod nije potvrdio kraj probe (end)")
+        except Exception:
+            log.exception("Kraj probe (end) nije poslat")
+        self.hands.release()
+        report["seconds"] = int(self._now() - started)
+        report["speed_after"] = self.link.state().get("speed")
+        report["started"], report["cancelled"] = len(self._started_ids), self._cancelled
+        report["hover_works"] = self.hover_works
+        report["camera_events"] = len(self.link.events(what="camera"))
+        if self.rect is not None:
+            report["window"] = [self.rect.w, self.rect.h]
+        try:
+            (self.out / "world.json").write_text(json.dumps(report, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+            (self.out / "summary.txt").write_text(summary_text(report), encoding="utf-8")
+        except OSError:
+            log.exception("Izvestaj nije upisan")
+
+    def _begin(self) -> None:
+        cmd = self.link.send("start")
+        done = self.link.wait_done(cmd, START_WAIT_SECONDS)
+        if done is None or not done.get("ok"):
+            raise _Abort("NIJE POKRENUTO", "mod: %s" % ((done or {}).get("result") or "nema odgovora"))
+        state = self.link.state()
+        world = state.get("world") or {}
+        self.report["features"] = state.get("features")
+        self.report["speed_before"] = world.get("speed_before")
+        self.targets = {t["kind"]: t for t in world.get("targets") or []}
+        try:
+            view = self.eyes.look()
+        except HandsStopped as exc:
+            raise _Abort("NIJE POKRENUTO", str(exc))
+        self.rect = view.rect
+        self.hands.bounds = view.rect
+        self._png("00-start.png", view.image)
+
+    # ------------------------------------------------------------ kamera
+    def _frames(self, region, seconds: float) -> tuple[list[tuple[float, float]], object]:
+        """Slike na FRAME_EVERY_SECONDS tokom `seconds`: [(vreme, razlika od prethodne)] i poslednja slika."""
+        previous = self.grab(region)
+        began = self._now()
+        samples = []
+        while True:
+            self._sleep(FRAME_EVERY_SECONDS)
+            frame = self.grab(region)
+            elapsed = self._now() - began
+            samples.append((elapsed, frame_diff(previous, frame)))
+            previous = frame
+            if elapsed >= seconds:
+                return samples, frame
+
+    def _noise(self, region) -> float:
+        """Razlika dve uzastopne slike mirnog prizora (sum slike)."""
+        frames = [self.grab(region)]
+        for _ in range(NOISE_FRAMES - 1):
+            self._sleep(FRAME_EVERY_SECONDS)
+            frames.append(self.grab(region))
+        diffs = [frame_diff(a, b) for a, b in zip(frames, frames[1:])]
+        return sum(diffs) / len(diffs)
+
+    def _focus(self, target: dict) -> dict:
+        """Kamera na cilj: salje nalog i gleda ceo prozor dok se ne smiri. Vraca merenje i slike."""
+        noise = self._noise(None)
+        threshold = max(MOVE_MIN_DIFF, noise * MOVE_NOISE_FACTOR)
+        first = self.grab(None)
+        n0 = self.link.last_n()
+        cmd = self.link.send("focus", target=target["id"])
+        began = self._now()
+        previous, samples, moved, still = first, [], False, 0
+        while True:
+            self._sleep(FRAME_EVERY_SECONDS)
+            frame = self.grab(None)
+            elapsed = self._now() - began
+            diff = frame_diff(previous, frame)
+            previous = frame
+            samples.append((elapsed, diff))
+            if diff > threshold:
+                moved, still = True, 0
+            else:
+                still += 1
+            if elapsed >= CAMERA_WATCH_SECONDS or (moved and still >= STILL_FRAMES_TO_SETTLE):
+                break
+        done = self.link.wait_done(cmd, DONE_WAIT_SECONDS) or {}
+        return {"motion": motion(samples, noise), "first": first, "last": frame, "n0": n0, "done": done}
+
+    def _camera(self, nn: str, target: dict, row: dict) -> None:
+        result = self._focus(target)
+        measured, done = result["motion"], result["done"]
+        self._sleep(0.5)    # mod javlja dogadjaje do pola sekunde kasno
+        events = self.link.events(result["n0"], "camera")
+        camera = {"kind": measured.kind, "seconds": round(measured.seconds, 2), "moving_frames": measured.moving_frames,
+                  "noise": round(measured.noise, 2), "peak": round(measured.peak, 1), "ok": bool(done.get("ok")),
+                  "how": done.get("result"), "events": len(events)}
+        if events:
+            last = events[-1].get("target")
+            camera["last_target"] = last
+            if last and target.get("pos"):
+                camera["distance"] = round(math.dist(last, target["pos"]), 1)
+        row["camera"] = camera
+        if not done.get("ok"):
+            self._note("%s: kamera - mod kaze: %s" % (target["kind"], done.get("result") or "nema odgovora"))
+        self._png("%s-%s-cam-first.png" % (nn, target["kind"]), result["first"])
+        self._png("%s-%s-cam-last.png" % (nn, target["kind"]), result["last"])
+
+    # ------------------------------------------------------------ ivica
+    def _edge(self) -> None:
+        me = self.targets.get("self")
+        if me is None:
+            self._note("ivica preskocena: aktivni Sim nije medju ciljevima")
+            return
+        rect = self.rect
+        cx, cy = self._center()
+        region = screen.Rect(rect.x + rect.w // 4, rect.y + rect.h // 4, rect.w // 2, rect.h // 2)
+        self.hands.move_to(cx, cy, overshoot=False)
+        self._focus(me)
+        noise = self._noise(region)
+        edge, moved = {}, []
+        for offset in EDGE_OFFSETS_PX:
+            self.hands.move_to(rect.x + rect.w - 1 - offset, rect.y + rect.h // 2, overshoot=False)
+            samples, last = self._frames(region, EDGE_HOLD_SECONDS)
+            measured = motion(samples, noise)
+            edge[str(offset)] = measured.kind
+            self._png("00-edge-%d.png" % offset, last)
+            self.hands.move_to(cx, cy, overshoot=False)
+            if measured.kind != "still":
+                moved.append(offset)
+                self._focus(me)
+        self.report["edge"] = edge
+        safe = [o for o in EDGE_OFFSETS_PX if o not in moved and all(o > m for m in moved)]
+        self.report["safe_margin_px"] = min(safe) if safe else ">%d" % max(EDGE_OFFSETS_PX)
+
+    # ------------------------------------------------------------ cilj
+    def _target(self, index: int, kind: str) -> None:
+        nn = "%02d" % (index + 1)
+        row = self._fresh_row(kind)
+        target = self.targets.get(kind)
+        if target is None:
+            row["present"] = False
+            self._note("%s: nema na placu" % kind)
+            return
+        log.info("CILJ %s: %s (%s)", kind, target.get("name"), target.get("id"))
+        row["present"] = True
+        row["id"], row["name"] = target["id"], target.get("name")
+        self._target_started = self._now()
+        self._camera(nn, target, row)
+        results = self._hover(nn, target, row)
+        point, pre = self._click_point(target, row)
+        event = self._click(nn, target, row, point, pre)
+        labels, hits, scale = self._read_menu(nn, row, event, point) if event else ([], {}, 1)
+        if event and row["click"]["hit"]:
+            self._choose(nn, kind, row, event, labels, hits, scale)
+        self._close(nn, index, target, row, event, hits, point, results)
+
+    def _fresh_row(self, kind: str) -> dict:
+        for row in self.report["targets"]:
+            if row["kind"] == kind:
+                row.clear()
+                row["kind"] = kind
+                return row
+        row = {"kind": kind}
+        self.report["targets"].append(row)
+        return row
+
+    # ------------------------------------------------------------ hover
+    def _hover(self, nn: str, target: dict, row: dict) -> list[dict]:
+        if self.hover_works is False:
+            return []
+        points = hover_points(self.rect)
+        middle = [p for p in points if p[0] == 0.0]
+        sides = [p for p in points if p[0] != 0.0]
+        results, hits = [], []
+        for number, (dx, dy, x, y) in enumerate(middle + sides):
+            if number >= len(middle) and hits:
+                break    # srednja kolona je dala tacke: strane ne trebaju (vreme)
+            if self._now() - self._target_started > TARGET_MAX_SECONDS / 2:
+                self._note("%s: hover prekinut (vreme)" % target["kind"])
+                break
+            n0 = self.link.last_n()
+            self.hands.move_to(x, y, overshoot=False)
+            self._sleep(HOVER_WAIT_SECONDS)
+            events = self.link.events(n0, "hover")
+            result = {"dx": dx, "dy": dy, "x": x, "y": y, "event": bool(events), "target_id": None, "target": None, "pick": None}
+            if events:
+                last = events[-1]
+                self.hover_works = True
+                result.update(target_id=last.get("target_id"), target=last.get("target"), pick=last.get("pick"),
+                              interactable=last.get("interactable"))
+            results.append(result)
+            self._hover_points += 1
+            if result["target_id"] == target["id"]:
+                hits.append((dx, dy, x, y))
+            if self.hover_works is None and self._hover_points >= HOVER_PROBE_POINTS:
+                self.hover_works = False
+                self._note("igra ne javlja hover (nijedan 'hover' dogadjaj na %d tacaka)" % HOVER_PROBE_POINTS)
+                break
+        row["hover"] = results
+        row["hover_hits"] = len(hits)
+        if self.hover_works:
+            center = next((r for r in results if r["dx"] == 0.0 and r["dy"] == 0.0), None)
+            row["center_hit"] = None if center is None else center["target_id"] == target["id"]
+        if results:
+            self._png("%s-%s-hover.png" % (nn, target["kind"]), self.grab(None), [(h[2], h[3]) for h in hits])
+        best = best_point(hits)
+        if best is not None:
+            row["best"] = {"dx": best[0], "dy": best[1], "x": best[2], "y": best[3], "dy_px": best[3] - self._center()[1]}
+        return results
+
+    # ------------------------------------------------------------ tacka klika
+    def _click_point(self, target: dict, row: dict) -> tuple[tuple[int, int], dict | None]:
+        """(tacka, 'menu' dogadjaj ako je trazenje klikom vec otvorilo pravi meni)."""
+        best = row.get("best")
+        if best is not None:
+            return (best["x"], best["y"]), None
+        cx, cy = self._center()
+        if self.hover_works is False:
+            for dx, dy, x, y in [p for p in hover_points(self.rect) if p[0] == 0.0][:5]:
+                n0 = self.link.last_n()
+                self.hands.click(x, y)
+                event = self.link.wait_event("menu", n0, MENU_WAIT_SECONDS)
+                hit = event is not None and event.get("target_id") == target["id"]
+                if dy == 0.0:
+                    row["center_hit"] = hit
+                if event is None:
+                    continue
+                self._remember_menu(event)
+                if hit:
+                    row["best"] = {"dx": dx, "dy": dy, "x": x, "y": y, "dy_px": y - cy, "by": "klik"}
+                    return (x, y), event
+                self._esc_and_verify(event, "pogresan meni (%s)" % ((event.get("pick") or {}).get("type") or "?"))
+            self._note("%s: trazenje klikom nije nasao cilj u 5 klikova" % target["kind"])
+        return (cx, cy), None
+
+    # ------------------------------------------------------------ klik
+    def _click(self, nn: str, target: dict, row: dict, point: tuple[int, int], pre: dict | None) -> dict | None:
+        event = pre
+        if event is None:
+            n0 = self.link.last_n()
+            self.hands.click(*point)
+            event = self.link.wait_event("menu", n0, MENU_WAIT_SECONDS)
+        click = {"x": point[0], "y": point[1], "menu_event": event is not None, "hit": False}
+        if event is None:
+            seen = next((r for r in row.get("hover") or [] if (r["x"], r["y"]) == point and r.get("event")), None)
+            if seen is not None:    # bez menija: bar hover kaze sta je tu (npr. PICK_WALL)
+                click.update(target_id=seen["target_id"], target=seen["target"], pick=seen["pick"])
+        else:
+            self._remember_menu(event)
+            click.update(target_id=event.get("target_id"), target=event.get("target"), pick=event.get("pick"),
+                         hit=event.get("target_id") == target["id"])
+        row["click"] = click
+        self._png("%s-%s-click.png" % (nn, target["kind"]), self.grab(None), [point])
+        if event is None:
+            self._note("%s: klik (%d, %d) nije dao kruzni meni%s" % (
+                target["kind"], point[0], point[1], " (%s)" % click["pick"]["type"] if click.get("pick") else ""))
+        elif not click["hit"]:
+            self._note("%s: klik je pogodio %s (%s), a ne cilj" % (
+                target["kind"], click.get("target") or "nista", (click.get("pick") or {}).get("type")))
+        return event
+
+    def _remember_menu(self, event: dict) -> None:
+        self._open_menu = event
+        self._open_labels = [label.text for label in menu_labels(event, self.strings)]
+
+    # ------------------------------------------------------------ meni
+    def _read_menu(self, nn: str, row: dict, event: dict, point: tuple[int, int]):
+        kind = row["kind"]
+        labels = menu_labels(event, self.strings)
+        self._sleep(MENU_SETTLE_SECONDS)
+        view = self.eyes.look(1)
+        hits = label_hits(view, labels)
+        scale = 1
+        if labels and len(hits) * 2 < len(labels):
+            better_view = self.eyes.look(2)
+            better = label_hits(better_view, labels)
+            if len(better) > len(hits):
+                view, hits, scale = better_view, better, 2
+        row["menu"] = {"server": event.get("count", len(event.get("items") or [])), "labels": len(labels),
+                       "found": len(hits), "scale": scale}
+        names = [self._item_text(event, item) for item in event.get("items") or []]
+        row["menu_names"] = names[:14] + (["..."] if len(names) > 14 else [])
+        self._png("%s-%s-menu.png" % (nn, kind), view.image, [(h[0], h[1]) for h in hits.values()])
+        spots = [(h[0] - point[0], h[1] - point[1]) for h in hits.values()]
+        detail = {"items": names, "labels": [vars(label) for label in labels], "found": hits, "scale": scale,
+                  "click": list(point), "pick": event.get("pick"), "categories": event.get("categories"),
+                  "corners": None if not spots else {"left": min(s[0] for s in spots), "right": max(s[0] for s in spots),
+                                                      "top": min(s[1] for s in spots), "bottom": max(s[1] for s in spots)}}
+        (self.out / ("%s-%s-menu.json" % (nn, kind))).write_text(
+            json.dumps(detail, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        return labels, hits, scale
+
+    def _item_text(self, menu: dict, item: dict) -> str:
+        text = loc_text(item.get("name"), self.strings) or "?%s" % (item.get("name") or {}).get("key", "")
+        cat = _category_key(item)
+        if cat:
+            text += " [%s]" % (loc_text(((menu.get("categories") or {}).get(cat) or {}).get("name"), self.strings) or cat)
+        return text
+
+    # ------------------------------------------------------------ izbor
+    def _choose(self, nn: str, kind: str, row: dict, event: dict, labels: list[Label], hits: dict, scale: int) -> None:
+        chosen = choose_item(event, self.strings, inside_category=(kind == "sim"))
+        if chosen is None:
+            row["choice"] = {"note": "nema sigurne stavke u meniju"}
+            return
+        path, item = chosen
+        choice = row["choice"] = {"path": path, "item_id": item["id"], "aff": item.get("aff")}
+        before = set(self._world().get("started") or [])
+        current = labels
+        n0 = self.link.last_n()
+        for depth, text in enumerate(path):
+            if depth == 0:
+                found = hits.get(text)
+                spot = (found[0], found[1]) if found else None
+            else:
+                self._sleep(SUBMENU_SETTLE_SECONDS)
+                view = self.eyes.look(scale)
+                matches = screen.find_text(view.lines, text)
+                spot = view.at(matches[0]) if matches else None
+            if spot is None:
+                choice["note"] = "natpis \"%s\" nije nadjen na ekranu" % text
+                choice["closed_by_esc"] = self._esc_and_verify(event, "natpis nije nadjen")
+                self._note("%s: %s" % (kind, choice["note"]))
+                return
+            last = depth == len(path) - 1
+            if last:
+                n0 = self.link.last_n()
+            self.hands.click(*spot)
+            if not last:
+                label = next((l for l in current if l.text == text), None)
+                current = submenu_labels(event, label.category, self.strings) if label and label.category else []
+                self._open_labels = [l.text for l in current]
+        self._open_menu, self._open_labels = None, []
+        select = self.link.wait_event("select", n0, SELECT_WAIT_SECONDS)
+        choice["select"] = select is not None
+        choice["select_match"] = bool(select) and select.get("choice_id") == item["id"]
+        choice["select_ok"] = bool(select) and bool(select.get("ok"))
+        new_id, queue_row = self._wait_started(before)
+        if new_id is None:
+            choice["queued"] = False
+            choice["note"] = "nije u redu radnji"
+        else:
+            self._started_ids.add(new_id)
+            choice.update(queued=True, source=queue_row.get("source"), queue_name=queue_row.get("name"), queue_id=new_id)
+            self._png("%s-%s-queued.png" % (nn, kind), self.grab(None))
+            choice["cancelled"] = self._cancel(new_id)
+        self._close_game_window(kind, choice)
+
+    def _wait_started(self, before: set) -> tuple[int | None, dict]:
+        deadline = self._now() + SELECT_WAIT_SECONDS
+        while True:
+            world = self._world()
+            new = [i for i in world.get("started") or [] if i not in before]
+            if new:
+                return new[0], next((r for r in world.get("queue") or [] if r.get("id") == new[0]), {})
+            if self._now() >= deadline:
+                return None, {}
+            self._sleep(0.25)
+
+    def _cancel(self, interaction_id) -> bool:
+        cmd = self.link.send("cancel", id=interaction_id)
+        self.link.wait_done(cmd, DONE_WAIT_SECONDS)
+        deadline = self._now() + SELECT_WAIT_SECONDS
+        while True:
+            if all(r.get("id") != interaction_id for r in self._world().get("queue") or []):
+                self._cancelled += 1
+                return True
+            if self._now() >= deadline:
+                self._note("radnja %s nije skinuta iz reda posle otkazivanja" % interaction_id)
+                return False
+            self._sleep(0.25)
+
+    def _close_game_window(self, kind: str, choice: dict) -> None:
+        window = self.link.state().get("window")
+        if not window:
+            return
+        self.link.close_window(window.get("id"))
+        choice["window"] = window.get("type") or True
+        self._note("%s: izbor je otvorio prozor igre (%s) - zatvoren sa cancel" % (kind, window.get("type", "?")))
+        deadline = self._now() + SELECT_WAIT_SECONDS
+        while self.link.state().get("window") and self._now() < deadline:
+            self._sleep(0.25)
+
+    # ------------------------------------------------------------ zatvaranje
+    def _visible(self, view, texts) -> list[str]:
+        return [text for text in texts if screen.find_text(view.lines, text)]
+
+    def _esc_and_verify(self, event: dict, why: str) -> bool:
+        """Esc dok je meni na ekranu; proverava da je nestao. Nikad drugi Esc (taj bi otvorio meni igre)."""
+        texts = {label.text for label in menu_labels(event, self.strings)} | set(self._open_labels)
+        self.hands.press("esc")
+        self._sleep(CLOSE_SETTLE_SECONDS)
+        visible = self._visible(self.eyes.look(1), texts)
+        if visible:
+            self._sleep(CLOSE_SETTLE_SECONDS)
+            visible = self._visible(self.eyes.look(1), texts)
+        if visible:
+            self._note("Esc nije zatvorio meni (%s)" % why)
+            return False
+        self._open_menu, self._open_labels = None, []
+        return True
+
+    def _dismiss_open(self) -> None:
+        """Ako je meni mozda ostao otvoren i vidi se na ekranu - jedan Esc."""
+        if not self._open_labels or self.rect is None:
+            return
+        if self._visible(self.eyes.look(1), self._open_labels):
+            self.hands.press("esc")
+            self._note("meni je ostao otvoren - zatvoren Esc-om")
+        self._open_menu, self._open_labels = None, []
+
+    def _close(self, nn: str, index: int, target: dict, row: dict, event: dict | None, hits: dict,
+               point: tuple[int, int], results: list[dict]) -> None:
+        kind = target["kind"]
+        method = CLOSE_METHODS[index % 2]
+        close = row["close"] = {"method": method, "closed": None, "new_menu": False}
+        menu, shown = self._open_menu, hits
+        if menu is None:
+            if event is None or self._target_over():
+                close["note"] = "nije bilo menija"
+                return
+            n0 = self.link.last_n()
+            self.hands.click(*point)
+            menu = self.link.wait_event("menu", n0, MENU_WAIT_SECONDS)
+            if menu is None:
+                close["note"] = "ponovni klik nije dao meni"
+                return
+            self._remember_menu(menu)
+            self._sleep(MENU_SETTLE_SECONDS)
+            shown = label_hits(self.eyes.look(1), menu_labels(menu, self.strings))
+        known = list(shown)
+        labels = menu_labels(menu, self.strings)
+        before = self.link.last_n()
+        started_before = set(self._world().get("started") or [])
+        if method == "esc":
+            self.hands.press("esc")
+        else:
+            spot = self._empty_spot(results, [(h[0], h[1]) for h in shown.values()])
+            close["empty_at"] = list(spot)
+            self.hands.click(*spot)
+        self._sleep(CLOSE_SETTLE_SECONDS)
+        view = self.eyes.look(1)
+        visible = label_hits(view, labels)
+        if known:
+            close["closed"] = not any(text in visible for text in known)
+        again = self.link.wait_event("menu", before, 0.4)
+        if again is not None:
+            close["new_menu"] = True
+            names = [self._item_text(again, item) for item in (again.get("items") or [])[:4]]
+            self._note("%s: posle zatvaranja (%s) otvorio se nov meni: %s" % (kind, method, ", ".join(names) or "?"))
+            self._remember_menu(again)
+            self._esc_and_verify(again, "nov meni posle zatvaranja")
+        elif close["closed"] or not known:
+            self._open_menu, self._open_labels = None, []
+        if self.link.events(before, "select"):
+            self._note("%s: zatvaranje (%s) je izabralo radnju" % (kind, method))
+            for new in [i for i in self._world().get("started") or [] if i not in started_before]:
+                self._started_ids.add(new)
+                self._cancel(new)
+        words = self._visible(view, GAME_MENU_WORDS)
+        if len(words) >= 2:
+            self.hands.press("esc")
+            close["game_menu"] = True
+            self._note("%s: Esc je otvorio meni igre (%s) - drugi Esc ga zatvara" % (kind, ", ".join(words)))
+        self._png("%s-%s-close.png" % (nn, kind), view.image)
+
+    def _empty_spot(self, results: list[dict], avoid: list[tuple[int, int]]) -> tuple[int, int]:
+        """Prazno mesto: tacka hovera bez mete ili sa podom/terenom (ne preko natpisa menija), inace ispod sredine."""
+        def clear(x: int, y: int) -> bool:
+            return all(abs(x - ax) > 160 or abs(y - ay) > 30 for ax, ay in avoid)
+
+        for result in results:
+            empty = result.get("event") and (result["target_id"] is None
+                                             or (result.get("pick") or {}).get("type") in ("PICK_FLOOR", "PICK_TERRAIN"))
+            if empty and clear(result["x"], result["y"]):
+                return result["x"], result["y"]
+        cx, cy = self._center()
+        return cx, min(cy + int(EMPTY_DY * self.rect.h), self.rect.y + self.rect.h - 1 - HOVER_EDGE_PX)

@@ -8,6 +8,7 @@ na dve trecine spiska) - ovde se gledaju ruke, ne izbor.
 
 Slike i nalazi idu u logs/hands/<vreme>/. Sims bot sada ima ruke (src/sims_bot.py,
 LUMI bira u prozorima); ova proba ostaje za merenje i slike, a ne radi zajedno sa botom (isti port).
+Proba sveta (kamera, klik na predmet, kruzni meni) je u scripts/world_probe.py.
 
 Pokretanje (Sims bot mora biti ugasen, igra otvorena sa ucitanim sejvom):
 

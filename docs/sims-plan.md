@@ -345,18 +345,23 @@ izvrši); igra koja stoji jer ruke čekaju.
 2. Mod za to vreme **ne ubacuje radnju sam**, nego čeka ruke najduže ~15 s
    *(moja procena)*. Bot to modu javi u odgovoru na stanje („ruke rade X"), a kad
    ruke završe ili odustanu, javi ishod.
-3. Mod pomeri kameru na predmet (`focus_on_position` / `focus_on_sim`, postoje u
-   `server_commands/camera_commands` u 1.128). Ruke sačekaju da se slika smiri
+3. Mod pomeri kameru na predmet (potvrđeno u kodu igre 1.128, modul `camera`:
+   `focus_on_object(object, follow)` sa `follow` uvek `False` da kamera ne ostane
+   zakačena za Sima; rezerva `focus_on_position`; `focus_on_sim` postoji takođe).
+   Ruke sačekaju da se slika smiri
    (poređenje dve slike ekrana) i kliknu na sredinu predmeta. Igra radi normalnom
    brzinom dok ruke klikću *(moja odluka: ni igrač ne pauzira za svaki klik)*.
-4. Mod javi šta je klik pogodio (igra šalje `interactions.choices` sa pogođenim
-   predmetom). Pogrešan predmet → ruke zatvore meni (klik u prazno ili Esc) i
+4. Mod javi šta je klik pogodio (igra šalje `interactions.choices` →
+   `generate_choices` → `create_pie_menu_message`, poruka `PieMenuCreate` sa
+   stavkama i pogođenim predmetom; pri prelasku kursora preko predmeta verovatno
+   zove `interactions.has_choices` — da se proveri u probi). Pogrešan predmet → ruke zatvore meni (klik u prazno ili Esc) i
    probaju malo pomereno.
 5. Kružni meni: ruke nađu natpis čitanjem ekrana (isti OCR i isto traženje
    natpisa kao u prozorima), kursor „pogleda" ~1 s, pa klik. Za podmenije
    („Friendly…", „More Choices") se ponavlja. Ako se posle klika otvori prozor
    („Cook…"), nastavlja postojeći postupak za prozore.
-6. Mod potvrdi da je radnja ušla u red radnji (izbor stiže kao `select_choice`).
+6. Mod potvrdi da je radnja ušla u red radnji (izbor stiže kao `interactions.select`
+   → `Client.select_interaction`, izvor radnje je „pie menu").
    Ne uđe → još jedan pokušaj od koraka 3 → pa mod ubaci radnju sam.
 
 **Kad LUMI sama čita meni**
@@ -386,7 +391,7 @@ Svaki korak se završava probom u igri, pa commitom.
 | Korak | Šta | Gotovo kad |
 |---|---|---|
 | **R2.0** | Živ kursor: prelet, mirno čekanje sa pokretom na 20–60 s, nastavak posle 10 s (izmena 2026-10-22: bez drhtanja) | u igri, kursor između poslova stoji mirno i povremeno ode do Sima, potrebe ili sata; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave — napisano i testirano, čeka probu u igri (`hands_probe.py`) |
-| **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde |
+| **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde — napisano i testirano (`scripts/world_probe.py`), čeka probu u igri |
 | **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju |
 | **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |
 | **R2.4** | Druženje, otkazivanje, brzina igre | ove radnje se na strimu vide kao klikovi i tasteri |
@@ -407,6 +412,8 @@ Svaki korak se završava probom u igri, pa commitom.
   taj klik promaši i radnju preuzme mod.
 - Trošak: svako LUMI-ino čitanje menija je još jedan poziv modelu. Ako izađe
   skupo, smanjuje se „ponekad nasumično".
+- Rezultati probe sveta (R2.1) su u `logs/hands/<vreme>/world/summary.txt` i
+  upisuju se ovde posle probe u igri.
 
 ### Profil Sima (šta može sada)
 
