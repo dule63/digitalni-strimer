@@ -276,10 +276,11 @@ class PieHands:
     open/choose su vec zatvorili meni. HandsStopped se ne hvata (hvata ga posao).
     """
 
-    def __init__(self, hands, eyes, grab, read_crop, events, memory, sleep, now, strings=None) -> None:
+    def __init__(self, hands, eyes, grab, read_crop, events, memory, sleep, now, strings=None, area=None) -> None:
         self.hands, self.eyes, self.grab, self.read_crop = hands, eyes, grab, read_crop
         self.events, self.memory, self.sleep, self.now = events, memory, sleep, now
         self.strings = strings
+        self.area = area                     # () -> prozor igre ili None (jeftinije od citanja ekrana)
         self._rect: screen.Rect | None = None
         self._click: tuple[int, int] | None = None
         self._texts: list[str] = []          # natpisi menija koji je (verovatno) na ekranu
@@ -306,6 +307,11 @@ class PieHands:
             if self.now() >= deadline:
                 return None
             self.sleep(0.05)
+
+    def game_rect(self) -> screen.Rect:
+        """Prozor igre; HandsStopped ako ga nema."""
+        rect = self.area() if self.area is not None else None
+        return rect if rect is not None else self.eyes.look(1).rect
 
     def path_texts(self, menu: dict) -> list[str | None]:
         """Natpisi puta do LUMI-ine stavke (kategorije pa stavka) iz `want.path` meni-dogadjaja."""
@@ -385,8 +391,7 @@ class PieHands:
             if depth < len(labels) - 1:
                 label = next((l for l in current if screen.normalize(l.text) == screen.normalize(text)), None)
                 current = submenu_labels(menu, label.category, self.strings) if label and label.category else []
-        self._texts = []
-        return True
+        return True       # _texts ostaju: ako igra ipak ne primi izbor, close() zna sta da trazi na ekranu
 
     def _locate(self, menu: dict, text: str, current) -> tuple[int, int] | None:
         """Gde kliknuti natpis `text` na ovom nivou menija (uz 'More Choices' i pamcenje rasporeda)."""

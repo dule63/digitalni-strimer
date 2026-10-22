@@ -1,0 +1,566 @@
+"""Radnje klikom na predmet (R2.2), strana bota: ModEvents, posao jedne radnje (run_click_job), ActionLead i LumiLead.
+
+Lazne ruke, lazan svet, lazan mod i lazan Claude: nista ne pomera pravi mis, ne slika pravi ekran i ne zove
+pravi API.
+
+    .venv\\Scripts\\python.exe tests\\sims\\test_sims_actions.py
+"""
+
+import json
+import logging
+import random
+import sys
+import tempfile
+from concurrent import futures
+from pathlib import Path
+from types import SimpleNamespace
+
+REPO = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).parent))
+
+from simsbot import action_lead  # noqa: E402
+from simsbot.action_lead import ActionLead  # noqa: E402
+from simsbot.hands import pie  # noqa: E402
+from simsbot.hands.input import KEYS, Hands  # noqa: E402
+from simsbot.hands.jobs import ClickJob, ModEvents, run_click_job  # noqa: E402
+from simsbot.hands.windows import Outcome  # noqa: E402
+from simsbot.lead import LumiLead  # noqa: E402
+from simsbot.lumi import LumiPlayer, LumiTurn  # noqa: E402
+from hands_fakes import Clock, FakeEyes  # noqa: E402
+from pie_fakes import STRINGS, FakeWorld, WorldBackend, objects  # noqa: E402
+
+
+class Records(logging.Handler):
+    """Hvata poruke iz loga da test ne ispisuje beleske ruku."""
+
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append((record.levelno, record.getMessage()))
+
+
+RECORDS = Records()
+for name in ("simsbot", "sims-bot"):
+    logging.getLogger(name).addHandler(RECORDS)
+    logging.getLogger(name).propagate = False
+    logging.getLogger(name).setLevel(logging.INFO)
+
+ok = True
+TMP = Path(tempfile.mkdtemp(prefix="actions-test-"))
+
+
+def check(label, got, want):
+    global ok
+    passed = got == want
+    ok = ok and passed
+    print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
+
+
+FRIDGE_TARGET = {"id": 101, "type": "object_fridge", "name": "Fridge", "level": 0}
+SIM_TARGET = {"id": 104, "type": "sim", "name": "Mia", "level": 0}
+TERMINAL = ("done", "pushed", "failed")
+
+
+# ---------------------------------------------------------------- lazni mod
+class FakeMod:
+    """Mod kakvog vidi bot: odgovara na naloge ruku kao ticker i na 0.5 s salje stanje (ModEvents.feed)."""
+
+    def __init__(self, world, events, clock, labels, batch=7, target=FRIDGE_TARGET, confirm=True):
+        self.world, self.events, self.clock = world, events, clock
+        self.batch, self.confirm = batch, confirm
+        self.items = [{"index": i, "id": "101:5004:%d" % i, "label": label, "status": "waiting", "target": target,
+                       "step": None, "attempt": 0, "why": None, "interaction": None} for i, label in enumerate(labels)]
+        self.current, self.pie_seen, self.selected_base = 0, 0, 0
+        self.focus_calls = []
+        self.version, self.seq = "t1", 0
+        self.tick_at = self.fed_at = float("-inf")
+        self.last_batch = None
+        self.over = False       # grupa je zatvorena (posle poslednjeg stanja koje je jos nosilo hands_batch)
+
+    def item(self):
+        return self.items[self.current] if self.current < len(self.items) else None
+
+    def tick(self):
+        now = self.clock.now
+        if now - self.tick_at < 0.1:
+            return
+        self.tick_at = now
+        reply = self.events.reply_fields()
+        job = reply.get("hands_job")
+        self.pie_seen = max(self.pie_seen, reply.get("pie_seen", 0))
+        item = self.item()
+        if job and item and job["batch"] == self.batch and job["index"] == item["index"]:
+            self._apply(item, job)
+        if item and item["status"] == "clicking" and self.confirm and len(self.world.selected) > self.selected_base:
+            item.update(status="done", interaction=900 + item["index"], by="hands", ok=True, result="u redu od igraca")
+        finished = self._advance()
+        if finished or now - self.fed_at >= 0.5:
+            self.feed()
+
+    def _apply(self, item, job):
+        attempt = job.get("attempt") or 0
+        if job["do"] == "focus" and item.get("focused") != attempt:
+            item.update(focused=attempt, status="focus", step="focus", attempt=attempt)
+            self.focus_calls.append(attempt)
+        elif job["do"] == "clicking" and (item["status"] != "clicking" or item["attempt"] != attempt):
+            item.update(status="clicking", step="clicking", attempt=attempt)
+            self.selected_base = len(self.world.selected)
+        elif job["do"] == "giveup":
+            item.update(status="pushed", why=job.get("why"), ok=True, result="ubaceno", by="mod")
+
+    def _advance(self):
+        while self.item() is not None and self.item()["status"] in TERMINAL:
+            self.current += 1
+        if self.item() is None and self.last_batch is None:
+            self.last_batch = {"batch": self.batch, "results": [
+                {"id": i["id"], "label": i["label"], "ok": bool(i.get("ok")), "result": i.get("result"), "by": i.get("by")}
+                for i in self.items]}
+            return True
+        return False
+
+    def feed(self):
+        self.fed_at = self.clock.now
+        self.seq += 1
+        state = {}
+        if self.last_batch is not None:
+            state["last_batch"] = self.last_batch     # kao u modu: ostaje u svim kasnijim stanjima
+        if not self.over:
+            # Poslednje stanje grupe nosi i hands_batch i dogadjaje (mod ga pravi pre nego sto zatvori grupu).
+            state["hands_batch"] = {"batch": self.batch, "current": min(self.current, len(self.items) - 1),
+                                    "items": [dict(i) for i in self.items]}
+            state["pie_events"] = [e for e in self.world.events.items if e["n"] > self.pie_seen]
+            self.over = self.last_batch is not None
+        self.events.feed(state, (self.version, self.seq))
+
+
+# ---------------------------------------------------------------- okolina za jedan posao
+ENVS = []
+
+
+def make_env(name, objs=None, labels=("Have a Quick Meal: Cereal (fridge)",), target=FRIDGE_TARGET, confirm=True,
+             hover=True, give_up=13.0):
+    clock = Clock()
+    world = FakeWorld(objs or objects())
+    backend = WorldBackend(clock, world)
+    ENVS.append(backend)
+    hands = Hands(backend, random.Random(3))
+    events = ModEvents()
+    commands = []
+    original = events.command
+
+    def record(batch, index, attempt, do, why=None):
+        commands.append((attempt, do))
+        original(batch, index, attempt, do, why)
+
+    events.command = record
+    memory = pie.ClickMemory(TMP / ("%s.json" % name))
+    if not hover:
+        world.hover_enabled = False
+        for _ in range(3):
+            memory.hover_seen(False)
+    sleeps = []
+
+    def sleep(seconds):
+        sleeps.append((seconds, backend.pos))
+        backend.sleep(seconds)
+
+    eyes = FakeEyes(world)
+    pie_hands = pie.PieHands(hands, eyes, world.grab, world.read_crop, events, memory, sleep, clock, strings=STRINGS)
+    mod = FakeMod(world, events, clock, labels, target=target, confirm=confirm)
+    backend.on_sleep = mod.tick
+    mod.feed()
+    job = ClickJob(mod.batch, 0, mod.items[0]["id"], labels[0], dict(target), clock.now + give_up)
+    out = TMP / ("out-" + name)
+    return SimpleNamespace(clock=clock, world=world, backend=backend, hands=hands, events=events, commands=commands,
+                           memory=memory, sleeps=sleeps, pie=pie_hands, mod=mod, job=job, out=out)
+
+
+def run(env):
+    return run_click_job(env.job, env.pie, env.events, env.memory, env.out, env.clock)
+
+
+def mod_acts(env):
+    """Mod stize da obradi nalog koji je bot poslao poslednji (cekanje od 0.2 s na lazni sat)."""
+    env.clock.now += 0.2
+    env.mod.tick()
+
+
+def escapes(env):
+    return len([e for e in env.backend.events if e[0] == "key"])
+
+
+def wrong_object_world():
+    """Sredina ekrana je stvarno Stove: oba pokusaja pogode pogresan predmet, a frizider je negde daleko."""
+    objs = objects()
+    objs[0]["rect"] = (100, 700, 220, 790)
+    objs[1]["rect"] = (800, 480, 1100, 640)
+    return objs
+
+
+def glances(env):
+    return [s for s, _ in env.sleeps if pie.GLANCE_SECONDS[0] <= s <= pie.GLANCE_SECONDS[1] and s != pie.HOVER_WAIT_SECONDS]
+
+
+# ---------------------------------------------------------------- ModEvents
+print("\n== ModEvents ==")
+events = ModEvents()
+check("prazno: bez polja za odgovor", events.reply_fields(), {})
+pie_events = [{"n": 1, "what": "hover", "target_id": 5}, {"n": 2, "what": "menu", "target_id": 5}, {"n": 3, "what": "hover", "target_id": 6}]
+events.feed({"pie_events": pie_events}, ("v1", 10))
+events.feed({"pie_events": pie_events[1:]}, ("v1", 11))
+check("bez duplikata po n", (events.last_n(), len(events.since(0))), (3, 3))
+check("since: posle n i po vrsti", ([e["n"] for e in events.since(1)], [e["n"] for e in events.since(0, "hover")]), ([2, 3], [1, 3]))
+batch_state = {"batch": 4, "current": 0, "items": [{"index": 0, "status": "clicking", "why": None}, {"index": 1, "status": "waiting"}]}
+events.feed({"hands_batch": batch_state}, ("v1", 12))
+check("item iz hands_batch", (events.item(4, 0)["status"], events.item(4, 1)["status"], events.item(5, 0), events.item(4, 7)), ("clicking", "waiting", None, None))
+events.command(4, 0, 1, "focus")
+check("nalog + pie_seen", events.reply_fields(), {"hands_job": {"batch": 4, "index": 0, "attempt": 1, "do": "focus"}, "pie_seen": 3})
+events.command(4, 0, 1, "giveup", "pogodjen Stove")
+check("giveup nosi razlog", events.reply_fields()["hands_job"], {"batch": 4, "index": 0, "attempt": 1, "do": "giveup", "why": "pogodjen Stove"})
+events.feed({"hands_batch": batch_state}, ("v1", 13))
+check("nalog se ponavlja dok mod ne zavrsi radnju", "hands_job" in events.reply_fields(), True)
+done_state = dict(batch_state, items=[{"index": 0, "status": "pushed", "why": "pogodjen Stove"}, {"index": 1, "status": "waiting"}])
+events.feed({"hands_batch": done_state}, ("v1", 14))
+check("radnja zavrsena (mod preuzeo): nalog nestaje", events.reply_fields(), {})
+events.command(4, 1, 1, "focus")
+events.feed({"last_batch": {"batch": 4, "results": [{"id": "a", "label": "A", "ok": True, "result": "ok", "by": "mod"},
+                                                    {"id": "b", "label": "B", "ok": True, "result": "u redu od igraca", "by": "hands"}]}},
+            ("v1", 15))
+check("posle kraja grupe: sazetak iz last_batch", (events.item(4, 0)["status"], events.item(4, 0)["why"], events.item(4, 1)["status"]),
+      ("pushed", "pogodjen Stove", "done"))
+check("kraj grupe gasi nalog", events.reply_fields(), {})
+events.command(9, 0, 1, "focus")
+events.feed({"hands_batch": {"batch": 10, "current": 0, "items": []}}, ("v1", 16))
+check("nova grupa gasi nalog stare", events.reply_fields(), {})
+
+events = ModEvents()
+events.feed({"pie_events": [{"n": 40, "what": "menu"}, {"n": 41, "what": "select"}]}, ("v1", 100))
+events.command(4, 0, 1, "focus")
+events.feed({"pie_events": [{"n": 1, "what": "menu"}]}, ("v1", 3))
+check("seq poruke ide unazad = mod se restartovao: brojac i nalog zaboravljeni", (events.last_n(), events.reply_fields()), (1, {}))
+events = ModEvents()
+events.feed({"pie_events": [{"n": 40, "what": "menu"}]})
+events.feed({"pie_events": [{"n": 2, "what": "hover"}]})
+check("n ide unazad bez pecata: isto zaboravlja", (events.last_n(), [e["n"] for e in events.since(0)]), (2, [2]))
+events = ModEvents()
+events.feed({"pie_events": [{"n": 5, "what": "menu"}]}, ("v1", 1))
+events.feed({"pie_events": [{"n": 1, "what": "menu"}]}, ("v2", 2))
+check("nova verzija moda = restart", events.last_n(), 1)
+events.feed({"pie_events": [{"n": n, "what": "hover"} for n in range(2, 400)]})
+check("pamti se najvise EVENTS_KEPT dogadjaja, ali brojac ide dalje", (len(events.since(0)), events.last_n()), (300, 399))
+
+# ---------------------------------------------------------------- run_click_job: uspeh
+print("\n== run_click_job: uspeh ==")
+env = make_env("ok1")
+outcome = run(env)
+check("ishod: rukama", (outcome.ok, outcome.why, outcome.stopped), (True, "rukama", False))
+check("redosled naloga: focus, clicking", env.commands, [(1, "focus"), (1, "clicking")])
+check("izabrana LUMI-ina stavka", env.world.selected, [11])
+check("mod je primio fokus jednom", env.mod.focus_calls, [1])
+check("radnja je u redu od igraca", env.mod.items[0]["status"], "done")
+check("pamcenje dobija ok(-0.05)", pie.ClickMemory(TMP / "ok1.json").candidates("object_fridge")[0], -0.05)
+check("smirivanje slike je zabelezeno", json.loads((TMP / "ok1.json").read_text(encoding="utf-8"))["settle"]["count"], 1)
+check("pre poslednjeg klika pogled ~1 s", len(glances(env)), 1)
+check("nema slike uspeha", env.out.exists(), False)
+check("mod nema vise naloga za ovu radnju", env.events.reply_fields(), {})
+check("Esc nije pritisnut", escapes(env), 0)
+
+# ---------------------------------------------------------------- run_click_job: pogresan predmet
+print("\n== run_click_job: pogresan predmet ==")
+env = make_env("wrong1", wrong_object_world(), hover=False)
+outcome = run(env)
+check("ishod: odustale ruke, razlog sa imenom", (outcome.ok, outcome.why, outcome.stopped), (False, "pogodjen Stove", False))
+check("naloga: focus, clicking, clicking (kamera se ne vraca na predmet), pa giveup", env.commands,
+      [(1, "focus"), (1, "clicking"), (2, "clicking"), (2, "giveup")])
+check("dva Esc-a (po jedan za svaki pogresan meni)", escapes(env), 2)
+check("nista nije izabrano", env.world.selected, [])
+mod_acts(env)
+check("mod je preuzeo (pushed) sa razlogom", (env.mod.items[0]["status"], env.mod.items[0]["why"]), ("pushed", "pogodjen Stove"))
+png, js = env.out / "7-0.png", env.out / "7-0.json"
+check("slika i razlog u out_dir", (png.exists(), js.exists(), png.read_bytes()[:8] == b"\x89PNG\r\n\x1a\n"), (True, True, True))
+info = json.loads(js.read_text(encoding="utf-8"))
+check("JSON: razlog, dva pokusaja, tacke, meta", (info["why"], len(info["tries"]), [t["aim"]["how"] for t in info["tries"]], info["target"]["id"]),
+      ("pogodjen Stove", 2, ["guess", "guess"], 101))
+check("JSON: tacke su razlicite (drugi pokusaj pomereno)", info["tries"][0]["aim"]["y"] != info["tries"][1]["aim"]["y"], True)
+check("JSON: grupa, indeks, stavka", (info["batch"], info["index"], info["option_id"]), (7, 0, "101:5004:0"))
+check("pamcenje: promasaji, bez uspeha",
+      json.loads((TMP / "wrong1.json").read_text(encoding="utf-8"))["offsets"]["object_fridge"], {"0.0": [0, 1], "-0.05": [0, 1]})
+
+env = make_env("wrong2", wrong_object_world(), hover=False)
+env.events.feed({"last_batch": None})
+env.mod.items[0]["target"] = dict(FRIDGE_TARGET)
+# klik u prazno (nista na tom mestu): "klik nije otvorio meni", bez Esc-a
+env.world.objects[1]["rect"] = (0, 0, 10, 10)
+outcome = run(env)
+check("klik u prazno: razlog", (outcome.ok, outcome.why), (False, "klik nije otvorio meni"))
+check("klik u prazno: nema Esc-a", escapes(env), 0)
+
+# ---------------------------------------------------------------- run_click_job: ostali neuspesi
+print("\n== run_click_job: ostali neuspesi ==")
+env = make_env("noitem")
+env.world.objects[0]["want_id"] = None
+outcome = run(env)
+check("radnje nema u meniju: bez drugog pokusaja", (outcome.ok, outcome.why, env.commands), (False, "radnje nema u meniju", [(1, "focus"), (1, "clicking"), (1, "giveup")]))
+check("meni je zatvoren jednim Esc-om", (escapes(env), env.world.menu), (1, None))
+
+env = make_env("ignored")
+env.world.refuse_select = True
+outcome = run(env)
+check("mod odbio izbor: 'pogresna stavka' u oba pokusaja", (outcome.ok, outcome.why, env.world.selected), (False, "pogresna stavka", []))
+check("meni zatvoren posle svakog pokusaja", (escapes(env), env.world.menu), (2, None))
+
+env = make_env("noqueue", confirm=False)
+outcome = run(env)
+check("izbor primljen, a mod ne vidi radnju u redu: nema drugog pokusaja (ne sme dvaput)", (outcome.ok, outcome.why, env.world.selected),
+      (False, "radnja nije potvrdjena u redu", [11]))
+
+env = make_env("front")
+env.backend.exe = "opera.exe"
+outcome = run(env)
+check("igra nije u prvom planu: odmah giveup, stale ruke", (outcome.ok, outcome.stopped, outcome.why.startswith("igra nije u prvom planu")), (False, True, True))
+check("giveup nalog i nijedan klik", (env.commands, env.backend.clicks()), ([(1, "giveup")], []))
+check("nema slike kad su ruke stale", env.out.exists(), False)
+
+env = make_env("player")
+env.backend.drift_at = 40
+outcome = run(env)
+check("igrac pomerio mis: giveup 'igrac...', stale", (outcome.ok, outcome.stopped, outcome.why.startswith("igrac")), (False, True, True))
+check("nema slike", env.out.exists(), False)
+check("nalog giveup ostaje modu", env.events.reply_fields()["hands_job"]["do"], "giveup")
+
+env = make_env("late", wrong_object_world(), hover=False)
+env.job.give_up_at = env.clock.now + 3.0
+outcome = run(env)
+check("rok prosao posle prvog pokusaja: nema drugog, 'nema vremena'", (outcome.ok, outcome.why, escapes(env)), (False, "nema vremena", 1))
+check("giveup nalog posle jednog pokusaja", env.commands[-1], (1, "giveup"))
+
+env = make_env("simtwice", target=SIM_TARGET, hover=False)
+outcome = run(env)
+check("meta Sim: fokus se ponavlja pred svaki pokusaj", (outcome.ok, env.commands[:4], env.mod.focus_calls),
+      (False, [(1, "focus"), (1, "clicking"), (2, "focus"), (2, "clicking")], [1, 2]))
+
+env = make_env("taken", wrong_object_world(), hover=False)
+env.mod.items[0].update(status="pushed", why="istekao rok ruku", by="mod", ok=True, result="x")
+env.mod.feed()
+outcome = run(env)
+check("mod je vec preuzeo radnju: ruke staju bez klika", (outcome.ok, env.backend.clicks()), (False, []))
+check("razlog kaze da je mod preuzeo", outcome.why.startswith("mod je preuzeo radnju"), True)
+
+env = make_env("noack", hover=False)
+env.backend.on_sleep = None     # mod ne odgovara na naloge
+outcome = run(env)
+check("mod ne potvrdjuje klik: ruke ne klikcu", (outcome.ok, outcome.why, env.backend.clicks()), (False, "mod nije potvrdio klik", []))
+
+# ---------------------------------------------------------------- ActionLead
+print("\n== ActionLead.mark ==")
+
+
+class FakeHands:
+    """Ruke koje samo pamte posao; test sam javlja ishod."""
+
+    def __init__(self):
+        self.jobs, self.dones, self.fail = [], [], None
+
+    def start_click(self, job, events, done):
+        if self.fail:
+            raise self.fail
+        self.jobs.append(job)
+        self.dones.append(done)
+
+
+NOW = [500.0]
+
+
+def lead_with(hands=None):
+    return ActionLead(hands if hands is not None else FakeHands(), clock=lambda: NOW[0])
+
+
+ACTIONS = {"batch": 3, "actions": [{"id": "101:5004:%d" % i, "label": "Act %d" % i, "reason": "LUMI", "interrupt": False} for i in range(3)],
+           "action": {"id": "101:5004:0"}}
+lead = lead_with()
+marked = lead.mark(dict(ACTIONS), {}, False, False)
+check("hands i 15 s", (marked["hands"], marked["hands_max_seconds"], marked["batch"], len(marked["actions"])), (True, 15.0, 3, 3))
+check("ivica (opasnost): 8 s", lead_with().mark(dict(ACTIONS), {}, True, False)["hands_max_seconds"], 8.0)
+check("pozar: nepromenjeno", lead_with().mark(dict(ACTIONS), {}, True, True), ACTIONS)
+wake = {"action": {"cancel": "sleep", "label": "budjenje"}}
+check("budjenje (nema actions): nepromenjeno", lead_with().mark(dict(wake), {}, False, False), wake)
+check("bez ruku: nepromenjeno", ActionLead(None).mark(dict(ACTIONS), {}, False, False), ACTIONS)
+check("bez odgovora: None", lead_with().mark(None, {}, False, False), None)
+check("ulaz nije izmenjen", "hands" in ACTIONS, False)
+
+
+def hb(batch=3, current=0, statuses=("waiting", "waiting", "waiting"), why=None):
+    return {"batch": batch, "current": current, "items": [
+        {"index": i, "id": "101:5004:%d" % i, "label": "Act %d" % i, "status": status, "target": dict(FRIDGE_TARGET),
+         "step": None, "attempt": 0, "why": why if status == "pushed" else None, "interaction": None}
+        for i, status in enumerate(statuses)]}
+
+
+print("\n== ActionLead.on_state ==")
+hands = FakeHands()
+lead = lead_with(hands)
+lead.mark(dict(ACTIONS), {}, False, False)
+messages = []
+reply = lead.on_state({"game_running": True}, messages)
+check("pre hands_batch: nista ne pocinje, nista ne salje", (hands.jobs, reply, messages), ([], {}, []))
+reply = lead.on_state({"hands_batch": hb()}, messages)
+check("tekuca radnja je waiting: ruke dobijaju posao", (len(hands.jobs), hands.jobs[0].index, hands.jobs[0].batch, hands.jobs[0].label),
+      (1, 0, 3, "Act 0"))
+check("rok ruku: 13 s", hands.jobs[0].give_up_at, NOW[0] + 13.0)
+check("cim posao krene mod cuje da je bot ziv", reply["hands_job"], {"batch": 3, "index": 0, "attempt": 0, "do": "wait"})
+check("meta iz hands_batch", hands.jobs[0].target, FRIDGE_TARGET)
+lead.on_state({"hands_batch": hb()}, messages)
+check("isti posao se ne pokrece dvaput", len(hands.jobs), 1)
+
+lead.on_state({"hands_batch": hb(current=0, statuses=("clicking", "waiting", "waiting"))}, messages)
+check("radnja je u toku: sledeca ne krece", len(hands.jobs), 1)
+done_first = hb(current=1, statuses=("done", "waiting", "waiting"))
+lead.on_state({"hands_batch": done_first, "window": {"id": 9, "type": "picker"}}, messages)
+check("otvoren prozor igre odlaze sledecu radnju", len(hands.jobs), 1)
+lead.on_state({"hands_batch": done_first}, messages)
+check("posao prve jos radi: druga ceka", len(hands.jobs), 1)
+hands.dones[0](Outcome(True, "rukama"))
+reply = lead.on_state({"hands_batch": done_first}, messages)
+check("prva gotova (mod javlja done), ruke slobodne: druga krece", (len(hands.jobs), hands.jobs[1].index), (2, 1))
+check("nalog za drugu", reply["hands_job"]["index"], 1)
+pushed = hb(current=2, statuses=("done", "pushed", "waiting"), why="pogodjen Stove")
+hands.dones[1](Outcome(False, "pogodjen Stove"))
+lead.on_state({"hands_batch": pushed}, messages)
+check("druga ubacena (mod): treca krece", (len(hands.jobs), hands.jobs[2].index), (3, 2))
+hands.dones[2](Outcome(True, "rukama"))
+end = {"last_batch": {"batch": 3, "results": [
+    {"id": "101:5004:0", "label": "Act 0", "ok": True, "result": "u redu od igraca", "by": "hands"},
+    {"id": "101:5004:1", "label": "Act 1", "ok": True, "result": "ubaceno", "by": "mod"},
+    {"id": "101:5004:2", "label": "Act 2", "ok": True, "result": "u redu od igraca", "by": "hands"}]}}
+messages.clear()
+reply = lead.on_state(end, messages)
+check("kraj grupe: poruke po radnji i brojac", messages, ["  -> Act 0: rukama", "  -> Act 1: mod (pogodjen Stove)", "  -> Act 2: rukama",
+                                                         "Radnje: 2 rukama, 1 mod"])
+check("posle kraja nema naloga", reply, {})
+messages.clear()
+lead.on_state(end, messages)
+check("kraj se ne ispisuje dvaput", messages, [])
+
+lead.mark(dict(ACTIONS, batch=4), {}, False, False)
+messages.clear()
+lead.on_state({"last_batch": {"batch": 4, "results": [{"id": "x", "label": "Act X", "ok": True, "result": "ok", "by": "hands"}]}}, messages)
+check("brojaci se skupljaju", messages[-1], "Radnje: 3 rukama, 1 mod")
+
+hands = FakeHands()
+lead = lead_with(hands)
+lead.mark(dict(ACTIONS, batch=5), {}, True, False)
+lead.on_state({"hands_batch": hb(batch=5)}, [])
+check("opasnost: rok ruku 6 s (8 s minus rezerva)", hands.jobs[0].give_up_at, NOW[0] + 6.0)
+
+hands = FakeHands()
+lead = lead_with(hands)
+lead.mark(dict(ACTIONS, batch=6), {}, False, False)
+lead.on_state({"hands_batch": hb(batch=99)}, [])
+check("tudja grupa ne pokrece ruke", hands.jobs, [])
+NOW[0] += action_lead.FORGET_SECONDS + 1
+lead.on_state({"game_running": True}, [])
+lead.on_state({"hands_batch": hb(batch=6)}, [])
+check("grupa koje mod nema 20 s se zaboravlja", hands.jobs, [])
+
+hands = FakeHands()
+hands.fail = RuntimeError("nema ruku")
+lead = lead_with(hands)
+lead.mark(dict(ACTIONS, batch=8), {}, False, False)
+reply = lead.on_state({"hands_batch": hb(batch=8)}, [])
+check("ruke se ne pokrecu (izuzetak): giveup modu", reply["hands_job"], {"batch": 8, "index": 0, "attempt": 0, "do": "giveup", "why": "ruke nisu pokrenute"})
+
+hands = FakeHands()
+lead = ActionLead(hands, clock=lambda: NOW[0])
+lead.mark(dict(ACTIONS, batch=10), {}, False, False)
+lead.on_state({"hands_batch": hb(batch=10)}, [], ("v1", 50))
+lead.on_state({"pie_events": [{"n": 30, "what": "menu"}], "hands_batch": hb(batch=10)}, [], ("v1", 51))
+reply = lead.on_state({"hands_batch": hb(batch=10)}, [], ("v1", 3))
+check("restart moda (seq unazad): brojac dogadjaja se zaboravlja", lead.events.last_n(), 0)
+
+# ---------------------------------------------------------------- LumiLead
+print("\n== LumiLead: potvrda i ruke ==")
+NOW_L = [1000.0]
+OPTIONS = [{"id": "2:20:0", "action": "fridge GrabSnack PieMenu: Food Snack Cereal", "object": "fridgeLOW 01", "distance": 4.8},
+           {"id": "3:30", "action": "shower TakeShower", "object": "ShowerSC1x1 01", "distance": 1.7}]
+NEEDS = {"hunger": 60, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
+
+
+class FakeMessages:
+    def __init__(self):
+        self.say, self.steps = "Cereal.", [1]
+
+    def parse(self, **kwargs):
+        return SimpleNamespace(parsed_output=LumiTurn(say=self.say, steps=list(self.steps)), stop_reason="end_turn",
+                               usage=SimpleNamespace(input_tokens=100, output_tokens=10, cache_read_input_tokens=0,
+                                                     cache_creation_input_tokens=0))
+
+
+def game_state(needs=None, **extra):
+    s = {"game_running": True, "name": "Andrew Lewandowski", "needs": dict(NEEDS, **(needs or {})), "doing": ["sim-stand"],
+         "queue": [], "time": ["14:05", 2], "traits": ["Lazy"], "mood": ["Sad", 1], "money": 6500,
+         "household": ["Andrew Lewandowski"], "skills": {}, "options": OPTIONS}
+    s.update(extra)
+    return s
+
+
+def new_turn(needs=None, **extra):
+    brain = LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages()), log_dir=Path(tempfile.mkdtemp(prefix="lumi-actions-"))),
+                     clock=lambda: NOW_L[0])
+    brain.decide(game_state(needs, **extra))
+    futures.wait([brain.player._future], timeout=5)
+    NOW_L[0] += 5
+    command, _, _ = brain.decide(game_state(needs, **extra))
+    return brain, command
+
+
+brain, command = new_turn()
+check("potez: radnja zadata", (command["batch"], len(command["actions"])), (1, 1))
+check("last_mark: slobodan potez nije opasnost ni pozar", brain.last_mark, (False, False))
+NOW_L[0] += 16
+_, _, msgs = brain.decide(game_state())
+check("bez hands_batch: posle 15 s 'igra nije potvrdila' (kao danas)", msgs, ["  -> igra nije potvrdila zadato - idem dalje"])
+
+brain, command = new_turn()
+NOW_L[0] += 16
+_, _, msgs = brain.decide(game_state(hands_batch={"batch": 1, "current": 0, "items": [{"index": 0, "status": "clicking"}]}))
+check("ruke rade na ovoj grupi: nema poruke posle 15 s, ceka se", (msgs, brain.pending is not None), ([], True))
+NOW_L[0] += 20
+_, _, msgs = brain.decide(game_state(hands_batch={"batch": 1, "current": 0, "items": [{"index": 0, "status": "clicking"}]}))
+check("i posle 36 s dok mod javlja grupu", (msgs, brain.pending is not None), ([], True))
+_, _, msgs = brain.decide(game_state(hands_batch={"batch": 99, "current": 0, "items": []}))
+check("hands_batch tudje grupe ne pomaze", msgs, ["  -> igra nije potvrdila zadato - idem dalje"])
+
+brain, command = new_turn()
+NOW_L[0] += 3
+_, _, msgs = brain.decide(game_state(last_batch={"batch": 1, "results": [
+    {"id": "2:20:0", "label": "x", "ok": True, "result": "ok", "by": "mod"}]}))
+check("radnju je zadao mod: uz nju ' (mod)'", msgs, ["  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01) (mod): krenulo"])
+brain, command = new_turn()
+NOW_L[0] += 3
+_, _, msgs = brain.decide(game_state(last_batch={"batch": 1, "results": [
+    {"id": "2:20:0", "label": "x", "ok": False, "result": "igra ne dozvoljava: no water", "by": "mod"}]}))
+check("mod, igra odbila", msgs, ["  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01) (mod): igra odbila (no water)"])
+brain, command = new_turn()
+NOW_L[0] += 3
+_, _, msgs = brain.decide(game_state(last_batch={"batch": 1, "results": [
+    {"id": "2:20:0", "label": "x", "ok": True, "result": "u redu od igraca", "by": "hands"}]}))
+check("ruke: bez dodatka", msgs, ["  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01): krenulo"])
+
+brain, command = new_turn(needs={"hunger": 5})
+check("last_mark: glad ispod 10 = opasnost", brain.last_mark, (True, False))
+check("ActionLead.mark sa tim", lead_with().mark(dict(command), {}, *brain.last_mark)["hands_max_seconds"], 8.0)
+fire_brain, fire_command = new_turn(fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])
+check("last_mark: pozar", fire_brain.last_mark, (True, True))
+check("ActionLead.mark sa pozarom: bez ruku", "hands" in lead_with().mark(dict(fire_command), {}, *fire_brain.last_mark), False)
+
+print("\n== ulazi ruku ==")
+kinds = {e[0] for backend in ENVS for e in backend.events}
+check("samo taster Esc, nema char/wheel", ({e[1] for backend in ENVS for e in backend.events if e[0] == "key"}, "char" in kinds, "wheel" in kinds),
+      ({KEYS["esc"][0]}, False, False))
+check("svi klikovi u prozoru igre", all(0 <= x < 1920 and 0 <= y < 1200 for backend in ENVS for x, y in backend.clicks()), True)
+
+print("\nSVE PROLAZI" if ok else "\nIMA PADOVA")
+sys.exit(0 if ok else 1)

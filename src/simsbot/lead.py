@@ -401,6 +401,7 @@ class LumiLead:
         self._dialog_at = None
         self._was_at_work = False
         self._fire_was = False
+        self.last_mark: tuple[bool, bool] = (False, False)   # (opasnost, pozar) poslednjeg odgovora, za ActionLead.mark
 
     # ------------------------------------------------------------ glavni tok
 
@@ -610,6 +611,7 @@ class LumiLead:
                     "interrupt": interrupt and index == 0}
                    for index, option in enumerate(chosen)]
         self.pending = {"batch": self.batch, "texts": texts, "at": now}
+        self.last_mark = (moment.kind == "edge", bool(state.get("fire")))
         if any(is_cooking(option) for option in chosen):
             self.cook_watch = now
         self._done(result, moment, clock, say, texts, "; ".join(texts), note)
@@ -642,19 +644,25 @@ class LumiLead:
             batch = state.get("last_batch") or {}
             if batch.get("batch") == pending["batch"]:
                 for text, outcome in zip(pending["texts"], batch.get("results") or []):
+                    shown = f"{text} (mod)" if outcome.get("by") == "mod" else text   # ruke nisu stigle, mod je zadao
                     if outcome.get("ok"):
-                        messages.append(f"  -> {text}: krenulo")
+                        messages.append(f"  -> {shown}: krenulo")
                         continue
                     reason = str(outcome.get("result", "")).replace("igra ne dozvoljava: ", "")
-                    messages.append(f"  -> {text}: igra odbila ({reason})")
+                    messages.append(f"  -> {shown}: igra odbila ({reason})")
                     self.happened.append(f'"{text}" did not start - the game refused: {reason[:160]}')
                     self.cook_watch = None  # odbijeno kuvanje nije propalo kuvanje
                 self.pending = None
         if self.pending is None:
             self.quiet_until = now + AFTER_ACTION_SECONDS
-        elif now - pending["at"] > CONFIRM_TIMEOUT_SECONDS:
+        elif now - pending["at"] > CONFIRM_TIMEOUT_SECONDS and not self._hands_working(state, pending):
             messages.append("  -> igra nije potvrdila zadato - idem dalje")
             self.pending = None
+
+    @staticmethod
+    def _hands_working(state: dict, pending: dict) -> bool:
+        """Ruke rade na ovoj grupi: mod sam javlja rokove (15 s po radnji), pa 15 s ukupno ne vazi."""
+        return (state.get("hands_batch") or {}).get("batch") == pending.get("batch")
 
     def _notice(self, state: dict, doing: list[str], queue: list[str], at_work: bool, now: float,
                 messages: list[str]) -> None:
