@@ -87,7 +87,7 @@ Protokol bot ↔ mod (novo; bez ovih ključeva sve radi kao danas):
 | Smer | Ključ | Oblik |
 |---|---|---|
 | bot → mod | `actions` + `hands` | kao danas `{"batch", "actions": [...]}`, plus `"hands": true` i `"hands_max_seconds": 15` (ili 8) — mod tada ne ubacuje sam |
-| bot → mod | `hands_job` | `{"batch", "index", "attempt", "do": "focus" \| "clicking" \| "giveup", "why"}` — ponavlja se u svakom odgovoru dok radi (to je i znak da bot živi) |
+| bot → mod | `hands_job` | `{"batch", "index", "attempt", "do": "focus" \| "clicking" \| "giveup" \| "wait", "why"}` — ponavlja se u svakom odgovoru dok radi (to je i znak da bot živi). `wait` (attempt 0) je samo otkucaj: bot ga šalje čim posao za radnju krene, dok ruke još stižu na red; mod ga samo upisuje kao „čuo sam bota" (`heard`) i ništa drugo ne radi |
 | bot → mod | `pie_seen` | najveći primljen broj događaja |
 | mod → bot | `hands_batch` | `{"batch", "current", "items": [{"index", "id", "label", "status", "target": {"id", "type", "name", "level"}, "step", "attempt", "why", "interaction"}]}` |
 | mod → bot | `pie_events` | događaji iz R2.1 kuka (`hover`, `menu`, `select`, `camera`) sa `n > pie_seen`, najviše 20; `menu` dobija `want` |

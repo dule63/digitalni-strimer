@@ -58,7 +58,10 @@ def make_brain(kind: str, log_dir: Path, strings: GameStrings | None = None) -> 
     if not lumi_plays(kind):
         return RuleBrain()
     client = anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=1)
-    return LumiLead(LumiPlayer(client, log_dir=log_dir, strings=strings))
+    brain = LumiLead(LumiPlayer(client, log_dir=log_dir, strings=strings))
+    # Brojevi grupa kreci od vremena pokretanja: stari last_batch iz moda posle restarta bota ne moze da zavrsi novu grupu.
+    brain.batch = int(time.time()) % 1_000_000 * 1000
+    return brain
 
 
 def describe_brain(brain: "RuleBrain | LumiLead") -> str:
@@ -91,16 +94,30 @@ class SimsBot:
         state = payload.get("state") or {}
         if state.get("knock"):
             # Mod kuca dok igra stoji: samo potvrda, LUMI ne trosi pozive.
-            return {"ok": True, "action": None, "want_options": False}
+            reply = {"ok": True, "action": None, "want_options": False}
+            if self._reload_wanted(state):
+                reply["reload_mod"] = True   # igra stoji, a upravo tada mod treba da se osvezi
+            return reply
         result, want_options, messages = self.brain.decide(state)
         # Obicne radnje: ruke ih zadaju klikom, mod ih ubacuje tek kad ruke zakazu (ActionLead).
+        # Greska u ruci ne sme da baci LUMI-in potez: bez ruku mod sam zadaje radnju / predaje izbor.
         action_reply = {}
         if self.actions is not None:
-            if result and result.get("actions"):
-                result = self.actions.mark(result, state, *self.brain.last_mark)
-            action_reply = self.actions.on_state(state, messages, (payload.get("mod_version"), payload.get("seq")))
+            try:
+                if result and result.get("actions"):
+                    result = self.actions.mark(result, state, *self.brain.last_mark)
+                action_reply = self.actions.on_state(state, messages, (payload.get("mod_version"), payload.get("seq")))
+            except Exception:
+                log.exception("Radnje klikom (ActionLead) nisu obradile stanje - mod ubacuje sam.")
+                action_reply = {}
         # Prozori koji iskacu: LUMI bira, ruke klikcu, mod garantuje (poruke idu u isti ispis).
-        window_reply = self.windows.on_state(state, messages) if self.windows is not None else {}
+        window_reply = {}
+        if self.windows is not None:
+            try:
+                window_reply = self.windows.on_state(state, messages)
+            except Exception:
+                log.exception("Prozori (WindowLead) nisu obradili stanje.")
+                window_reply = {}
         with self._lock:
             self._latest = payload
             self._received_at = time.monotonic()

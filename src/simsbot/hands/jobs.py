@@ -36,6 +36,8 @@ EVENTS_KEPT = 300           # dogadjaji kuka koje bot pamti
 MENU_NAMES_SHOWN = 14       # imena stavki menija u JSON-u neuspeha
 ITEM_DONE = "done"
 ITEM_TAKEN = ("pushed", "failed", "skipped")   # mod je sam preuzeo radnju (ili je nije bilo)
+MOD_MARGIN_SECONDS = 2.0    # mod preuzima ovoliko posle roka ruku (rok moda = give_up_at + ovo)
+CLICK_MIN_LEFT = 1.0        # klik u meniju se ne pocinje ako do roka moda ostaje manje od ovoga
 
 
 @dataclass
@@ -110,6 +112,7 @@ class ModEvents:
         self._batch: dict | None = None
         self._last: dict | None = None        # last_batch kakav je stigao
         self._job: dict | None = None
+        self._window: dict | None = None      # otvoren prozor igre iz poslednjeg stanja
         self._stamp: tuple | None = None
         self._seen: dict[tuple, dict] = {}    # poslednja vidjena stavka po (grupa, indeks): razlog posle kraja grupe
 
@@ -136,13 +139,18 @@ class ModEvents:
                     self._last_n = max(self._last_n, number)
             for number in sorted(self._events)[:-EVENTS_KEPT]:
                 del self._events[number]
+            self._window = state.get("window") or None
             batch = state.get("hands_batch")
-            self._batch = batch if batch else None
-            if self._batch:
-                for item in self._batch.get("items") or []:
+            if isinstance(batch, dict) and batch:
+                # Samo stavke koje su recnici (mod nikad ne salje drugacije, ali losa poruka ne sme da obori obradu).
+                self._batch = dict(batch, items=[i for i in batch.get("items") or [] if isinstance(i, dict)])
+                for item in self._batch["items"]:
                     self._seen[(self._batch.get("batch"), item.get("index"))] = item
-            if state.get("last_batch"):
-                self._last = state["last_batch"]
+            else:
+                self._batch = None
+            last = state.get("last_batch")
+            if isinstance(last, dict) and last:
+                self._last = dict(last, results=[r for r in last.get("results") or [] if isinstance(r, dict)])
             self._drop_finished_job()
 
     def _restarted(self, stamp: tuple | None) -> bool:
@@ -170,6 +178,13 @@ class ModEvents:
         with self._lock:
             return [event for n, event in sorted(self._events.items())
                     if n > number and (what is None or event.get("what") == what)]
+
+    def window_open(self):
+        """Id otvorenog prozora igre (iz poslednjeg stanja) ili None. Dok je otvoren, ruke ne klikcu u svet."""
+        with self._lock:
+            if not self._window:
+                return None
+            return self._window.get("id", True)
 
     def item(self, batch, index) -> dict | None:
         """Stavka grupe kako je mod vidi; posle kraja grupe sazetak iz last_batch (status done/pushed/failed)."""
@@ -250,8 +265,25 @@ def _wait_item(events: ModEvents, job: ClickJob, pie, clock, wanted, seconds: fl
 
 def _taken(item: dict | None) -> Failure | None:
     if item is not None and item.get("status") in ITEM_TAKEN:
-        return Failure("mod je preuzeo radnju (%s)" % (item.get("why") or "bez razloga"), retry=False)
+        return Failure("mod je preuzeo radnju (%s)" % (item.get("why") or "bez razloga"), retry=False, no_giveup=True)
     return None
+
+
+def _make_guard(job: ClickJob, events: ModEvents, clock, attempt: int):
+    """Razlog zasto sada ne sme nijedan klik misem (ili None): prozor igre, mod preuzeo, rok moda."""
+    def guard() -> str | None:
+        if events.window_open() is not None:
+            return "prozor igre je otvoren"
+        item = events.item(job.batch, job.index)
+        if item is None:
+            return "mod ne drzi radnju"
+        if item.get("status") != "clicking" or item.get("attempt") != attempt:
+            return "mod je preuzeo radnju" if item.get("status") in ITEM_TAKEN + (ITEM_DONE,) else "mod ne drzi radnju"
+        if clock() + CLICK_MIN_LEFT > job.give_up_at + MOD_MARGIN_SECONDS:
+            return "nema vremena (rok moda)"
+        return None
+
+    return guard
 
 
 def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int, record: dict, marks: list) -> Failure | None:
@@ -284,6 +316,7 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
         return Failure("mod nije potvrdio klik")
     if clock() >= job.give_up_at:
         return Failure("nema vremena", retry=False)
+    pie.guard = _make_guard(job, events, clock, attempt)
 
     menu = pie.open(job, x, y)
     if isinstance(menu, Failure):
@@ -323,10 +356,18 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
     if not select.get("ok"):
         pie.close()
         return Failure("igra nije prihvatila izbor")
-    item = _wait_item(events, job, pie, clock, lambda i: i.get("status") == ITEM_DONE, QUEUED_WAIT_SECONDS)
+    item = _wait_item(events, job, pie, clock,
+                      lambda i: i.get("status") == ITEM_DONE or events.window_open() is not None, QUEUED_WAIT_SECONDS)
     if item is None or item.get("status") != ITEM_DONE:
-        # Izbor je primljen, pa novi pokusaj ne sme (radnja bi mogla da udje dvaput).
-        return _taken(item) or Failure("radnja nije potvrdjena u redu", retry=False)
+        # Izbor je primljen: ako se otvorio prozor igre ("Cook..."), dalje ga vodi tok prozora (radnja ulazi u red
+        # tek posle njega). Inace novi pokusaj ne sme (radnja bi mogla da udje dvaput), a ni giveup.
+        if _taken(item):
+            return _taken(item)
+        if events.window_open() is not None:
+            record["window"] = True
+            memory.ok(kind, dy)
+            return None
+        return Failure("radnja nije potvrdjena u redu", retry=False, no_giveup=True)
     memory.ok(kind, dy)
     return None
 
@@ -362,27 +403,35 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
         if reason:
             return _give_up(events, job, 1, reason, stopped=True)
         why = "nema vremena"
+        failure = None
         for attempt in range(1, ATTEMPTS + 1):
             if clock() >= job.give_up_at:
                 why = "nema vremena"
+                failure = None
                 break
             record: dict = {"attempt": attempt}
             tries.append(record)
             failure = _attempt(job, pie, events, memory, clock, attempt, record, marks)
             if failure is None:
-                return Outcome(True, "rukama", ["pokusaj %d" % attempt])
+                why_ok = "rukama (prozor igre)" if record.get("window") else "rukama"
+                return Outcome(True, why_ok, ["pokusaj %d" % attempt])
             record["why"] = why = failure.why
             log.info("Ruke: %s - pokusaj %d: %s", job.label or job.option_id, attempt, failure.why)
             if not failure.retry:
                 break
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "?")) for t in tries]
-        outcome = _give_up(events, job, max(len(tries), 1), why, steps)
-        _save_failure(job, pie, Path(out_dir), why, tries, marks)
+        if tries and failure is not None and failure.no_giveup:
+            outcome = Outcome(False, why, steps)    # izbor je primljen / mod je vec odlucio: nista se vise ne naredjuje
+        else:
+            outcome = _give_up(events, job, max(len(tries), 1), why, steps)
+        if tries:
+            _save_failure(job, pie, Path(out_dir), why, tries, marks)
         return outcome
     except HandsStopped as exc:
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "stale ruke")) for t in tries]
         return _give_up(events, job, max(len(tries), 1), str(exc), steps, stopped=True)
     finally:
+        pie.guard = None
         hands.release()
 
 

@@ -90,6 +90,7 @@ check("verzija u fajlu", json.loads((TMP / "a.json").read_text(encoding="utf-8")
 check("pokvaren fajl: prazno, bez izuzetka", pie.ClickMemory(TMP / "broken.json").candidates("x"), list(pie.DEFAULT_DY))
 (TMP / "shape.json").write_text(json.dumps({"version": 1, "offsets": 5}), encoding="utf-8")
 check("pogresan oblik: prazno", pie.ClickMemory(TMP / "shape.json").candidates("x"), list(pie.DEFAULT_DY))
+check("pokvaren fajl se cuva kao .bad", (TMP / "broken.json.bad").read_text(encoding="utf-8"), "{nije json")
 (TMP / "old.json").write_text(json.dumps({"version": 7}), encoding="utf-8")
 check("druga verzija: prazno", pie.ClickMemory(TMP / "old.json").candidates("x"), list(pie.DEFAULT_DY))
 check("nepostojeci fajl: prazno", pie.ClickMemory(TMP / "nema" / "d.json").candidates("x"), list(pie.DEFAULT_DY))
@@ -262,6 +263,15 @@ points = [env.pie.aim(FRIDGE, small, a)[:2] for a in (1, 2, 6)]
 check("sve tacke unutar prozora uvucenog 60 px", all(small.x + 60 <= px <= small.x + small.w - 61 and small.y + 60 <= py <= small.y + small.h - 61
                                                     for px, py in points), True)
 
+env = make("aim6")
+env.world.hover_enabled = True
+rushed = SimpleNamespace(target=dict(FRIDGE.target), give_up_at=env.clock() + 3.0)
+moves_before = env.backend.moves
+x, y, dy, how = env.pie.aim(rushed, GAME, 1)
+check("malo vremena do roka (<4 s): bez trazenja hoverom, bez pomeranja", (how, env.backend.moves - moves_before, env.memory.hover_works()), ("guess", 0, None))
+roomy = SimpleNamespace(target=dict(FRIDGE.target), give_up_at=env.clock() + 12.0)
+check("dovoljno vremena: hover radi", env.pie.aim(roomy, GAME, 1)[3], "hover")
+
 # ---------------------------------------------------------------- open
 print("\n== open ==")
 env = make("open1")
@@ -391,6 +401,51 @@ env = make("ch9")
 menu = opened(env)
 result = env.pie.choose(menu, [])
 check("prazan put: neuspeh i meni zatvoren", (isinstance(result, pie.Failure), env.world.menu), (True, None))
+
+env = make("ch10")
+menu = opened(env)
+env.world.decoys.append(("Have a Quick Meal", 100, 50))
+result = env.pie.choose(menu, ["Have a Quick Meal"])
+check("isti natpis daleko od menija (HUD) se ne klikce: bira se onaj u meniju", (result, env.world.selected), (True, [11]))
+check("nijedan klik blizu varalice", all(abs(x - 100) > 300 or abs(y - 50) > 300 for x, y in env.backend.clicks()), True)
+
+env = make("ch11")
+menu = opened(env)
+env.world.hidden.add("Have a Quick Meal")
+env.world.decoys.append(("Have a Quick Meal", 100, 50))
+result = env.pie.choose(menu, ["Have a Quick Meal"])
+check("natpis menija se ne vidi, a varalica je daleko: nije nadjen", (isinstance(result, pie.Failure), env.world.selected), (True, []))
+
+env = make("ch12")
+menu = opened(env, SIM)
+clicks_before = len(env.backend.clicks())
+state_guard = {"calls": 0}
+
+
+def guard():
+    state_guard["calls"] += 1
+    return "prozor igre je otvoren" if len(env.backend.clicks()) > clicks_before else None
+
+
+env.pie.guard = guard
+result = env.pie.choose(menu, ["Friendly", "Chat"])
+check("guard pre svakog klika: posle prvog klika zabrana, bez drugog", (isinstance(result, pie.Failure), result.retry, result.why),
+      (True, False, "prozor igre je otvoren"))
+check("samo jedan klik (kategorija), nista izabrano", (len(env.backend.clicks()) - clicks_before, env.world.selected), (1, []))
+check("meni zatvoren Esc-om", (len(presses(env.backend)), env.world.menu), (1, None))
+
+env = make("ch13")
+env.pie.aim(FRIDGE, GAME, 1)
+env.pie.guard = lambda: "prozor igre je otvoren"
+failure = env.pie.open(FRIDGE, 960, 540)
+check("guard pre klika na predmet: bez klika, bez ponavljanja", (failure.why, failure.retry, env.backend.clicks()), ("prozor igre je otvoren", False, []))
+
+env = make("ch14")
+menu = opened(env)
+env.world.events.window_open = lambda: 55
+env.world.hidden.add("Have a Quick Meal")
+env.pie.choose(menu, ["Have a Quick Meal"])
+check("otvoren prozor igre: close() ne pritiska Esc (pogodio bi prozor)", presses(env.backend), [])
 
 # ---------------------------------------------------------------- close / Esc koji otvara meni igre
 print("\n== close ==")

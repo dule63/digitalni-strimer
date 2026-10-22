@@ -76,6 +76,7 @@ class FakeWorld:
         self.garble = {}            # natpis -> kako ga citanje pogresno cita
         self.selected = []
         self.refuse_select = False  # cuvar moda odbija izbor (dogadjaj 'ignored'), meni ostaje otvoren
+        self.decoys = []            # [(natpis, x, y)] - isti tekst negde drugde na ekranu (HUD, prozor...)
         self.region = None
         self.wall = (100, 100, 300, 400)
 
@@ -154,6 +155,7 @@ class FakeWorld:
                 if text in self.hidden or (text in self.crop_only and not crop):
                     continue
                 found.append(line(self.garble.get(text, text), left, top))
+        found += [line(text, x, y) for text, x, y in self.decoys]
         if self.game_menu:
             found += [line("Resume Game", 800, 400), line("Options", 800, 450), line("Save Game", 800, 500)]
         return found

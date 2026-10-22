@@ -5,6 +5,7 @@
 
 import json
 import logging
+import os
 import sys
 import tempfile
 from concurrent import futures
@@ -24,6 +25,19 @@ from simsbot.action_lead import ActionLead  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPick, LumiPlayer, LumiTurn  # noqa: E402
 from simsbot.window_lead import WindowLead  # noqa: E402
+
+class LogRecords(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append((record.levelno, record.getMessage()))
+
+
+LOG_RECORDS = LogRecords()
+logging.getLogger("sims-bot").addHandler(LOG_RECORDS)
+logging.getLogger("sims-bot").propagate = False
 
 ok = True
 
@@ -562,12 +576,12 @@ decide_calls = []
 real_decide = rules_bot.brain.decide
 rules_bot.brain.decide = lambda s: decide_calls.append(s) or real_decide(s)
 knock = {"state": {"knock": True, "features": ["world", "reload_mod", "knock"], "game_running": True}}
-check("pravila: odgovor na kucanje", rules_bot.on_state(knock), {"ok": True, "action": None, "want_options": False})
+check("pravila: odgovor na kucanje (mod koji zna za reload_mod dobija i njega: igra stoji, a upravo tada treba)", rules_bot.on_state(knock), {"ok": True, "action": None, "want_options": False, "reload_mod": True})
 check("pravila: decide nije pozvan", decide_calls, [])
 rules_bot.on_state({"state": state()})
 check("obicno stanje i dalje ide u mozak", len(decide_calls), 1)
 lumi_calls = len(window_fake.calls)
-check("LUMI: isti odgovor", window_bot.on_state(knock), {"ok": True, "action": None, "want_options": False})
+check("LUMI: isti odgovor", window_bot.on_state(knock), {"ok": True, "action": None, "want_options": False, "reload_mod": True})
 check("LUMI ne trosi poziv na kucanje", len(window_fake.calls), lumi_calls)
 
 print("\n== bot i radnje klikom ==")
@@ -637,7 +651,36 @@ no_hands_bot = action_bot_with([2])
 no_hands_bot.actions = None
 check("bez ruku (--no-hands): odgovor kao pre ruku", "hands" in no_hands_bot.on_state({"state": state()}), False)
 knock_reply = action_bot.on_state({"state": {"knock": True, "features": ["world", "reload_mod", "knock"], "game_running": True}})
-check("kucanje se i dalje odbija pre svega", knock_reply, {"ok": True, "action": None, "want_options": False})
+check("kucanje se i dalje odbija pre svega (bez radnji i ruku)", knock_reply, {"ok": True, "action": None, "want_options": False, "reload_mod": True})
+plain_knock = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").on_state({"state": {"knock": True, "game_running": True}})
+check("kucanje starog moda (bez feature-a): kao pre", plain_knock, {"ok": True, "action": None, "want_options": False})
+
+print("\n== greska u ruci ne baca LUMI-in potez ==")
+broken_bot = action_bot_with([2])
+
+
+def explode(*args, **kwargs):
+    raise RuntimeError("ruke su se pokvarile")
+
+
+broken_bot.actions.on_state = explode
+broken_bot.windows.on_state = explode
+reply = broken_bot.on_state({"state": state()})
+check("ActionLead i WindowLead bacaju: odgovor sa radnjama ipak ide", ([a["id"] for a in reply["actions"]], reply["ok"], "hands_job" in reply),
+      (["2:20:0"], True, False))
+check("greska je u logu", sum(1 for level, text in LOG_RECORDS.lines if level == logging.ERROR), 2)
+
+print("\n== brojevi grupa posle restarta bota ==")
+saved_key = os.environ.get("ANTHROPIC_API_KEY")
+os.environ["ANTHROPIC_API_KEY"] = "test-key-nikad-se-ne-koristi"
+try:
+    session_brain = sims_bot.make_brain("lumi", Path(tempfile.mkdtemp(prefix="simsbot-turns-")))
+finally:
+    if saved_key is None:
+        del os.environ["ANTHROPIC_API_KEY"]
+    else:
+        os.environ["ANTHROPIC_API_KEY"] = saved_key
+check("LUMI mozak: grupe ne krecu od 0 (stari last_batch ne zavrsava novu grupu)", session_brain.batch >= 1000 and session_brain.batch % 1000 == 0, True)
 
 print("\n== osvezavanje moda (reload_mod) ==")
 reload_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")

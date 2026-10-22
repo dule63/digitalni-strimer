@@ -77,12 +77,13 @@ class ActionLead:
                 self.events.clear_command()
             return
         group["seen_at"] = now
-        item = next((i for i in batch.get("items") or [] if i.get("index") == batch.get("current")), None)
-        if item is None or item.get("status") != "waiting" or item["index"] in group["jobs"] or not item.get("target"):
+        item = next((i for i in batch.get("items") or [] if isinstance(i, dict) and i.get("index") == batch.get("current")), None)
+        if (item is None or item.get("status") != "waiting" or not isinstance(item.get("index"), int)
+                or item["index"] in group["jobs"] or not isinstance(item.get("target"), dict) or not item["target"]):
             return
         if any(job.outcome is None for job in group["jobs"].values()) or state.get("window"):
             return    # ruke su zauzete ili je otvoren prozor igre (njega resava WindowLead)
-        job = ClickJob(group["batch"], item["index"], item.get("id"), item.get("label") or "", dict(item["target"]),
+        job = ClickJob(group["batch"], item["index"], item.get("id") or "", item.get("label") or "", dict(item["target"]),
                        give_up_at=now + min(HANDS_GIVE_UP_SECONDS, group["max"] - GIVE_UP_MARGIN_SECONDS))
         group["jobs"][job.index] = job
         self.events.command(job.batch, job.index, 0, "wait")   # mod zna da je bot ziv dok ruke stignu na red

@@ -79,6 +79,7 @@ class FakeMod:
         self.version, self.seq = "t1", 0
         self.tick_at = self.fed_at = float("-inf")
         self.last_batch = None
+        self.window = None      # otvoren prozor igre koji mod javlja botu ({"id": ...})
         self.over = False       # grupa je zatvorena (posle poslednjeg stanja koje je jos nosilo hands_batch)
 
     def item(self):
@@ -93,7 +94,7 @@ class FakeMod:
         job = reply.get("hands_job")
         self.pie_seen = max(self.pie_seen, reply.get("pie_seen", 0))
         item = self.item()
-        if job and item and job["batch"] == self.batch and job["index"] == item["index"]:
+        if job and item and item["status"] not in TERMINAL and job["batch"] == self.batch and job["index"] == item["index"]:
             self._apply(item, job)
         if item and item["status"] == "clicking" and self.confirm and len(self.world.selected) > self.selected_base:
             item.update(status="done", interaction=900 + item["index"], by="hands", ok=True, result="u redu od igraca")
@@ -134,6 +135,8 @@ class FakeMod:
                                     "items": [dict(i) for i in self.items]}
             state["pie_events"] = [e for e in self.world.events.items if e["n"] > self.pie_seen]
             self.over = self.last_batch is not None
+        if self.window:
+            state["window"] = self.window
         self.events.feed(state, (self.version, self.seq))
 
 
@@ -355,6 +358,84 @@ env.backend.on_sleep = None     # mod ne odgovara na naloge
 outcome = run(env)
 check("mod ne potvrdjuje klik: ruke ne klikcu", (outcome.ok, outcome.why, env.backend.clicks()), (False, "mod nije potvrdio klik", []))
 
+print("\n== izbor primljen, a radnja se ne ponavlja ==")
+env = make_env("accepted-window", confirm=False)
+orig_tick = env.mod.tick
+
+
+def open_window_after_pick():
+    orig_tick()
+    if env.world.selected and env.mod.window is None:
+        env.mod.window = {"id": 55, "type": "picker"}      # izbor je otvorio prozor ("Cook...")
+        env.mod.feed()
+
+
+env.backend.on_sleep = open_window_after_pick
+outcome = run(env)
+check("izbor otvorio prozor igre: ruke su gotove, tok prozora preuzima", (outcome.ok, outcome.why), (True, "rukama (prozor igre)"))
+check("bez giveup naloga (mod ne sme da ubaci istu radnju)", [c for c in env.commands if c[1] == "giveup"], [])
+check("pamcenje dobija ok(-0.05)", pie.ClickMemory(TMP / "accepted-window.json").candidates("object_fridge")[0], -0.05)
+check("Esc nije pritisnut", escapes(env), 0)
+
+env = make_env("accepted-nodone", confirm=False)
+outcome = run(env)
+check("izbor primljen, nista u redu i nema prozora: neuspeh bez drugog pokusaja", (outcome.ok, outcome.why, env.world.selected),
+      (False, "radnja nije potvrdjena u redu", [11]))
+check("i bez giveup naloga (mod je vec dobio izbor)", [c for c in env.commands if c[1] == "giveup"], [])
+
+print("\n== mod preuzeo usred menija / prozor usred posla ==")
+objs = objects()
+objs[0]["want"], objs[0]["want_id"] = ["More Choices", "Cook Dinner"], 15
+env = make_env("late-pick", objs, hover=False)
+env.memory.ok("object_fridge", -0.05)    # prvi pokusaj pogadja frizider
+orig_tick = env.mod.tick
+
+
+def push_after_first_menu_click():
+    if env.world.menu is not None and env.world.menu["page"] >= 1 and env.mod.items[0]["status"] == "clicking":
+        env.mod.items[0].update(status="pushed", ok=True, result="ubaceno", by="mod", why="istekao rok ruku")
+    orig_tick()
+
+
+env.backend.on_sleep = push_after_first_menu_click
+outcome = run(env)
+check("mod preuzeo posle prvog klika u meniju: drugi klik se ne desava", (outcome.ok, outcome.why.startswith("mod je preuzeo radnju"), env.world.selected),
+      (False, True, []))
+check("klikovi: predmet + kategorija, ne vise", len(env.backend.clicks()), 2)
+check("meni zatvoren Esc-om; radnju je ubacio mod (ostaje pushed, nista nije izabrano)", (escapes(env), env.mod.items[0]["status"], env.world.selected), (1, "pushed", []))
+
+objs = objects()
+objs[0]["want"], objs[0]["want_id"] = ["More Choices", "Cook Dinner"], 15
+env = make_env("window-mid", objs, hover=False)
+env.memory.ok("object_fridge", -0.05)    # prvi pokusaj pogadja frizider
+orig_tick = env.mod.tick
+
+
+def window_after_open():
+    orig_tick()
+    if env.world.menu is not None and env.mod.window is None:
+        env.mod.window = {"id": 77, "type": "choice"}       # LUMI-in prozor iskoci dok je meni otvoren
+        env.mod.feed()
+
+
+env.backend.on_sleep = window_after_open
+outcome = run(env)
+check("prozor igre usred posla: posle klika na predmet nijedan klik vise", (outcome.ok, outcome.why, len(env.backend.clicks())),
+      (False, "prozor igre je otvoren", 1))
+check("Esc se ne pritiska dok je prozor otvoren", escapes(env), 0)
+check("mod dobija giveup (prozor ostaje LUMI-in)", env.commands[-1][1], "giveup")
+
+env = make_env("nowindow-click", hover=False)
+env.mod.window = {"id": 78, "type": "picker"}
+env.mod.feed()
+outcome = run(env)
+check("prozor otvoren od pocetka: nijedan klik na predmet", (outcome.ok, outcome.why, env.backend.clicks()), (False, "prozor igre je otvoren", []))
+
+env = make_env("expired", hover=False)
+env.job.give_up_at = env.clock.now - 1
+outcome = run(env)
+check("rok je prosao pre prvog pokusaja: bez pokusaja, bez slike", (outcome.ok, outcome.why, env.out.exists(), env.commands), (False, "nema vremena", False, [(1, "giveup")]))
+
 # ---------------------------------------------------------------- ActionLead
 print("\n== ActionLead.mark ==")
 
@@ -399,6 +480,15 @@ def hb(batch=3, current=0, statuses=("waiting", "waiting", "waiting"), why=None)
          "step": None, "attempt": 0, "why": why if status == "pushed" else None, "interaction": None}
         for i, status in enumerate(statuses)]}
 
+
+print("\n== ActionLead: lose popunjeno stanje ==")
+bad_hands = FakeHands()
+bad_lead = lead_with(bad_hands)
+bad_lead.mark(dict(ACTIONS, batch=3), {}, False, False)
+for bad_item in ({"status": "waiting", "target": dict(FRIDGE_TARGET)}, {"index": 0, "status": "waiting"},
+                 {"index": 0, "status": "waiting", "target": "frizider"}, {"index": "a", "status": "waiting", "target": dict(FRIDGE_TARGET)}, "gluposti"):
+    bad_lead.on_state({"hands_batch": {"batch": 3, "current": 0, "items": [bad_item]}}, [])
+check("hands_batch sa lose popunjenom stavkom: bez izuzetka i bez posla", bad_hands.jobs, [])
 
 print("\n== ActionLead.on_state ==")
 hands = FakeHands()

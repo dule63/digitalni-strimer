@@ -14,7 +14,9 @@ import json
 import logging
 import math
 import os
+import shutil
 import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -54,6 +56,8 @@ LABEL_SAMPLES = 5
 GUESS_MIN_SAMPLES = 2
 HOVER_NONE_JOBS = 3               # toliko posla zaredom bez hovera = igra ne javlja hover
 MEMORY_VERSION = 1
+NEAR_FACTOR = 1.2                 # natpisi menija se traze najvise PIE_RADIUS * ovo od tacke klika
+HOVER_MIN_REMAINING = 4.0         # manje od ovoliko sekundi do roka: bez trazenja hoverom
 
 
 # ---------------------------------------------------------------- pamcenje
@@ -98,7 +102,15 @@ class ClickMemory:
             return data
         except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
             log.warning("Pamcenje ruku (%s) je pokvareno (%r) - pocinje prazno.", self.path.name, exc)
+            self._keep_bad()
             return self._empty()
+
+    def _keep_bad(self) -> None:
+        """Pokvaren fajl se cuva kao .bad pre nego sto ga prvi upis prepise."""
+        try:
+            shutil.copyfile(self.path, self.path.with_name(self.path.name + ".bad"))
+        except OSError:
+            log.exception("Kopija pokvarenog pamcenja (.bad) nije sacuvana.")
 
     def _save(self) -> None:
         try:
@@ -263,6 +275,7 @@ class Failure:
     why: str
     retry: bool = True
     missed_target: bool = False     # klik nije pogodio predmet: pomak se belezi kao promasaj
+    no_giveup: bool = False         # izbor je vec primljen / mod je odlucio: modu se ne javlja giveup
 
     def __str__(self) -> str:
         return self.why
@@ -281,6 +294,8 @@ class PieHands:
         self.events, self.memory, self.sleep, self.now = events, memory, sleep, now
         self.strings = strings
         self.area = area                     # () -> prozor igre ili None (jeftinije od citanja ekrana)
+        # () -> razlog (str) zasto sada ne sme nijedan klik, ili None. Postavlja posao (prozor igre, rok, mod preuzeo).
+        self.guard: Callable[[], str | None] | None = None
         self._rect: screen.Rect | None = None
         self._click: tuple[int, int] | None = None
         self._texts: list[str] = []          # natpisi menija koji je (verovatno) na ekranu
@@ -297,6 +312,21 @@ class PieHands:
         margin = min(HOVER_EDGE_PX, (rect.w - 1) // 2, (rect.h - 1) // 2)
         return (int(min(max(round(x), rect.x + margin), rect.x + rect.w - 1 - margin)),
                 int(min(max(round(y), rect.y + margin), rect.y + rect.h - 1 - margin)))
+
+    def _blocked(self) -> str | None:
+        """Razlog zasto sada ne sme klik (prozor igre, rok, mod preuzeo), ili None."""
+        return self.guard() if self.guard is not None else None
+
+    def _near(self, view) -> windows.View:
+        """Samo redovi blizu tacke klika: isti natpis negde drugde na ekranu (HUD, prozor) se ne racuna."""
+        cx, cy = self._click
+        limit = NEAR_FACTOR * PIE_RADIUS * self._rect.h
+        lines = []
+        for line in view.lines:
+            x, y, w, h = line.box
+            if math.hypot(view.rect.x + x + w / 2 - cx, view.rect.y + y + h / 2 - cy) <= limit:
+                lines.append(line)
+        return windows.View(view.rect, view.image, lines)
 
     def _wait_event(self, what: str, after: int, timeout: float) -> dict | None:
         deadline = self.now() + timeout
@@ -329,7 +359,9 @@ class PieHands:
         cx, cy = rect.x + rect.w // 2, rect.y + rect.h // 2
         points = [self._inside(cx, cy + dy * rect.h) + (dy,) for dy in dys]
         first = min(max(attempt, 1) - 1, len(points) - 1)     # drugi pokusaj = malo pomereno
-        if self.memory.hover_works() is not False:
+        deadline = getattr(job, "give_up_at", None)
+        hurry = deadline is not None and deadline - self.now() < HOVER_MIN_REMAINING
+        if self.memory.hover_works() is not False and not hurry:
             seen = False
             for x, y, dy in points[first:first + HOVER_POINTS]:
                 n0 = self.events.last_n()
@@ -349,6 +381,9 @@ class PieHands:
         """Klik na predmet. Vraca 'menu' dogadjaj moda ako je to meni mete, inace Failure (meni je zatvoren)."""
         n0 = self.events.last_n()
         self._click = (x, y)
+        blocked = self._blocked()
+        if blocked:
+            return Failure(blocked, retry=False)
         self.hands.click(x, y)
         event = self._wait_event("menu", n0, MENU_WAIT_SECONDS)
         if event is None:
@@ -385,8 +420,18 @@ class PieHands:
                 self._note("natpis nije nadjen: %s" % text)
                 self.close()
                 return Failure("natpis nije nadjen: %s" % text)
+            blocked = self._blocked()
+            if blocked:
+                self._note("klik zabranjen: %s" % blocked)
+                self.close()
+                return Failure(blocked, retry=False)
             if depth == len(labels) - 1:
                 self._glance(*spot)
+                blocked = self._blocked()
+                if blocked:
+                    self._note("klik zabranjen: %s" % blocked)
+                    self.close()
+                    return Failure(blocked, retry=False)
             self.hands.click(*spot)
             if depth < len(labels) - 1:
                 label = next((l for l in current if screen.normalize(l.text) == screen.normalize(text)), None)
@@ -398,10 +443,10 @@ class PieHands:
         expected = [label.text for label in current]
         index = next((i for i, t in enumerate(expected) if screen.normalize(t) == screen.normalize(text)), None)
         for page in range(MORE_PAGES + 1):
-            view = self.eyes.look(1)
+            view = self._near(self.eyes.look(1))
             match, found_in = find_label(view, text, expected), view
             if match is None:
-                found_in = self._crop_view()
+                found_in = self._near(self._crop_view())
                 match = find_label(found_in, text, expected)
             if match is not None:
                 spot = found_in.at(match)
@@ -411,6 +456,8 @@ class PieHands:
             more = self._find_more(menu, view, found_in)
             if more is None or page == MORE_PAGES:
                 break
+            if self._blocked():
+                return None
             self._note("klik na \"%s\" (strana %d)" % (more[0], page + 2))
             self.hands.click(*more[1])
             self.sleep(SUBMENU_SETTLE_SECONDS)
@@ -465,6 +512,9 @@ class PieHands:
         texts, self._texts = self._texts, []
         if not texts or self._rect is None:
             return True
+        window_open = getattr(self.events, "window_open", None)
+        if window_open is not None and window_open() is not None:
+            return False      # prozor igre je otvoren: Esc/klik bi ga pogodili, a meni je ionako nestao
         if not self._visible(self.eyes.look(1), texts):
             return True
         by_click = self.memory.esc_opens_menu

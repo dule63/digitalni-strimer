@@ -370,7 +370,9 @@ izvrši); igra koja stoji jer ruke čekaju.
    ubacuje odmah). Mod grupu čuva i šalje `hands_batch` (po radnji: meta, korak,
    pokušaj, razlog); dok ruke rade, mod radnju **ne** ubacuje sam. Bot čuva rok
    13 s (ili rok − 2 s) po radnji; igra sve vreme teče. `lumi.pause` odbacuje ostatak grupe.
-2. Radnje idu jedna po jedna: sledeća krene tek kad mod javi da je prethodna gotova
+2. Nalog `hands_job` (bot → mod): `focus`, `clicking`, `giveup` i `wait` (samo otkucaj, čim posao krene,
+   da mod ne pomisli da je bot nestao dok ruke stižu na red; mod ga samo upiše kao „čuo sam bota").
+   Radnje idu jedna po jedna: sledeća krene tek kad mod javi da je prethodna gotova
    (`done` / `pushed` / `failed`), i ne dok je otvoren prozor igre (njega vodi
    `WindowLead`). Tok jedne radnje (`run_click_job`): nalog `focus` (kamera) →
    ruke čekaju da se slika smiri **poređenjem slika** (do 3 mirne slike zaredom, najviše
