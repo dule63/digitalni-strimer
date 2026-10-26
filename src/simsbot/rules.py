@@ -86,6 +86,13 @@ KITCHEN_BLOCK_SECONDS = 300.0  # isti komad posudja najvise jednom u 5 min
 COOK_FAIL_AFTER_SECONDS = 8.0
 COOK_WATCH_SECONDS = 90.0
 COOK_FAIL_BLOCK_SECONDS = 600.0
+# Ne ceka se da Sim bude besposlen (LUMI cesto odmah zada i nesto drugo): kad su sastojci
+# izvadjeni (fridge CreateTray je prosao), a Sim ih spusti pre pripreme, ili priprema ne pocne
+# ni posle ovoliko minuta igre - kuvanje je propalo. Bez vremena igre (pauza) zaboravlja se posle
+# COOK_TOOK_MAX_SECONDS.
+COOK_PREP_GAME_MINUTES = 30
+COOK_TOOK_MAX_SECONDS = 300.0
+PUT_DOWN_WORDS = ({"putdownchooser"}, {"put", "down"})
 # Sporet (i rerna, rostilj) tek od ovog nivoa kuvanja: ispod je sansa za pozar
 # velika, narocito na jeftinom sporetu - a Sim moze da izgori.
 STOVE_MIN_COOKING = 3  # samo kad mod ne salje nivo recepta
@@ -236,6 +243,68 @@ def is_cooking_step(action: str) -> bool:
     return {"make", "food"} <= found or "staging" in found or found == {"generic", "cook"}
 
 
+def game_minutes(state: dict) -> int | None:
+    """Vreme u igri kao broj minuta od pocetka (dan * 1440 + minuti u danu)."""
+    try:
+        clock, day = state["time"]
+        hours, minutes = str(clock).split(":")
+        return int(day) * 1440 + int(hours) * 60 + int(minutes)
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def new_cook_watch(now: float) -> dict:
+    """Pracenje jednog zadatog kuvanja (vidi cook_watch_step)."""
+    return {"at": now, "tray": False, "took": None, "place": None}
+
+
+def cook_watch_step(watch: dict, doing, queue, now: float, minutes: int | None, idle_ready: bool) -> tuple[str | None, str]:
+    """Jedno stanje igre za zadato kuvanje: ('ok' | 'failed' | 'forget' | None, razlog).
+
+    Razlog neuspeha: 'put_down' (sastojci spusteni pre pripreme), 'no_prep' (priprema ne pocinje
+    COOK_PREP_GAME_MINUTES), 'idle' (Sim posle COOK_FAIL_AFTER_SECONDS stoji, a nije poceo).
+    idle_ready: Sim je besposlen i nista od zadatog ne ceka potvrdu. Gde se kuvalo ('counter'/'stove')
+    ostaje u watch['place'].
+    """
+    actions = list(doing or []) + list(queue or [])
+    if any(is_cooking_step(a) for a in actions):
+        return "ok", ""
+    found = [words(a) for a in actions]
+    for w in found:
+        if "counter" in w:
+            watch["place"] = "counter"
+        elif w & STOVE_WORDS:
+            watch["place"] = "stove"
+    if any({"create", "tray"} <= w for w in found):
+        watch["tray"] = True          # sastojci se vade (ili su tek na redu)
+    elif watch["tray"] and watch["took"] is None:
+        watch["took"] = minutes if minutes is not None else -1   # izvadjeni su
+    took = watch["took"]
+    if took is not None:
+        if any(put <= w for w in found for put in PUT_DOWN_WORDS):
+            return "failed", "put_down"
+        if minutes is not None and took >= 0 and minutes - took >= COOK_PREP_GAME_MINUTES:
+            return "failed", "no_prep"
+    if idle_ready and now - watch["at"] >= COOK_FAIL_AFTER_SECONDS:
+        return "failed", "idle"
+    if now - watch["at"] > (COOK_TOOK_MAX_SECONDS if took is not None else COOK_WATCH_SECONDS):
+        return "forget", ""
+    return None, ""
+
+
+COOK_PLACE_SR = {"counter": " kod pulta", "stove": " kod sporeta"}
+COOK_PLACE_EN = {"counter": " to the counter", "stove": " to the stove"}
+
+
+def cook_fail_reason(why: str, place: str | None) -> str:
+    """Razlog neuspelog kuvanja za konzolu bota."""
+    if why == "put_down":
+        return "Sim je spustio sastojke%s" % COOK_PLACE_SR.get(place, "")
+    if why == "no_prep":
+        return "Sim nije poceo da kuva ni posle %d min igre" % COOK_PREP_GAME_MINUTES
+    return "Sim nije poceo da kuva"
+
+
 def _cookware(option: dict) -> set[str]:
     """Reci posudja u imenu predmeta ('FryingPan EggScrambled'); tanjir hrane nije posudje."""
     found = words(option.get("object", ""))
@@ -355,7 +424,7 @@ class RuleBrain:
         self.idle_since: float | None = None
         self.recent: dict[str, float] = {}
         # Kuvanje: kad je zadato (prati se da li je Sim poceo) i do kad se ne nudi.
-        self.cook_watch: float | None = None
+        self.cook_watch: dict | None = None  # new_cook_watch
         self.cook_blocked_until = 0.0
         self.skills: dict = {}  # dok mod ne javi vestine - kao da ne ume (bez sporeta)
         self.fire_since: float | None = None
@@ -404,7 +473,7 @@ class RuleBrain:
         self.pending, self.pending_at = choice, now
         self.recent[repeat_key(choice)] = now
         if is_cooking(choice):
-            self.cook_watch = now
+            self.cook_watch = new_cook_watch(now)
         messages.append(f"ODLUKA: {self.describe(choice)} - {reason}")
         action = {"id": choice["id"], "label": label(choice), "reason": reason}
         if not idle:
@@ -468,12 +537,15 @@ class RuleBrain:
         if self.cook_watch is None:
             return
         doing, queue = state.get("doing") or [], state.get("queue") or []
-        if any(is_cooking_step(a) for a in doing + queue) or now - self.cook_watch > COOK_WATCH_SECONDS:
+        watch = self.cook_watch
+        outcome, why = cook_watch_step(watch, doing, queue, now, game_minutes(state),
+                                       self.pending is None and is_idle(doing, queue))
+        if outcome in ("ok", "forget"):
             self.cook_watch = None  # kuva (ili se vise ne zna) - sve u redu
-        elif self.pending is None and is_idle(doing, queue) and now - self.cook_watch >= COOK_FAIL_AFTER_SECONDS:
+        elif outcome == "failed":
             self.cook_watch = None
             self.cook_blocked_until = now + COOK_FAIL_BLOCK_SECONDS
-            messages.append(f"  -> kuvanje nije uspelo (Sim nije poceo da kuva) - "
+            messages.append(f"  -> kuvanje nije uspelo ({cook_fail_reason(why, watch['place'])}) - "
                             f"{int(COOK_FAIL_BLOCK_SECONDS // 60)} min bez kuvanja")
 
     def _must_do(self, needs: dict, options: list[dict], now: float, hour: int | None) -> tuple[dict | None, str]:

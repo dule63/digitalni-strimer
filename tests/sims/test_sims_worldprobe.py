@@ -171,7 +171,7 @@ class FakeTime:
 
 
 t = FakeTime()
-link = wp.ModLink(t.clock, t.sleep)
+link = wp.ModLink(t.clock, t.sleep, wall=lambda: 0.0)   # brojevi od 1, da se lako citaju
 check("pre prvog stanja: 0 s, prazno", (link.connected_for(), link.state(), link.last_n()), (0.0, {}, 0))
 r = link.on_state({"state": {"features": ["world"], "game_running": True}})
 check("odgovor bez naloga", r, {"ok": True, "action": None, "want_options": False, "windows": True})
@@ -203,6 +203,13 @@ t.hook = None
 cmd2 = link.send("focus", target=101)
 r = link.on_state({"state": {}})
 check("nova komanda ima novi broj i polja", r["world"], {"cmd": 2, "do": "focus", "target": 101, "seen": 4})
+
+# druga proba u istoj igri: mod pamti najveci broj naloga, pa nova proba mora da krene iznad stare
+first = wp.ModLink(t.clock, t.sleep, wall=lambda: 1_000_000.0)
+first_cmds = [first.send("start"), first.send("focus", target=1), first.send("end")]
+second = wp.ModLink(t.clock, t.sleep, wall=lambda: 1_000_060.0)   # minut kasnije
+check("druga proba: prvi nalog veci od svih naloga prve", second.send("start") > max(first_cmds), True)
+check("bez zadatog sata brojevi idu od vremena pokretanja", wp.ModLink(t.clock, t.sleep).send("start") > 1_000_000_000, True)
 
 # reload_mod: samo uz feature i samo prvih 5 s od prvog stanja koje ga ima
 t = FakeTime()

@@ -14,25 +14,27 @@ from simsbot.lumi import LumiPlayer, tidy_say
 from simsbot.rules import (
     AFTER_ACTION_SECONDS,
     CONFIRM_TIMEOUT_SECONDS,
-    COOK_FAIL_AFTER_SECONDS,
     COOK_FAIL_BLOCK_SECONDS,
-    COOK_WATCH_SECONDS,
+    COOK_PLACE_EN,
     IDLE_WORDS,
     PHYSICAL_NEEDS,
     QUEUE_IDLE_WORDS,
     broken_fixture,
+    cook_fail_reason,
+    cook_watch_step,
     fire_action_kind,
     fire_risk_cooking,
     game_hour,
+    game_minutes,
     is_bills,
     is_cooking,
-    is_cooking_step,
     is_idle,
     is_interruptible,
     is_night,
     is_risky,
     kitchen_blocked,
     label,
+    new_cook_watch,
     on_fire,
     options_for_need,
     queue_busy,
@@ -328,16 +330,6 @@ def main_activity(doing: list[str]) -> str | None:
     return next((a for a in doing if not words(a) <= IDLE_WORDS), None)
 
 
-def game_minutes(state: dict) -> int | None:
-    """Vreme u igri kao broj minuta od pocetka (dan * 1440 + minuti u danu)."""
-    try:
-        clock, day = state["time"]
-        hours, minutes = str(clock).split(":")
-        return int(day) * 1440 + int(hours) * 60 + int(minutes)
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def current(option: dict, options: list[dict]) -> dict:
     """Ista radnja iz najnovije liste (id moze da se promeni), ako je tu."""
     if any(o.get("id") == option.get("id") for o in options):
@@ -392,7 +384,7 @@ class LumiLead:
         self.wake_asked: dict[tuple, str] = {}
         self.activity: str | None = None
         self.activity_since: int | None = None
-        self.cook_watch: float | None = None
+        self.cook_watch: dict | None = None  # rules.new_cook_watch
         self.cook_blocked_until = 0.0
         self.down_since: float | None = None  # od kada LUMI ne odgovara
         self.holding = False                  # igra je zbog toga na pauzi
@@ -613,7 +605,7 @@ class LumiLead:
         self.pending = {"batch": self.batch, "texts": texts, "at": now}
         self.last_mark = (moment.kind == "edge", bool(state.get("fire")))
         if any(is_cooking(option) for option in chosen):
-            self.cook_watch = now
+            self.cook_watch = new_cook_watch(now)
         self._done(result, moment, clock, say, texts, "; ".join(texts), note)
         # 'action' je za stariji mod koji ne zna za vise radnji odjednom.
         return {"batch": self.batch, "actions": actions, "action": actions[0]}
@@ -667,14 +659,25 @@ class LumiLead:
     def _notice(self, state: dict, doing: list[str], queue: list[str], at_work: bool, now: float,
                 messages: list[str]) -> None:
         """Dogadjaji koje LUMI treba da zna na sledecem potezu."""
-        if self.cook_watch is not None:
-            if any(is_cooking_step(a) for a in doing + queue) or now - self.cook_watch > COOK_WATCH_SECONDS:
+        watch = self.cook_watch
+        if watch is not None:
+            # Ne ceka se da Sim bude besposlen: LUMI cesto odmah zada i nesto drugo (proba 2026-10-26).
+            outcome, why = cook_watch_step(watch, doing, queue, now, game_minutes(state),
+                                           self.pending is None and is_idle(doing, queue))
+            if outcome in ("ok", "forget"):
                 self.cook_watch = None  # kuva (ili se vise ne zna) - sve u redu
-            elif self.pending is None and is_idle(doing, queue) and now - self.cook_watch >= COOK_FAIL_AFTER_SECONDS:
+            elif outcome == "failed":
                 self.cook_watch = None
                 self.cook_blocked_until = now + COOK_FAIL_BLOCK_SECONDS
-                self.happened.append("Cooking did not work out: the ingredients came out, then nothing got made.")
-                messages.append("  -> kuvanje nije uspelo (Sim nije poceo da kuva) - neko vreme se ne nudi")
+                if why == "idle":
+                    self.happened.append("Cooking did not work out: the ingredients came out, then nothing got made.")
+                else:
+                    name = (state.get("name") or "Your Sim").split()[0]
+                    took = "took the ingredients" + COOK_PLACE_EN.get(watch["place"], " out")
+                    self.happened.append(f"Cooking did not work out: {name} {took}, then put them down and nothing got made."
+                                         if why == "put_down" else
+                                         f"Cooking did not work out: {name} {took}, but never started cooking.")
+                messages.append(f"  -> kuvanje nije uspelo ({cook_fail_reason(why, watch['place'])}) - neko vreme se ne nudi")
 
         dialog = state.get("last_dialog") or {}
         fire = bool(state.get("fire"))

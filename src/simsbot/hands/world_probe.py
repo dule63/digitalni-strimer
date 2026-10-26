@@ -342,7 +342,7 @@ def summary_text(report: dict) -> str:
 class ModLink:
     """Veza server (nit sa HTTP-om) <-> proba (druga nit): stanje, dogadjaji i nalozi modu."""
 
-    def __init__(self, clock=time.monotonic, sleep=time.sleep) -> None:
+    def __init__(self, clock=time.monotonic, sleep=time.sleep, wall=time.time) -> None:
         self.clock, self.sleep = clock, sleep
         self._lock = threading.Lock()
         self._state: dict = {}
@@ -352,7 +352,9 @@ class ModLink:
         self._last_n = 0
         self._done: dict[int, dict] = {}
         self._command: dict | None = None
-        self._cmd = 0
+        # Mod izvrsava samo nalog sa brojem vecim od svih koje je vec video (u ovoj igri). Brojevi zato
+        # krecu od vremena pokretanja probe: druga proba u istoj igri nikad ne pocinje ispod prve.
+        self._cmd = int(wall()) * 1000
         self._close: list = []
 
     # ---- nit servera

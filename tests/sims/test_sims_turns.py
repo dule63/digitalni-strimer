@@ -359,6 +359,30 @@ check("u sledecem pitanju: bez kuvanja, sa objasnjenjem", ("Cook" in fake.prompt
                                                            "Cooking just failed" in fake.prompt, "- Cooking did not work out" in fake.prompt),
       (False, True, True))
 
+print("\n== kuvanje propalo kod pulta, a LUMI je posle zadala TV (proba u igri 2026-10-26) ==")
+brain, fake = make()
+fake.say, fake.steps = "BLT first, then channel surf.", [6, 1]
+_, (command, _, _) = turn(brain, state(options=OPTIONS + [COOK]))
+check("kuva, pa TV", [a["id"] for a in command["actions"]], ["2:21:0", TV["id"]])
+later(3)
+_, _, msgs = brain.decide(state(doing=WATCHING, queue=["mixer TV WatchNewsAndCooking", "fridge CreateTray"], options=None))
+check("sastojci tek na redu: nista", [m for m in msgs if "kuvanje" in m], [])
+later(3)
+_, _, msgs = brain.decide(state(doing=["sim-stand", "carry holdobject"], clock="14:10", options=None,
+                                queue=["counter Ico Transition", "putdownchooser", "reaction SmellBad", "sim-stand"]))
+check("primetila odmah, iako Sim nije besposlen",
+      "  -> kuvanje nije uspelo (Sim je spustio sastojke kod pulta) - neko vreme se ne nudi" in msgs, True)
+later(3)
+brain.decide(state(doing=["tv ChannelSurf", "seating Sit"], clock="14:16", options=None,
+                   last_batch={"batch": 1, "results": [{"ok": True, "result": "ok"}, {"ok": True, "result": "ok"}]}))
+later(12)
+brain.decide(state(options=OPTIONS + [COOK], clock="14:30"))
+wait(brain)
+check("u sledecem pitanju: sta se desilo i gde, a kuvanja nema",
+      ("Cook" in fake.prompt.split("can do right now")[1],
+       "- Cooking did not work out: Andrew took the ingredients to the counter, then put them down and nothing got made." in fake.prompt),
+      (False, True))
+
 print("\n== greske i granice ==")
 request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 brain, fake = make()

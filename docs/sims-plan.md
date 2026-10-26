@@ -1,8 +1,9 @@
 # Plan: LUMI igra The Sims 4
 
-Faza sa igrom. Cilj iz feedbacka asistenta: igra iz koje dobijamo informacije, i
-**drugi bot koji igra** i šalje LUMI šta se dešava, dok ona komentariše i priča sa
-chatom.
+Faza sa igrom. Prvobitna ideja je bila „drugi bot koji igra, a LUMI komentariše" —
+**od toga se odustalo** (faza L, 2026-10-06): LUMI sama bira i igra, a `sims_bot.py` je
+samo mesto gde ona to radi (mod, pravila kao zaštita, ruke). Na strimu je jedna LUMI
+koja i odlučuje i govori (vidi „Skraćeni plan do prvog strima").
 
 Status: **M0–M4 i S0 završeni** — LUMI (Claude Haiku 4.5 sa njenom ličnošću) bira šta
 Sim radi, pravila čuvaju Sima (potrebe, računi, vodovod, kuhinja, požar, prozori), a
@@ -19,8 +20,9 @@ tastaturom, da igra vidi isto što i kad igra čovek. Etapa 1 su prozori koji is
 meni). Proba u igri je potvrdila da kursor, klik i čitanje ekrana rade. Dopuna
 2026-10-21: na ruke prelazi sve što igrač radi mišem (predmeti, druženje,
 otkazivanje, brzina, telefon), a kursor dobija živ izgled (prelet, mirno čekanje
-sa retkim pokretom; izmena 2026-10-22: bez drhtanja) — vidi „Ruke za sve" niže. Posle toga
-slede glas i avatar (spajanje sa `src/main.py`). Istraživanje mogućnosti:
+sa retkim pokretom; izmena 2026-10-22: bez drhtanja) — vidi „Ruke za sve" niže. Glas i
+avatar idu uporedo (M5). Put do prvog strima za 2–3 nedelje: „Skraćeni plan do prvog
+strima" (2026-10-26). Istraživanje mogućnosti:
 `docs/sims-mogucnosti.md`.
 ---
 
@@ -178,7 +180,7 @@ osnovu; S-faze su plan „LUMI igra celu igru" (odobren 2026-09-28).
 | **S6** | Velike odluke: posao/karijera, škola, **selidba i kupovina kuće** (`household.move_into_zone`), odmor | sa dovoljno novca LUMI izabere i useli se u drugu kuću |
 | **S7** | Bezbednost i izdržljivost: filteri opasnosti, pauze između velikih odluka, 24h test | Sim preživi nedelju u igri bez intervencije |
 | S8 | (opciono) Kupovina nameštaja iz kataloga (`objects.create` + postavljanje + naplata) | LUMI kupi i postavi npr. bolji krevet |
-| **M5** | LUMI komentariše | namere, izbori iz pickera i događaji stižu LUMI; novi OBS raspored; test strim |
+| **M5** | **Jedna LUMI igra i govori** (izmena 2026-10-26): LUMI koja bira u igri (`sims_bot.py`) dobija glas, avatar i chat iz glavnog bota; izgovara tačno ono što je odlučila. Nema drugog „komentatora". Radi se uporedo sa rukama, u posebnoj sesiji | LUMI-ine rečenice iz igre se čuju i avatar priča; odgovara na chat dok igra; komentar i odgovor na chat ne idu preko jedan drugog; OBS raspored (igra preko celog ekrana, avatar u uglu); test strim |
 | M6 | Chat utiče (kasnije) | gledaoci predlažu radnje, imenuju Simove, glasaju o odlukama |
 
 Van domašaja: Build mode (gradnja), CAS (izgled Sima), Manage Worlds UI, Gallery,
@@ -434,6 +436,11 @@ Svaki korak se završava probom u igri, pa commitom.
 | **R2.0** | Živ kursor: prelet, mirno čekanje sa pokretom na 20–60 s, nastavak posle 10 s (izmena 2026-10-22: bez drhtanja) | u igri, kursor između poslova stoji mirno i povremeno ode do Sima, potrebe ili sata; prozori i dalje rade; pomeranje miša zaustavi ruke, a posle 10 s nastave — napisano i testirano, čeka probu u igri (`hands_probe.py`) |
 | **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde — napisano i testirano (`scripts/world_probe.py`), čeka probu u igri |
 | **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju; brojač `Radnje: N rukama, M mod` u konzoli bota bar 9 od 10 rukama — napisano i testirano, čeka probu u igri |
+| **R2.2a** | Sitne ispravke posle prve probe: proba sveta više puta u istoj igri, neuspelo kuvanje se uvek prepoznaje | vidi „Izmena posle prve probe u igri (2026-10-26)" — napisano i testirano, čeka probu u igri |
+| **R2.2b** | Ruke uče kameru u toku obične igre (bez posebne probe): gde je predmet na ekranu, tasteri kamere, interfejs | vidi isto |
+| **R2.2c** | Klik bez centriranja: predmet na ekranu → pravo do njega; van ekrana → kamera tasterima | vidi isto |
+| **R2.2d** | Ljudski kursor: brz pokret + ispravke, promenljiva brzina, zastoji | vidi isto |
+| **R2.2e** | Sadržaj za gledaoce: manje TV-a, kuvanje koje ne propada | vidi isto |
 | **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |
 | **R2.4** | Druženje, otkazivanje, brzina igre | ove radnje se na strimu vide kao klikovi i tasteri |
 | **R2.5** | Telefon i meniji | poziv prijatelju i panel veština rade rukama |
@@ -502,6 +509,189 @@ je R2.4); meta na drugom spratu → odmah mod, bez drugog pokušaja; socijalne r
 nude u spisku (R2.4); pomaci se pamte po tačnom tipu predmeta uz zbirni „podrazumevani"
 za nepoznate tipove (posle R2.1 početni pomaci se mogu zameniti izmerenim); pauziranu
 igru bot ne pušta.
+
+#### Izmena posle prve probe u igri (2026-10-26)
+
+**Šta je proba pokazala.** LUMI je igrala rukama: 8 od 8 radnji je urađeno klikom
+(frižider, krevet, TV, tuš, kuvanje, kanali), bez ijednog promašaja i bez rezerve
+moda. Dve ispravke iz pregleda su potvrđene u igri i pushovane na granu
+`r2-0-ziv-kursor` (8ee3b4c, 6cf12d5). Korisniku se rezultat dopao, ali:
+
+- **Kamera iz moda je glupa.** Mod skoči kamerom na predmet (proba sveta: „skok 0,14 s",
+  ne klizi), pa kursor uvek klikne na sredinu ekrana. Igrač to ne radi: on pomeri
+  kameru sam, ili predmet već vidi i samo klikne na njega.
+- **Kursor je još malo robotski:** uvek ide na sredinu, putanja je jedna savršena
+  kriva, a svaki pokret traje skoro isto.
+- **TV je dosadan gledaocima.** Od 34 LUMI-ine radnje do sada 7 je TV (komedija,
+  kanali), a 7 je „Clean Up".
+- **Kuvanje koje propadne.** „Cook: BLT" je uzeo namirnice (−4 simoleona), pa ih Sim
+  spustio i otišao na TV. Logovi od 24.9. do danas pokazuju obrazac: kad jelo ide na
+  **šporet** (`stove MakeFood`), kuvanje uspe; kad ide na **pult**, Sim stigne do pulta
+  (`counter Ico Transition`), odmah spusti namirnice (`putdownchooser`) uz reakciju na
+  smrad (`reaction SmellBad`). Isto se desilo i kad je radnju zadao mod (25.9., 21.10.),
+  pa nije do ruku. Bot to nije javio LUMI, jer provera „kuvanje nije uspelo" čeka da
+  Sim bude besposlen, a on je odmah otišao na TV. Pretpostavka (nije provereno u igri):
+  pult je zauzet ili prljav (pokvaren tanjir), pa jela sa pulta ne mogu da se spreme.
+- Proba sveta se drugi put u istoj igri ne pokrene: mod pamti brojeve naredbi prve
+  probe, a nova proba ponovo kreće od 1 (mod je smatra starom). Do ispravke pomaže
+  `lumi.reload`.
+- Ivica ekrana: kamera se pomera već kad je kursor 30 px od ivice; lutanje drži 60 px,
+  pa je to u redu.
+
+**Odluke korisnika (2026-10-26)**
+
+| Pitanje | Odluka |
+|---|---|
+| Kako ruke dovode predmet na ekran | **Bez kamere ako se predmet vidi**: kursor ode pravo do njega i klikne. Ako se ne vidi, ruke pomere kameru tasterima kao igrač, pa kursor nađe predmet. Kamera iz moda ostaje samo rezerva. |
+| Šta je robotski kod kursora | Uvek ide na sredinu; previše savršena putanja; ista brzina svaki put. (Pogled ~1 s u meniju nije smetao.) |
+| Manje TV-a | **Uputstvo + ograničenje**: u LUMI-inoj ličnosti piše da je TV dosadan za gledaoce; uz to se TV ne nudi neko vreme posle gledanja, osim kad je zabava kritična. |
+| Push | Grana `r2-0-ziv-kursor` pushovana kao rezerva, nije spojena u `main`. |
+
+**Cilj (kako znamo da je gotovo):** jedan sat igre u kom kamera nijednom ne skoči
+sama na predmet (osim kad ruke dvaput ne uspeju), kursor klikne gde god je predmet na
+ekranu, a pokreti se međusobno razlikuju po brzini i obliku; TV najviše jednom u
+nekoliko sati igre; nijedno kuvanje ne propadne bez da LUMI to sazna i nešto uradi.
+I dalje bar 9 od 10 radnji rukama.
+
+**Nije cilj:** okretanje i zumiranje kamere radi lepote kadra, druženje (R2.4),
+telefon i meniji (R2.5).
+
+##### R2.2a — sitne ispravke posle probe
+
+1. **Proba sveta više puta u istoj igri:** proba broji naredbe od vremena pokretanja
+   (kao bot grupe radnji), pa se nova proba nikad ne meša sa starom. Samo strana bota,
+   mod se ne menja.
+2. **Kuvanje koje propadne se uvek prepoznaje:** posle LUMI-inog kuvanja bot gleda red
+   radnji. Ako su namirnice uzete (`fridge CreateTray`), a u roku od ~30 min igre
+   *(moja procena)* nema pripreme (`MakeFood`, `cook`), ili se pojavi spuštanje
+   (`putdownchooser`, `put down anywhere`), kuvanje je propalo — i kad Sim odmah ode na
+   nešto drugo. LUMI dobije u „What just happened" šta se desilo i gde (pult ili
+   šporet), a kuvanje se neko vreme ne nudi (postojeće `cook_blocked_until`; unapred se
+   ne zna koje jelo ide na pult, pa se ne nudi nijedno). Ista provera važi i za pravila
+   (`rules.cook_watch_step`). Provereno na svim starim logovima: 7 uspelih kuvanja
+   prepoznato kao uspeh, 4 propala kao propala.
+
+##### R2.2b — ruke uče kameru u toku obične igre (bez posebne probe)
+
+**Odluka korisnika 2026-10-26:** posebna proba ne postoji. Proba sveta
+(`scripts/world_probe.py`) pauzira igru i klikće predmete samo radi merenja, a to na
+strimu izgleda glupo; više se ne pokreće. Sve se uči na pravim LUMI-inim radnjama u
+kući, dok igra teče.
+
+Mod već dobija od igre položaj kamere i tačku u koju gleda (`camera.update`), a zna i
+položaj svakog predmeta. Iz toga bot računa gde je predmet na ekranu.
+
+1. **Gde je predmet na ekranu:** ugao vidnog polja kreće od procene. Kod svake prave
+   radnje kursor ide na izračunato mesto, igra javi šta je pod kursorom (`hover`), pa se
+   razlika upiše u `cache/hands_world.json` (zajedno sa visinom klika po vrsti predmeta:
+   frižider je visok, pa je klik iznad tačke na podu). Prvih nekoliko radnji kursor
+   pred ciljem ispravi pravac više puta, kao igrač koji traži; posle sve manje.
+2. **Tasteri kamere:** mere se kad ih ruke prvi put pritisnu za pravu radnju (koliko se
+   tačka gledanja pomeri za kratak pritisak).
+3. **Interfejs:** mesta panela (portret i potrebe dole, panel dole desno, paneli gore
+   levo, dugmad gore desno) kreću od procene po rezoluciji i ispravljaju se kad igra
+   javi da je pod kursorom interfejs, a ne predmet.
+4. Dok projekcija nije naučena, rezerva je današnji put (kamera iz moda), pa igra
+   nikad ne stoji.
+5. Gotovo kad: posle ~10 pravih radnji izračunato mesto pogađa metu iz prvog puta u
+   bar 9 od 10 slučajeva.
+
+##### R2.2c — klik bez centriranja
+
+Tok jedne radnje (zamenjuje „nalog `focus`" iz R2.2):
+1. Bot izračuna gde je meta na ekranu (R2.2b).
+2. **Na ekranu i van interfejsa:** kursor ide pravo do nje. Pred ciljem igra javi šta
+   je pod kursorom; ako nije meta, kursor se malo pomeri (najviše 2 ispravke), pa klik.
+3. **Van ekrana ili iza interfejsa:** ruke drže taster za pomeranje kamere u pravcu
+   mete, kratkim pritiscima, dok meta ne uđe u sigurni deo ekrana; pa korak 2. Kursor
+   za to vreme stoji ili blago ide u pravcu mete (igrač gleda kuda ide).
+4. **Drugi sprat / iza zida:** kao danas — jedan pokušaj, pa mod.
+5. **Rezerva:** kad ruke dvaput ne uspeju, mod centrira kameru (kao do sada), pa još
+   jedan klik; tek onda mod ubaci radnju sam.
+6. Kamera se posle klika ne vraća na Sima (igrač je ostavi gde jeste); za Sima koji se
+   kreće važi isto pravilo kao za predmet, uz ponovno računanje pred sam klik.
+
+##### R2.2d — ljudski kursor
+
+Važi i za klikove i za lutanje; drhtanje i dalje ne postoji.
+1. **Brz pokret pa ispravke:** pokret do cilja je jedan brz zamah koji stane malo pored
+   cilja (na 85–97 % puta, 3–12 px u stranu) *(moja procena)*, pa 1–2 kratka, spora
+   ispravljanja do tačke klika. Postojeći prelet (stane iza cilja) ostaje kao ređi slučaj.
+2. **Promenljiva brzina:** svaki pokret dobija svoj tempo (0,75–1,4 puta od osnovnog)
+   *(moja procena)*; povremeno (oko 1 u 6) kratak zastoj od 0,1–0,3 s na pola puta, i
+   različito oklevanje pred klikom (0,05–0,4 s).
+3. **Ne uvek u isto mesto predmeta:** klik ide u nasumičnu tačku unutar dela predmeta
+   koji igra prepoznaje (uz `hover`), ne uvek u isti piksel.
+4. Gotovo kad: korisnik u igri kaže da ne izgleda robotski; testovi proveravaju da
+   nijedan klik ne ode van mete i da su pokreti različiti.
+
+##### R2.2e — sadržaj za gledaoce
+
+1. **TV:** u `persona/sims.md` ide kratko pravilo da je TV gledaocima dosadan i da bira
+   veštine, druženje, hobije i Simov cilj (Andrew: Bodybuilder → vežbanje), a TV samo
+   kad nema ničeg drugog. Uz to bot ne nudi TV radnje (sve na TV-u: gledanje, kanali)
+   **4 sata igre** *(moja procena)* posle LUMI-inog TV-a, osim kad je zabava ispod 15
+   i nema druge zabave na spisku.
+2. **Kuvanje:** uzrok se prvo proveri u igri — korisnik pogleda pult (ili `lumi.inspect
+   counter`): šta stoji na njemu, ima li slobodnog mesta. Zavisno od nalaza:
+   - pult zauzet/prljav → LUMI dobije u „Keep in mind" da je pult zauzet i ponudu
+     „Clean Up" za taj pult/tanjir; dok je zauzet, jela sa pulta se ne nude;
+   - pult nije problem → istraga dalje (kod igre za `putdownchooser` pri kuvanju), bez
+     nagađanja.
+3. Gotovo kad: sat igre bez propalog kuvanja koje LUMI nije primetila, i TV najviše
+   jednom u 4 sata igre.
+
+**Redosled:** R2.2a → R2.2e (ne zavisi od ruku, može uporedo) → R2.2b i R2.2c zajedno
+(učenje ide uz prave klikove) → R2.2d.
+Svaki korak: testovi, pa proba u igri sa korisnikom, pa commit i push na granu.
+
+**Šta još nije provereno (rizici ove izmene)**
+- Da li `camera.update` šalje i ugao kamere (zum), ili samo položaj i tačku gledanja;
+  bez toga se vidno polje meri po visini kamere.
+- Tasteri kamere u ovoj instalaciji igre (podešavanja mogu biti promenjena).
+- Da li kretanje kamere tasterima izgleda prirodno na strimu (brzina, trzaji).
+- Ograničenje TV-a ne sme da ostavi Sima bez zabave: zato izuzetak kad je zabava
+  kritična.
+
+### Skraćeni plan do prvog strima (2026-10-26)
+
+Korisnik želi prvi strim za **2–3 nedelje**. Pun plan („ceo život Sima": izlasci,
+karijera, selidba) procenjen je na 25–30 radnih dana, pa je obim za prvi strim skraćen.
+Ostalo dolazi posle, kao nove epizode na strimu.
+
+#### Odluke korisnika (2026-10-26)
+
+| Pitanje | Odluka |
+|---|---|
+| Šta prvi strim ima | **Život kod kuće + ciljevi**: sve u kući rukama, druženje sa ukućanima i gostima, telefon, ciljevi koje LUMI sama bira, glas i avatar. Izlasci (S5), karijera i selidba (S6) posle prvog strima. |
+| Dugoročni cilj (posle strima) | Ceo život jednog Sima (Andrew) od tinejdžera do starosti; ostali ukućani žive slobodnom voljom, LUMI reaguje samo kad je bitno. |
+| Ko bira pravac života | **LUMI sama, iz profila** (aspiracija, osobine, želje); 1–3 cilja, menja ih posle velikog događaja i to najavi (S4). |
+| Rezerva moda | Ostaje retka: bar 9 od 10 radnji rukama. |
+| Navike igrača | Otvara panele (veštine, odnosi, karijera, želje), okreće i zumira kameru, pauzira da razmisli, **samo bezopasne greške** (klik pored, pogrešan meni pa Esc, pogrešan panel). Pogrešna radnja Sima se nikad ne izvrši. Učestalost grešaka: ~1 u 20–30 klikova *(moja procena)*. |
+| Novi delovi igre | **Odmah rukama** (telefon, prozori, mapa kasnije); mod samo opisuje i čuva. |
+| Trošak | Do ~$0,5/h. Navike idu po pravilima sa slučajnošću, ne preko modela. |
+| Izdržljivost | Bot igra **3–4 sata** bez korisnika: igra ne zaglavi, Sim ne umre. |
+| Kupovina i gradnja | Buy (S8) posle prvog strima, rukama; Build nekad kasnije. |
+| Tempo i probe | Korisnik radi 3–4 dana nedeljno; **spojene probe**: 2–3 koraka sa testovima, pa jedna duža proba u igri. Commit i push tek posle potvrde u igri, kao do sada. |
+| Glas i avatar (M5) | **LUMI-igrač dobija glas**: ista LUMI koja bira u igri govori, ima avatar i čita chat. Iz `src/main.py` se uzimaju samo delovi (`tts.py`, `avatar.py`, `simli.py`, chat). Radi druga sesija uporedo. |
+| Ako kasnimo posle 2 nedelje | Prvo otpadaju **navike igrača** (kamera, paneli, greške); kursor i klikovi ostaju. |
+| Kako znamo da izgleda realno | Korisnik gleda igru i sam procenjuje. |
+
+#### Redosled (oko 11 radnih dana)
+
+| # | Šta | Proba u igri | Dana *(moja procena)* |
+|---|---|---|---|
+| 1 | R2.2a + R2.2e: neuspelo kuvanje se prepoznaje, manje TV-a, proba sveta više puta | zajedno | 1 |
+| 2 | R2.2b + R2.2c + R2.2d: proba kamere, klik bez centriranja, ljudski kursor | zajedno | 2 |
+| 3 | R2.3 + R2.4: LUMI čita menije i prozore; druženje, otkazivanje, brzina igre rukama | zajedno | 2 |
+| 4 | Navike igrača: paneli, pauza da razmisli, okretanje/zum kamere, bezopasne greške | sama | 1 |
+| 5 | S1 + S4: ceo profil Sima u promptu; ciljevi koje LUMI bira i prati | zajedno | 1,5 |
+| 6 | S3 + R2.5: ukućani i gosti, telefon (poziv prijatelju, poziv u goste) rukama | zajedno | 2 |
+| 7 | S7 skraćen: proba od 3–4 sata bez korisnika, popravke | sama | 1,5 |
+| — | M5 uporedo (druga sesija): jedna LUMI igra i govori, chat, OBS raspored | test strim | (2) |
+
+Uz 3–4 radna dana nedeljno to je oko 3 nedelje. Posle prvog strima redom: S5 izlasci,
+S6 karijera i selidba, starenje kroz ceo život, S8 kupovina, M6 chat utiče.
 
 ### Profil Sima (šta može sada)
 
