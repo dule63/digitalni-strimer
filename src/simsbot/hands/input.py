@@ -280,6 +280,14 @@ class Hands:
             self.on_player(False)
         return False
 
+    def keep_watch(self) -> None:
+        """Ruke cekaju, a ne znaju gde su ostavile kursor (posle posla ili pauze igraca): ovo mesto je polazno.
+
+        Bez toga se tudji pokret dok ruke cekaju ne bi primetio, pa bi sledeci pokret oteo mis igracu.
+        """
+        if self._at is None:
+            self._at = self.backend.cursor()
+
     def _pause(self, low: float, high: float) -> None:
         self.backend.sleep(self.rng.uniform(low, high))
 

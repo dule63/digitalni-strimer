@@ -642,6 +642,18 @@ check("za to vreme nijedan pomeraj", backend.moves, moves_then)
 idle_for(clock, backend, idler, 90.0)
 check("posle mira lutanje nastavlja", backend.moves > moves_then, True)
 
+# posle posla ruke ne pamte gde je kursor (release): tudji pokret dok cekaju ih ipak zaustavi
+clock, backend, hands, idler, calls = make_idler(4)
+hands.click(900, 600)
+hands.release()
+backend.sleep(idler.step())                                  # ruke cekaju sledeci pokret
+backend.pos = (backend.pos[0] + 150, backend.pos[1] + 90)   # igrac uzme mis i drzi ga mirno
+moves_then = backend.moves
+wait = idler.step()
+check("posle posla: tudji pokret dok ruke cekaju ih zaustavi", (hands.watch(), wait, backend.moves), (True, 0.5, moves_then))
+idle_for(clock, backend, idler, 9.0)
+check("posle posla: ni kad igrac drzi mis mirno, ruke ga ne otmu pre 10 s", backend.moves, moves_then)
+
 # kursor vec stoji uz ivicu (izmedju ivice i uvlake): prvi pokret ulazi glatko, bez skoka
 biggest, started = 0.0, 0
 for seed in range(8):

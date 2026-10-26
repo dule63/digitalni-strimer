@@ -69,6 +69,7 @@ class Idler:
             self._schedule(now)
         if now < self._next_move:
             try:
+                self.hands.keep_watch()     # posle posla ruke ne pamte kursor: odavde se poredi
                 self.hands._check_cursor()  # igrac je pomerio mis dok smo cekali: pauza pocinje odmah
             except HandsStopped:
                 self._scheduled = False
