@@ -810,8 +810,40 @@ def action_target(option_id, pair=None):
     if obj is None:
         return None
     obj = getattr(obj, "part_owner", None) or obj  # deo predmeta (npr. sedista): meni i kamera koriste vlasnika
-    return {"id": obj.id, "type": _target_type(obj), "name": _thing_name(obj),
-            "level": getattr(obj, "level", None)}
+    target = {"id": obj.id, "type": _target_type(obj), "name": _thing_name(obj),
+              "level": getattr(obj, "level", None)}
+    try:
+        target["pos"] = _xyz(obj.position)  # bot racuna gde je meta na ekranu
+    except Exception:
+        pass
+    return target
+
+
+def object_position(obj_id):
+    """[x, y, z] predmeta ili Sima (Sim hoda, pa se cita iznova), ili None."""
+    try:
+        obj = services.object_manager().get(obj_id)
+        return _xyz(obj.position) if obj is not None else None
+    except Exception:
+        return None
+
+
+def camera_pose():
+    """Kamera kako je igra poslednji put javila: {"camera": [x, y, z], "target": [x, y, z]} ili None.
+
+    Igra (camera.update, sa klijenta) drzi polozaj kamere i tacku u koju gleda u modulu camera;
+    ugla vidnog polja tu nema - bot ga uci iz pogodaka.
+    """
+    try:
+        import camera
+
+        position = getattr(camera, "_camera_position", None)
+        target = getattr(camera, "_target_position", None)
+        if position is None or target is None:
+            return None
+        return {"camera": _xyz(position), "target": _xyz(target)}
+    except Exception:
+        return None
 
 
 def push_held(sim_info, option_id, pair, interrupt=False):

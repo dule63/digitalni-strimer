@@ -206,6 +206,17 @@ def fire_risk_cooking(options: list[dict], skills: dict | None) -> list[dict]:
     return risky
 
 
+# TV je gledaocima dosadan (proba 2026-10-26): posle LUMI-inog TV-a se ne nudi ovoliko minuta igre,
+# osim kad je zabava ispod TV_FUN_CRITICAL a druge zabave na spisku nema.
+TV_COOLDOWN_GAME_MINUTES = 240
+TV_FUN_CRITICAL = 15
+
+
+def is_tv(option: dict) -> bool:
+    """Radnja na televizoru ('tv-watch-comedy', 'TV WatchRandomChannel', predmet 'tvSurface...')."""
+    return "tv" in _words(option)
+
+
 def options_for_need(options: list[dict], need: str) -> list[dict]:
     """Sve radnje koje stvarno resavaju potrebu (bez slabih zamena kao sto je pranje ruku)."""
     groups = NEED_KEYWORDS.get(need, []) + (MEAL_KEYWORDS if need == "hunger" else [])

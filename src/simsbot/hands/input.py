@@ -29,6 +29,8 @@ OVERSHOOT_CHANCE = 1 / 3
 OVERSHOOT_EDGE_PX = 10
 # Igrac uzme mis: ruke cekaju ovoliko sekundi mira pre nego sto nastave.
 PLAYER_QUIET_SECONDS = 10.0
+# Dok se drzi taster (kamera), mis i prvi plan se proveravaju na ovoliko.
+HOLD_STEP_SECONDS = 0.05
 
 # Scan kodovi tastera (drugi clan: prosireni taster).
 KEYS = {
@@ -251,6 +253,14 @@ class Hands:
             self._start_player_pause((x, y))
             raise HandsStopped("igrac je pomerio mis")
 
+    @property
+    def player_paused(self) -> bool:
+        return self._player_pause
+
+    def start_paused(self) -> None:
+        """Pocni u pauzi igraca (bot je tek pokrenut): kraj pauze je isti kao inace, posle mira i u prvom planu."""
+        self._start_player_pause(self.backend.cursor())
+
     def _start_player_pause(self, at: tuple[int, int]) -> None:
         self._player_at, self._player_since = at, self.backend.now()
         if not self._player_pause:
@@ -380,6 +390,25 @@ class Hands:
             self.backend.key(scan, False, extended)
             if times > 1:
                 self._pause(0.03, 0.07)
+
+    def hold(self, name: str, seconds: float) -> None:
+        """Drzi taster (strelice: pomeranje kamere) ovoliko sekundi. Taster se uvek pusti, i kad ruke stanu."""
+        scan, extended = KEYS[name]
+        self.keep_watch()
+        self._check_focus()
+        self._check_cursor()
+        end = self.backend.now() + seconds
+        self.backend.key(scan, True, extended)
+        try:
+            steps = 0
+            while self.backend.now() < end - 1e-9:
+                self.backend.sleep(min(HOLD_STEP_SECONDS, end - self.backend.now()))
+                self._check_cursor()
+                steps += 1
+                if steps % 2 == 0:
+                    self._check_focus()
+        finally:
+            self.backend.key(scan, False, extended)
 
     def type_text(self, text: str, unicode: bool = True) -> None:
         """Kuca slovo po slovo. unicode=False salje scan kodove po rasporedu tastature igre."""

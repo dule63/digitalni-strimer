@@ -437,10 +437,10 @@ Svaki korak se završava probom u igri, pa commitom.
 | **R2.1** | Proba sveta (kao korak 0): pomeranje kamere iz moda, klik na sredinu ekrana, mod čuje šta je pogođeno, OCR kružnog menija, izbor stavke | za frižider, krevet i drugog Sima se zna da li i kako sve ovo radi; mere i iznenađenja zapisani ovde — napisano i testirano (`scripts/world_probe.py`), čeka probu u igri |
 | **R2.2** | Klik na predmet + kružni meni u pravoj igri, sa pokušajem i rezervom | dan u igri: obične radnje idu rukama, mod uskače samo kad ruke dva puta ne uspeju; brojač `Radnje: N rukama, M mod` u konzoli bota bar 9 od 10 rukama — napisano i testirano, čeka probu u igri |
 | **R2.2a** | Sitne ispravke posle prve probe: proba sveta više puta u istoj igri, neuspelo kuvanje se uvek prepoznaje | vidi „Izmena posle prve probe u igri (2026-10-26)" — napisano i testirano, čeka probu u igri |
-| **R2.2b** | Ruke uče kameru u toku obične igre (bez posebne probe): gde je predmet na ekranu, tasteri kamere, interfejs | vidi isto |
-| **R2.2c** | Klik bez centriranja: predmet na ekranu → pravo do njega; van ekrana → kamera tasterima | vidi isto |
+| **R2.2b** | Ruke uče kameru u toku obične igre (bez posebne probe): gde je predmet na ekranu, tasteri kamere, interfejs | vidi isto — napisano i testirano, čeka probu u igri |
+| **R2.2c** | Klik bez centriranja: predmet na ekranu → pravo do njega; van ekrana → kamera tasterima | vidi isto — napisano i testirano, čeka probu u igri |
 | **R2.2d** | Ljudski kursor: brz pokret + ispravke, promenljiva brzina, zastoji | vidi isto |
-| **R2.2e** | Sadržaj za gledaoce: manje TV-a, kuvanje koje ne propada | vidi isto |
+| **R2.2e** | Sadržaj za gledaoce: manje TV-a, kuvanje koje ne propada | vidi isto — TV napisan i testiran, čeka probu u igri; kuvanje čeka proveru pulta |
 | **R2.3** | LUMI čita meni i prozore (spojeno sa korakom 2 etape 1) | u sva četiri slučaja LUMI komentariše ponuđeno, kursor ide na njen izbor |
 | **R2.4** | Druženje, otkazivanje, brzina igre | ove radnje se na strimu vide kao klikovi i tasteri |
 | **R2.5** | Telefon i meniji | poziv prijatelju i panel veština rade rukama |
@@ -570,6 +570,13 @@ telefon i meniji (R2.5).
    ne zna koje jelo ide na pult, pa se ne nudi nijedno). Ista provera važi i za pravila
    (`rules.cook_watch_step`). Provereno na svim starim logovima: 7 uspelih kuvanja
    prepoznato kao uspeh, 4 propala kao propala.
+3. **Početak: LUMI čeka da korisnik pusti miš** (proba 2026-10-26: korisnik je posle
+   pokretanja bota mišem prešao u igru, ruke su to videle kao igrača, pa je mod sam ubacio
+   LUMI-in prvi potez — WC i krevet bez kursora). Ruke sada kreću u „pauzi igrača": tek posle
+   10 s mira sa igrom u prvom planu bot prvi put pita LUMI (konzola: „Ruke cekaju…", pa
+   „Ruke spremne - LUMI krece."). Najduže 60 s, pa LUMI kreće i bez ruku. Važi samo na
+   početku; kad korisnik kasnije pomeri miš, mod i dalje odmah preuzima (odluka korisnika
+   2026-10-26). Napisano i testirano, čeka probu u igri.
 
 ##### R2.2b — ruke uče kameru u toku obične igre (bez posebne probe)
 
@@ -595,6 +602,22 @@ položaj svakog predmeta. Iz toga bot računa gde je predmet na ekranu.
    nikad ne stoji.
 5. Gotovo kad: posle ~10 pravih radnji izračunato mesto pogađa metu iz prvog puta u
    bar 9 od 10 slučajeva.
+
+*Kako sada radi (R2.2b + R2.2c, napisano i testirano 2026-10-26, čeka probu u igri; plan izrade
+`docs/superpowers/plans/2026-10-26-r2-2bc-kamera-rukama.md`):*
+- Mod dok ruke rade šalje `camera` (položaj kamere i tačka gledanja, iz modula `camera` igre)
+  i `pos` mete (za tekuću metu osvežen u svakom stanju). `camera` događaji više ne idu botu.
+- Bot (`hands/view.py`) računa gde je meta: projekcija sa žižnom daljinom, „ogledalom" i
+  visinom klika po vrsti predmeta iz pamćenja (`cache/hands_world.json`, odeljak `view`).
+- **Učenje iz tačke klika, ne iz pogotka:** pogodak tamo gde je bot predvideo ne govori ništa
+  novo, pa se uči iz `pick` — tačke sveta koju igra javi uz svaki otvoren meni. Iz para
+  piksel ↔ tačka se uče žižna daljina, ogledalo i visina klika, i kad je kamera bila iz moda.
+- Dok se ne zna da li je slika u ogledalu, ruke probaju i preslikanu tačku (druga po redu);
+  pogodak tamo zapamti ogledalo.
+- Strelice (ne W/A/S/D): kratki pritisci dok meta ne dođe u srednji deo ekrana (60 %);
+  brzina i smer se mere posle svakog pritiska. Ako se kamera dvaput zaredom ne pomeri,
+  strelice se preskaču, a ponovo se probaju posle 10 poslova.
+- Prvi pokušaj je sopstveni; drugi je stari put (kamera iz moda); pa mod ubacuje sam.
 
 ##### R2.2c — klik bez centriranja
 

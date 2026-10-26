@@ -149,6 +149,48 @@ wrap.remember_label(3, 0, -179.0, 0.2)
 check("ugao oko 180 stepeni se ne raspadne", abs(abs(wrap.guess(3, 0)[0]) - 180.0) < 2.0, True)
 
 # ---------------------------------------------------------------- smirena slika
+print("\n== pamcenje: kamera i ekran (R2.2b) ==")
+from simsbot.hands import view  # noqa: E402
+
+cam = pie.ClickMemory(TMP / "view.json")
+check("pocetno: zizna procena, ogledalo nepoznato, visina po vrsti", (cam.focal(1200), cam.mirror(), cam.lift("object_fridge"), cam.lift("sim")),
+      (round(view.DEFAULT_FOCAL * 1200, 3), None, pie.DEFAULT_LIFT, pie.SIM_LIFT))
+for fraction in (1.10, 1.20, 1.15, 3.5, 0.1):
+    cam.add_focal(fraction * 1200, 1200)
+check("zizna: medijana pogodaka (udeo visine, van granica se odbacuje)", round(cam.focal(1200), 1), round(1.15 * 1200, 1))
+check("zizna je udeo visine: drugi prozor, ista slika", round(cam.focal(1000), 1), round(1.15 * 1000, 1))
+cam.note_mirror(-1)
+cam.note_mirror(-1)
+cam.note_mirror(1)
+check("ogledalo: vecina glasova", cam.mirror(), -1)
+cam.add_lift("object_fridge", 0.9)
+cam.add_lift("object_fridge", 1.0)
+cam.add_lift("object_fridge", 0.95)
+check("visina klika po vrsti: medijana", (cam.lift("object_fridge"), cam.lift("object_bed")), (0.95, pie.DEFAULT_LIFT))
+check("strelice: brzina i smer nepoznati", (cam.pan_speed(), cam.pan_sign("forward"), cam.pan_sign("right"), cam.pan_works()), (None, 1, 1, True))
+cam.add_pan_speed(6.0)
+cam.add_pan_speed(8.0)
+cam.flip_pan_sign("forward")
+check("strelice: brzina (medijana) i okrenut smer", (cam.pan_speed(), cam.pan_sign("forward")), (7.0, -1))
+cam.pan_moved(False)
+check("jednom se kamera nije pomerila: i dalje probaj", cam.pan_works(), True)
+cam.pan_moved(False)
+check("dvaput zaredom: strelice ne rade", cam.pan_works(), False)
+again = pie.ClickMemory(TMP / "view.json")
+check("sve preziva ponovno ucitavanje",
+      (round(again.focal(1200), 1), again.mirror(), again.lift("object_fridge"), again.pan_speed(), again.pan_sign("forward"), again.pan_works()),
+      (round(1.15 * 1200, 1), -1, 0.95, 7.0, -1, False))
+check("neispravne strelice se probaju tek posle 10 preskocenih poslova", [again.pan_retry() for _ in range(10)], [False] * 9 + [True])
+check("i opet posle sledecih 10", [pie.ClickMemory(TMP / "view.json").pan_retry() for _ in range(3)], [False] * 3)
+again.pan_moved(True)
+check("pomerila se: strelice opet rade", again.pan_works(), True)
+(TMP / "old_view.json").write_text(json.dumps({"version": pie.MEMORY_VERSION, "offsets": {"object_fridge": {"-0.05": [2, 0]}},
+                                               "hover": {"seen": 1, "jobs_without": 0}, "esc_opens_menu": False,
+                                               "settle": {"count": 1, "max": 0.8}, "layout": {}}), encoding="utf-8")
+old_memory = pie.ClickMemory(TMP / "old_view.json")
+check("staro pamcenje (bez kamere) se cita kao i do sada", (old_memory.candidates("object_fridge")[0], old_memory.hover_works(), old_memory.mirror()),
+      (-0.05, True, None))
+
 print("\n== wait_still ==")
 
 

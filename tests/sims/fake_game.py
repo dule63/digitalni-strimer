@@ -705,11 +705,14 @@ def _focus_on_position(position, client=None):
 
 
 def _camera_update(sim_id, target_position, camera_position, follow_mode):
+    # Kao prava igra: poslednji polozaj kamere ostaje u modulu.
+    camera_module = sys.modules["camera"]
+    camera_module._target_position, camera_module._camera_position = target_position, camera_position
     FOCUSED.append(("update", sim_id, follow_mode))
 
 
 module("camera", focus_on_object=_focus_on_object, focus_on_position=_focus_on_position,
-       update=_camera_update)
+       update=_camera_update, _target_position=None, _camera_position=None)
 
 # Stavke menija frizidera: (id stavke, kljuc imena, kategorija, radnja, tekst zabrane[, izabrane stavke podmenija])
 PICKER_AFF = aff("fridge_ChooseRecipe_Picker", 5006, base=PickerSuperInteraction)

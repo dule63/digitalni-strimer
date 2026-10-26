@@ -107,6 +107,7 @@ class FakeMod:
         if job["do"] == "focus" and item.get("focused") != attempt:
             item.update(focused=attempt, status="focus", step="focus", attempt=attempt)
             self.focus_calls.append(attempt)
+            self.world.focus(item["target"]["id"])
         elif job["do"] == "clicking" and (item["status"] != "clicking" or item["attempt"] != attempt):
             item.update(status="clicking", step="clicking", attempt=attempt)
             self.selected_base = len(self.world.selected)
@@ -134,6 +135,8 @@ class FakeMod:
             state["hands_batch"] = {"batch": self.batch, "current": min(self.current, len(self.items) - 1),
                                     "items": [dict(i) for i in self.items]}
             state["pie_events"] = [e for e in self.world.events.items if e["n"] > self.pie_seen]
+            camera = self.world.camera
+            state["camera"] = {"camera": list(camera["camera"]), "target": list(camera["target"])} if camera else None
             self.over = self.last_batch is not None
         if self.window:
             state["window"] = self.window
@@ -436,6 +439,75 @@ env.job.give_up_at = env.clock.now - 1
 outcome = run(env)
 check("rok je prosao pre prvog pokusaja: bez pokusaja, bez slike", (outcome.ok, outcome.why, env.out.exists(), env.commands), (False, "nema vremena", False, [(1, "giveup")]))
 
+# ---------------------------------------------------------------- R2.2b/c: ruke same nalaze predmet
+print("\n== R2.2b/c: predmet bez kamere iz moda ==")
+from simsbot.hands import view  # noqa: E402
+
+CAMERA = {"camera": [0.0, 10.0, -10.0], "target": [0.0, 0.0, 0.0]}
+RIGHT_SCAN = KEYS["right"][0]
+
+
+def view_env(name, fridge_pos=(1.5, 0.0, 1.0), **world):
+    objs = objects()
+    objs[0].update(pos=list(fridge_pos), lift=0.9)
+    objs[1].update(pos=[30.0, 0.0, 30.0])                 # sporet daleko, van slike
+    env = make_env(name, objs, target=dict(FRIDGE_TARGET, pos=list(fridge_pos)), hover=True)
+    env.world.camera = {"camera": list(CAMERA["camera"]), "target": list(CAMERA["target"])}
+    env.world.clock = env.clock
+    for key_name, value in world.items():
+        setattr(env.world, key_name, value)
+    env.mod.feed()
+    return env
+
+
+def arrows(env):
+    return [e[1] for e in env.backend.events if e[0] == "key" and e[1] != KEYS["esc"][0]]
+
+
+env = view_env("view1")
+start_camera = dict(env.world.camera)
+outcome = run(env)
+check("predmet na ekranu: rukama, bez naloga focus", (outcome.ok, outcome.why, env.commands), (True, "rukama", [(1, "clicking")]))
+check("kamera se nije pomerila (ni mod ni strelice)", (env.mod.focus_calls, env.world.camera == start_camera, arrows(env)), ([], True, []))
+check("izabrana LUMI-ina stavka", env.world.selected, [11])
+learned = pie.ClickMemory(TMP / "view1.json")
+check("iz tacke klika naucena zizna (prava 1.15 visine)", abs(learned.focal(1200) - 1.15 * 1200) < 0.01 * 1200, True)
+check("i visina klika za frizider (prava 0.9 m)", abs(learned.lift("object_fridge") - 0.9) < 0.05, True)
+info = env.mod.items[0]
+check("radnja je u redu od igraca", info["status"], "done")
+
+env = view_env("view2", fridge_pos=(-14.0, 0.0, 0.0))  # desno van slike
+outcome = run(env)
+check("predmet van ekrana: strelica desno, pa klik rukama", (outcome.ok, set(arrows(env)), env.mod.focus_calls), (True, {RIGHT_SCAN}, []))
+check("kamera je klizila strelicom (ne skok iz moda)", env.world.camera["target"][0] < -5, True)
+check("naucena brzina kamere (prava 8 m/s)", abs(pie.ClickMemory(TMP / "view2.json").pan_speed() - 8.0) < 0.5, True)
+check("izabrana LUMI-ina stavka", env.world.selected, [11])
+
+env = view_env("view3", fridge_pos=(-14.0, 0.0, 0.0), key_sign={"forward": 1, "right": -1})
+outcome = run(env)
+check("strelice obrnute u igri: nauci smer i stigne", (outcome.ok, pie.ClickMemory(TMP / "view3.json").pan_sign("right")), (True, -1))
+check("bez kamere iz moda", env.mod.focus_calls, [])
+
+env = view_env("view4", true_mirror=-1)
+outcome = run(env)
+check("slika u ogledalu, a ruke to ne znaju: nadje predmet na drugoj strani ekrana, bez kamere iz moda",
+      (outcome.ok, outcome.why, env.commands, env.mod.focus_calls), (True, "rukama", [(1, "clicking")], []))
+check("i nauci da je slika u ogledalu", pie.ClickMemory(TMP / "view4.json").mirror(), -1)
+env = view_env("view4b", true_mirror=-1)
+env.memory = pie.ClickMemory(TMP / "view4.json")
+env.pie.memory = env.memory
+outcome = run(env)
+check("sledeci put (isto pamcenje) odmah rukama, bez kamere iz moda", (outcome.ok, env.commands, env.mod.focus_calls), (True, [(1, "clicking")], []))
+
+env = make_env("view5", target=dict(FRIDGE_TARGET, pos=[1.5, 0.0, 1.0]))
+outcome = run(env)
+check("igra jos nije javila kameru: kao pre (kamera iz moda)", (outcome.ok, env.commands[0]), (True, (1, "focus")))
+
+env = view_env("view6", fridge_pos=(-14.0, 0.0, 0.0), pan_speed=0.0)
+outcome = run(env)
+check("strelice ne pomeraju kameru: odustane od njih, drugi pokusaj preko moda", (outcome.ok, env.mod.focus_calls), (True, [2]))
+check("posle dva mrtva pritiska strelice se pamte kao neispravne", pie.ClickMemory(TMP / "view6.json").pan_works(), False)
+
 # ---------------------------------------------------------------- ActionLead
 print("\n== ActionLead.mark ==")
 
@@ -694,8 +766,10 @@ check("izuzetak je u logu", any(level == logging.ERROR and "nije uspeo" in text 
 
 print("\n== ulazi ruku ==")
 kinds = {e[0] for backend in ENVS for e in backend.events}
-check("samo taster Esc, nema char/wheel", ({e[1] for backend in ENVS for e in backend.events if e[0] == "key"}, "char" in kinds, "wheel" in kinds),
-      ({KEYS["esc"][0]}, False, False))
+ARROW_SCANS = {KEYS[name][0] for name in ("up", "down", "left", "right")}
+check("samo Esc i strelice (kamera), nema char/wheel",
+      ({e[1] for backend in ENVS for e in backend.events if e[0] == "key"} <= {KEYS["esc"][0]} | ARROW_SCANS, "char" in kinds, "wheel" in kinds),
+      (True, False, False))
 check("svi klikovi u prozoru igre", all(0 <= x < 1920 and 0 <= y < 1200 for backend in ENVS for x, y in backend.clicks()), True)
 
 print("\nSVE PROLAZI" if ok else "\nIMA PADOVA")

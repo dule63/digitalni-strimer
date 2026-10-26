@@ -63,11 +63,17 @@ PAIR = game_api._OFFERED_PAIRS[FRUIT_ID]
 print("\n-- meta radnje --")
 by_id = {o["id"]: o for o in options}
 check("opcija nosi vrstu predmeta", by_id[FRUIT_ID]["obj_type"], "object_fridge")
-check("meta iz id-a", game_api.action_target(FRUIT_ID),
-      {"id": 101, "type": "object_fridge", "name": "fridgeCheap", "level": 0})
+check("meta iz id-a (sa polozajem, za racun gde je na ekranu)", game_api.action_target(FRUIT_ID),
+      {"id": 101, "type": "object_fridge", "name": "fridgeCheap", "level": 0, "pos": [2.0, 0.0, 0.0]})
 check("nepostojeci predmet", game_api.action_target("424242:5001"), None)
 check("neispravan id", game_api.action_target("nesto"), None)
-check("Sim je cilj", game_api.action_target("900:5001"), {"id": 900, "type": "sim", "name": "Mia Moon", "level": 0})
+check("Sim je cilj", game_api.action_target("900:5001"),
+      {"id": 900, "type": "sim", "name": "Mia Moon", "level": 0, "pos": [-3.0, 0.0, 5.0]})
+check("polozaj predmeta po id-u", (game_api.object_position(101), game_api.object_position(424242)), ([2.0, 0.0, 0.0], None))
+sys.modules["camera"]._camera_position = sys.modules["camera"]._target_position = None
+check("kamera bez polozaja: nista", game_api.camera_pose(), None)
+sys.modules["camera"].update(1, fg.pos(2, 1), fg.pos(-6, -9, 12.5), False)
+check("kamera: polozaj i tacka gledanja iz igre", game_api.camera_pose(), {"camera": [-6.0, 12.5, -9.0], "target": [2.0, 0.0, 1.0]})
 check("meta iz para ima prednost", game_api.action_target("424242:5001", PAIR)["id"], 101)
 
 print("\n-- sacuvani parovi --")
@@ -257,7 +263,22 @@ tick()
 state = SENT[-1]
 hb = state["hands_batch"]
 check("stanje: hands_batch", (hb["batch"], hb["current"], [i["status"] for i in hb["items"]]), (batch, 0, ["waiting"] * 3))
-check("meta prve radnje", hb["items"][0]["target"], {"id": 101, "type": "object_fridge", "name": "fridgeCheap", "level": 0})
+check("meta prve radnje", hb["items"][0]["target"],
+      {"id": 101, "type": "object_fridge", "name": "fridgeCheap", "level": 0, "pos": [2.0, 0.0, 0.0]})
+check("dok ruke rade stanje nosi kameru", state["camera"], {"camera": [-6.0, 12.5, -9.0], "target": [2.0, 0.0, 1.0]})
+fg.FRIDGE.position = fg.pos(2.5, 0)
+T._hands["sent"] = 0.0
+tick()
+check("polozaj tekuce mete se osvezava (Sim koji hoda)", SENT[-1]["hands_batch"]["items"][0]["target"]["pos"], [2.5, 0.0, 0.0])
+fg.FRIDGE.position = fg.pos(2, 0)
+n_camera = T._world_n
+sys.modules["camera"].update(1, fg.pos(2, 1), fg.pos(-6, -9, 12.5), False)
+check("kamera iz igre se i dalje belezi kao dogadjaj", T._world_n, n_camera + 1)
+T._hands["sent"] = 0.0
+tick()
+check("ali ne ide botu u pie_events (bilo ih je stotine u sekundi)", [e["what"] for e in SENT[-1]["pie_events"]], [])
+T._handle_reply({"pie_seen": T._world_n})
+del fg.FOCUSED[:]   # zapisi kamere iz ove provere ne smetaju proveri fokusa ispod
 check("sve mete", [i["target"]["type"] for i in hb["items"]], ["object_fridge", "object_bed", "object_toilet"])
 check("polja radnje", sorted(hb["items"][0]), sorted(["index", "id", "label", "status", "target", "step", "attempt",
                                                       "why", "interaction"]))

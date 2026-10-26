@@ -49,6 +49,7 @@ class FakeBackend:
         self.drift_at = None   # posle ovoliko pomeraja "igrac" pomeri mis
         self.leave_at = None   # posle ovoliko pomeraja igra vise nije u prvom planu
         self.moves = 0
+        self.released = []     # pusteni tasteri (scan kodovi)
 
     def sleep(self, seconds):
         self.clock.now += seconds
@@ -85,6 +86,10 @@ class FakeBackend:
             self.events.append(("key", scan))
             if self.ui is not None:
                 self.ui.key(scan)
+        else:
+            self.released.append(scan)          # posebno, da stare provere spiska dogadjaja ostanu iste
+            if self.ui is not None and hasattr(self.ui, "key_up"):
+                self.ui.key_up(scan)
 
     def char(self, ch, down):
         if down:

@@ -54,6 +54,10 @@ Only the list exists. You cannot invent actions.
   something that matters.
 - Fun matters as much as food. A bored Sim is a miserable Sim and a boring
   stream: when fun is low, the next thing is something they enjoy.
+- TV is the dullest thing you can show chat. Reach for skills, hobbies, other
+  people and your Sim's aspiration first (someone who wants to be a bodybuilder
+  works out); TV only when nothing better is on the list. Sometimes it is not on
+  the list at all because you watched it recently.
 - "Keep in mind" notes are true and current. Deal with them like someone who
   notices things: hungry means food soon, bills get paid today, a broken shower
   gets fixed before it is needed. You choose the moment — but don't let them rot.

@@ -12,9 +12,11 @@ import numpy as np
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 
-from simsbot.hands import screen  # noqa: E402
+from simsbot.hands import screen, view  # noqa: E402
 from simsbot.hands.input import KEYS  # noqa: E402
-from hands_fakes import CHAR, FakeBackend, line  # noqa: E402
+from hands_fakes import CHAR, GAME, FakeBackend, line  # noqa: E402
+
+ARROWS = {KEYS[name][0]: name for name in ("up", "down", "left", "right")}
 
 
 T_KEYS = {}
@@ -79,11 +81,68 @@ class FakeWorld:
         self.decoys = []            # [(natpis, x, y)] - isti tekst negde drugde na ekranu (HUD, prozor...)
         self.region = None
         self.wall = (100, 100, 300, 400)
+        # Kamera (R2.2b): predmeti sa "pos" se crtaju projekcijom sa "pravim" mernim vrednostima igre.
+        self.camera = None          # {"camera": [x, y, z], "target": [x, y, z]} - kao u stanju moda
+        self.true_focal = 1.15 * GAME.h
+        self.true_mirror = 1
+        self.pan_speed = 8.0        # m/s dok se drzi strelica
+        self.key_sign = {"forward": 1, "right": 1}
+        self.clock = None
+        self._down = {}             # strelica -> kad je pritisnuta
+        self.pans = []              # (strelica, sekundi)
+
+    # ---- kamera
+    def pose(self):
+        return view.Pose.from_state(self.camera) if self.camera else None
+
+    def rect_of(self, obj):
+        """Pravougaonik predmeta na ekranu: zadat, ili projekcija polozaja predmeta kroz kameru."""
+        if "pos" not in obj:
+            return obj["rect"]
+        pose = self.pose()
+        center = view.project(pose, view.lifted(obj["pos"], obj.get("lift", 0.6)), GAME, self.true_focal,
+                              self.true_mirror) if pose else None
+        if center is None:
+            return (-10 ** 6, -10 ** 6, -10 ** 6 + 1, -10 ** 6 + 1)
+        w, h = obj.get("size", (140, 120))
+        return (center[0] - w / 2, center[1] - h / 2, center[0] + w / 2, center[1] + h / 2)
+
+    def pick_pos(self, obj, x, y):
+        """Tacka igre pod kursorom na predmetu (kao 'pick' u igri): na visini tela predmeta."""
+        pose = self.pose()
+        if pose is None or "pos" not in obj:
+            return None
+        point = view.unproject_to_height(pose, (x, y), GAME, self.true_focal, self.true_mirror,
+                                         obj["pos"][1] + obj.get("lift", 0.6))
+        return [round(v, 3) for v in point] if point else None
+
+    def focus(self, obj_id):
+        """Kao focus_on_object u igri: kamera skoci na predmet (isti ugao i daljina)."""
+        obj = next((o for o in self.objects if o["id"] == obj_id and "pos" in o), None)
+        if obj is None or self.camera is None:
+            return
+        offset = [c - t for c, t in zip(self.camera["camera"], self.camera["target"])]
+        target = [float(v) for v in obj["pos"]]
+        self.camera = {"camera": [t + o for t, o in zip(target, offset)], "target": target}
+
+    def _pan(self, name, seconds):
+        self.pans.append((name, round(seconds, 2)))
+        pose = self.pose()
+        if pose is None:
+            return
+        forward, right, _ = pose.basis()
+        ground_forward = view._norm((forward[0], 0.0, forward[2]))
+        ground_right = view._norm((right[0], 0.0, right[2]))
+        axis = ground_forward if name in ("up", "down") else tuple(self.true_mirror * v for v in ground_right)
+        sign = (1 if name in ("up", "right") else -1) * self.key_sign["forward" if name in ("up", "down") else "right"]
+        step = [sign * v * self.pan_speed * seconds for v in axis]
+        self.camera = {"camera": [c + d for c, d in zip(self.camera["camera"], step)],
+                       "target": [t + d for t, d in zip(self.camera["target"], step)]}
 
     # ---- predmeti
     def _object_at(self, x, y):
         for obj in self.objects:
-            x0, y0, x1, y1 = obj["rect"]
+            x0, y0, x1, y1 = self.rect_of(obj)
             if x0 <= x <= x1 and y0 <= y <= y1:
                 return obj
         return None
@@ -110,7 +169,8 @@ class FakeWorld:
 
         walk(obj["entries"], None)
         event = {"what": "menu", "target_id": obj["id"], "target": obj["name"], "count": len(items), "items": items,
-                 "categories": cats, "pick": {"type": "PICK_OBJECT", "level": obj["level"]}}
+                 "categories": cats, "pick": {"type": "PICK_OBJECT", "level": obj["level"],
+                                              "pos": self.pick_pos(obj, *self.menu["center"])}}
         if obj.get("want"):
             event["want"] = {"item_id": obj.get("want_id", 1), "how": "aop", "more": False, "path": [key(t) for t in obj["want"]]}
         return event
@@ -192,6 +252,9 @@ class FakeWorld:
             self.menu["stack"].append(entry["children"])
 
     def key(self, scan):
+        if scan in ARROWS:
+            self._down[scan] = self.clock.now if self.clock is not None else 0.0
+            return
         if scan != KEYS["esc"][0]:
             return
         if self.game_menu:
@@ -200,6 +263,11 @@ class FakeWorld:
             self.game_menu = True
         else:
             self.menu = None
+
+    def key_up(self, scan):
+        if scan in ARROWS and scan in self._down:
+            started = self._down.pop(scan)
+            self._pan(ARROWS[scan], (self.clock.now if self.clock is not None else started) - started)
 
     def wheel(self, pos, notches):
         pass

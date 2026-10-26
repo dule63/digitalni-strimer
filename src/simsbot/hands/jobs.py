@@ -113,6 +113,7 @@ class ModEvents:
         self._last: dict | None = None        # last_batch kakav je stigao
         self._job: dict | None = None
         self._window: dict | None = None      # otvoren prozor igre iz poslednjeg stanja
+        self._camera: dict | None = None      # polozaj kamere dok ruke rade (R2.2b)
         self._stamp: tuple | None = None
         self._seen: dict[tuple, dict] = {}    # poslednja vidjena stavka po (grupa, indeks): razlog posle kraja grupe
 
@@ -140,6 +141,8 @@ class ModEvents:
             for number in sorted(self._events)[:-EVENTS_KEPT]:
                 del self._events[number]
             self._window = state.get("window") or None
+            if "camera" in state:
+                self._camera = state.get("camera") or None
             batch = state.get("hands_batch")
             if isinstance(batch, dict) and batch:
                 # Samo stavke koje su recnici (mod nikad ne salje drugacije, ali losa poruka ne sme da obori obradu).
@@ -178,6 +181,11 @@ class ModEvents:
         with self._lock:
             return [event for n, event in sorted(self._events.items())
                     if n > number and (what is None or event.get("what") == what)]
+
+    def camera(self) -> dict | None:
+        """{"camera": [...], "target": [...]} iz poslednjeg stanja koje ga je nosilo, ili None."""
+        with self._lock:
+            return self._camera
 
     def window_open(self):
         """Id otvorenog prozora igre (iz poslednjeg stanja) ili None. Dok je otvoren, ruke ne klikcu u svet."""
@@ -243,6 +251,7 @@ class ClickJob:
     target: dict                    # {"id", "type", "name", "level"} iz hands_batch
     give_up_at: float               # posle ovoga ruke ne pocinju novi pokusaj
     outcome: Outcome | None = None  # puni ga ko je pokrenuo posao (done), na kraju
+    view_tried: bool = False        # prvi pokusaj je bio bez kamere iz moda (R2.2c)
 
 
 def _give_up(events: ModEvents, job: ClickJob, attempt: int, why: str, steps: list[str] | None = None,
@@ -291,20 +300,32 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
     kind = job.target.get("type") or ""
     rect = pie.game_rect()
     record["rect"] = [rect.x, rect.y, rect.w, rect.h]
-    if attempt == 1 or kind == "sim":      # kamera se ne vraca na predmet koji miruje; Sim se krece
-        events.command(job.batch, job.index, attempt, "focus")
-        item = _wait_item(events, job, pie, clock,
-                          lambda i: i.get("step") == "focus" and i.get("attempt") == attempt, FOCUS_ACK_SECONDS)
-        if _taken(item):
-            return _taken(item)
-        if item is None:
-            record["focus_ack"] = False
-        seconds = wait_still(pie.grab, rect, pie.sleep, pie.now)
-        memory.settled(seconds)
-        record["settle"] = round(seconds, 2)
-    if clock() >= job.give_up_at:
-        return Failure("nema vremena", retry=False)
-    x, y, dy, how = pie.aim(job, rect, attempt)
+    view_ready = getattr(pie, "can_view", None)
+    if attempt == 1 and view_ready is not None and view_ready(job):
+        # R2.2c: ruke same nadju metu (izracunato mesto, strelice ako treba), bez kamere iz moda.
+        job.view_tried = True
+        found = pie.view_aim(job, rect)
+        if isinstance(found, Failure):
+            record["view"] = found.why
+            return found
+        x, y, how = found
+        dy = None
+    else:
+        focus_try = attempt - (1 if job.view_tried else 0)
+        if focus_try == 1 or kind == "sim":      # kamera se ne vraca na predmet koji miruje; Sim se krece
+            events.command(job.batch, job.index, attempt, "focus")
+            item = _wait_item(events, job, pie, clock,
+                              lambda i: i.get("step") == "focus" and i.get("attempt") == attempt, FOCUS_ACK_SECONDS)
+            if _taken(item):
+                return _taken(item)
+            if item is None:
+                record["focus_ack"] = False
+            seconds = wait_still(pie.grab, rect, pie.sleep, pie.now)
+            memory.settled(seconds)
+            record["settle"] = round(seconds, 2)
+        if clock() >= job.give_up_at:
+            return Failure("nema vremena", retry=False)
+        x, y, dy, how = pie.aim(job, rect, focus_try)
     marks.append((x, y))
     record["aim"] = {"x": x, "y": y, "dy": dy, "how": how}
     events.command(job.batch, job.index, attempt, "clicking")
@@ -320,9 +341,12 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
 
     menu = pie.open(job, x, y)
     if isinstance(menu, Failure):
-        if menu.missed_target:
+        if menu.missed_target and dy is not None:
             memory.miss(kind, dy)
         return menu
+    learn = getattr(pie, "learn_from_menu", None)
+    if learn is not None:
+        learn(job, menu, (x, y), rect)      # tacka sveta pod kursorom uci kameru (i kad je kamera bila iz moda)
     record["menu"] = {"target": menu.get("target"), "count": menu.get("count"), "want": menu.get("want"),
                       "items": [i.get("name") for i in (menu.get("items") or [])[:MENU_NAMES_SHOWN]]}
     want = menu.get("want")
@@ -365,10 +389,12 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
             return _taken(item)
         if events.window_open() is not None:
             record["window"] = True
-            memory.ok(kind, dy)
+            if dy is not None:
+                memory.ok(kind, dy)
             return None
         return Failure("radnja nije potvrdjena u redu", retry=False, no_giveup=True)
-    memory.ok(kind, dy)
+    if dy is not None:
+        memory.ok(kind, dy)
     return None
 
 
@@ -456,6 +482,9 @@ class BotHands:
     def __init__(self, out_dir: Path | None = None, idle: bool = True, strings=None) -> None:
         self.out_dir = out_dir or LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S")
         self.hands = Hands(WinBackend())
+        # Na pocetku mis drzi igrac (upravo je pokrenuo bota i prelazi u igru): ruke krecu tek posle
+        # PLAYER_QUIET_SECONDS mira sa igrom u prvom planu (kraj pauze javlja lutanje, Idler.step).
+        self.hands.start_paused()
         self.hands.on_player = self._on_player
         self.eyes = _LastLook(windows.Eyes())
         self._area_cache: tuple[float, screen.Rect | None] = (float("-inf"), None)
@@ -487,6 +516,10 @@ class BotHands:
             log.info("Ruke stoje: igrac koristi mis")
         else:
             log.info("Ruke nastavljaju posle %d s mira", PLAYER_QUIET_SECONDS)
+
+    def started(self) -> bool:
+        """True kad ruke nisu u pauzi igraca (na pocetku: kad se mis smiri, a igra je u prvom planu)."""
+        return not self.hands.player_paused
 
     def start(self, job: HandsJob) -> None:
         """Posao ide u nit ruku; ishod se upisuje u job.outcome."""

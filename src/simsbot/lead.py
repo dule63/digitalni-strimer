@@ -19,6 +19,8 @@ from simsbot.rules import (
     IDLE_WORDS,
     PHYSICAL_NEEDS,
     QUEUE_IDLE_WORDS,
+    TV_COOLDOWN_GAME_MINUTES,
+    TV_FUN_CRITICAL,
     broken_fixture,
     cook_fail_reason,
     cook_watch_step,
@@ -32,6 +34,7 @@ from simsbot.rules import (
     is_interruptible,
     is_night,
     is_risky,
+    is_tv,
     kitchen_blocked,
     label,
     new_cook_watch,
@@ -386,6 +389,7 @@ class LumiLead:
         self.activity_since: int | None = None
         self.cook_watch: dict | None = None  # rules.new_cook_watch
         self.cook_blocked_until = 0.0
+        self.tv_at: int | None = None         # minut igre kad je LUMI poslednji put izabrala TV
         self.down_since: float | None = None  # od kada LUMI ne odgovara
         self.holding = False                  # igra je zbog toga na pauzi
         self._baseline = False               # prvo stanje samo postavlja polazno (bez dogadjaja)
@@ -479,10 +483,14 @@ class LumiLead:
         guarded = guard(state, options)
         # Ako je izbor suzen (opasnost), cistka ne sme da isprazni spisak: tada ostaje onaj iz igre.
         shown = tidy_options(guarded.shown, self.player.strings, name)
+        notes = list(guarded.notes)
         if guarded.forced and not shown:
             shown = guarded.shown
+        elif not guarded.forced:
+            shown, tv_note = self._without_tv(shown, state)
+            if tv_note:
+                notes.append(tv_note)
         shown = shown[:MAX_OPTIONS_SHOWN]
-        notes = list(guarded.notes)
         if cooking_failed:
             notes.insert(0, "Cooking just failed (the ingredients came out and nothing got made), "
                             "so it is off the list for a while.")
@@ -526,6 +534,21 @@ class LumiLead:
                 and minutes - self.activity_since >= LONG_GAME_MINUTES:
             return Moment("long", why_long(name, activity), shown, notes, key=minutes)
         return None
+
+    def _without_tv(self, shown: list[dict], state: dict) -> tuple[list[dict], str | None]:
+        """Spisak bez TV-a ako ga je LUMI gledala pre manje od TV_COOLDOWN_GAME_MINUTES (i napomena za nju).
+
+        TV ostaje kad je zabava kriticna a druge zabave nema, ili kad bi spisak ostao prazan.
+        """
+        minutes = game_minutes(state)
+        if self.tv_at is None or minutes is None or minutes - self.tv_at >= TV_COOLDOWN_GAME_MINUTES:
+            return shown, None
+        rest = [option for option in shown if not is_tv(option)]
+        if len(rest) == len(shown) or not rest:
+            return shown, None
+        if (state.get("needs") or {}).get("fun", 100) < TV_FUN_CRITICAL and not options_for_need(rest, "fun"):
+            return shown, None
+        return rest, "TV is off the list for now: you watched it not long ago, and chat finds it dull."
 
     def _wake_moment(self, state: dict, name: str) -> Moment | None:
         shift = next_shift(state)
@@ -603,6 +626,8 @@ class LumiLead:
                     "interrupt": interrupt and index == 0}
                    for index, option in enumerate(chosen)]
         self.pending = {"batch": self.batch, "texts": texts, "at": now}
+        if any(is_tv(option) for option in chosen):
+            self.tv_at = game_minutes(state)
         self.last_mark = (moment.kind == "edge", bool(state.get("fire")))
         if any(is_cooking(option) for option in chosen):
             self.cook_watch = new_cook_watch(now)

@@ -70,7 +70,9 @@ HANDS_ACTION_MAX_SECONDS = 15.0
 HANDS_SILENT_SECONDS = 3.0      # bot ne javlja (nema 'hands_job') ovoliko - mod preuzima
 HANDS_SEND_EVERY_SECONDS = 0.5  # lako stanje botu dok grupa radnji postoji
 HANDS_OPEN = ("waiting", "focus", "clicking")         # radnja jos nije gotova
-HANDS_EVENTS = ("hover", "menu", "select", "camera")  # dogadjaji kuka koji idu botu (pie_events)
+# Dogadjaji kuka koji idu botu (pie_events). Kamera ne: igra je javlja stotine puta u sekundi dok se pomera,
+# pa bi istisnula hover i meni; polozaj kamere ide kao posebno polje stanja ("camera").
+HANDS_EVENTS = ("hover", "menu", "select")
 # Kad je ovaj modul ucitan (posle lumi.reload je nov) - razvojna kopija novija od ovoga se ucitava.
 LOADED_AT = time.time()
 
@@ -207,6 +209,7 @@ class Ticker:
             snap["world"] = self._world_state()
         if self._hands is not None:
             snap["hands_batch"] = self._hands_state()
+            snap["camera"] = game_api.camera_pose()
             snap["pie_events"] = [e for e in self.world_events if e["n"] > self._pie_seen
                                   and e.get("what") in HANDS_EVENTS][:WORLD_EVENTS_PER_STATE]
         return snap
@@ -666,6 +669,12 @@ class Ticker:
     def _hands_state(self):
         hands = self._hands
         keys = ("index", "id", "label", "status", "target", "step", "attempt", "why", "interaction")
+        current = self._hands_item()
+        if current is not None and current.get("target"):
+            # Polozaj tekuce mete iznova (Sim hoda); stari ostaje ako se ne procita.
+            position = game_api.object_position(current["target"]["id"])
+            if position is not None:
+                current["target"] = dict(current["target"], pos=position)
         return {"batch": hands["batch"], "current": hands["current"],
                 "items": [dict((key, item[key]) for key in keys) for item in hands["items"]]}
 

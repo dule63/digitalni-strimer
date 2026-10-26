@@ -126,6 +126,58 @@ except HandsStopped as exc:
     stopped = str(exc)
 check("prebacivanje usred pokreta: staje, bez klika", (stopped, backend.clicks()), ("igra nije u prvom planu (opera.exe)", []))
 
+print("\n== drzanje tastera (kamera strelicama) ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(1))
+t0 = backend.clock.now
+hands.hold("right", 0.4)
+check("pritisnut, drzan ~0.4 s, pa pusten", ([e for e in backend.events if e[0] == "key"], backend.released, round(backend.clock.now - t0, 2)),
+      ([("key", KEYS["right"][0])], [KEYS["right"][0]], 0.4))
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(1))
+original_sleep = backend.sleep
+
+
+def leave_game(seconds):
+    original_sleep(seconds)
+    backend.exe = "opera.exe"
+
+
+backend.sleep = leave_game
+try:
+    hands.hold("up", 1.0)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("igra izgubi prvi plan usred drzanja: staje, a taster je pusten", (stopped, backend.released),
+      ("igra nije u prvom planu (opera.exe)", [KEYS["up"][0]]))
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(1))
+original_sleep = backend.sleep
+
+
+def player_moves(seconds):
+    original_sleep(seconds)
+    backend.pos = (backend.pos[0] + 90, backend.pos[1])
+
+
+backend.sleep = player_moves
+try:
+    hands.hold("down", 1.0)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("igrac pomeri mis usred drzanja: staje, taster pusten", (stopped, backend.released), ("igrac je pomerio mis", [KEYS["down"][0]]))
+backend = FakeBackend(Clock())
+backend.exe = "opera.exe"
+hands = Hands(backend, random.Random(1))
+try:
+    hands.hold("left", 0.3)
+    stopped = None
+except HandsStopped:
+    stopped = True
+check("igra nije napred: taster se ni ne pritisne", (stopped, backend.events, backend.released), (True, [], []))
+
 print("\n== ruke staju kad igrac pomeri mis ==")
 backend = FakeBackend(Clock())
 backend.drift_at = 12
@@ -188,6 +240,19 @@ backend.clock.now += PLAYER_QUIET_SECONDS + 5
 check("mir ali igra nije u prvom planu: pauza traje", (hands.ready(), signals), ("igrac koristi mis", [True]))
 backend.exe = "ts4_x64.exe"
 check("igra u prvom planu: pauza se zavrsava", (hands.ready(), signals), (None, [True, False]))
+
+print("\n== pocetak: ruke krecu u pauzi igraca ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.start_paused()
+check("odmah posle pokretanja: pauza", (hands.player_paused, hands.ready()), (True, "igrac koristi mis"))
+backend.clock.now += 3.0
+backend.pos = (backend.pos[0] + 40, backend.pos[1] + 10)   # igrac prelazi u igru
+hands.watch()
+backend.clock.now += PLAYER_QUIET_SECONDS - 1
+check("mis se pomerio: 10 s se broji ispocetka", hands.ready(), "igrac koristi mis")
+backend.clock.now += 1
+check("10 s mira posle pomeranja: ruke krecu", (hands.ready(), hands.player_paused), (None, False))
 
 print("\n== ruke ne izlaze iz prozora igre ==")
 backend = FakeBackend(Clock())

@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import screen, windows
+from . import screen, view, windows
 from .world_probe import (FRAME_EVERY_SECONDS, GAME_MENU_WORDS, HOVER_EDGE_PX, MOVE_MIN_DIFF, frame_diff,
                           menu_labels, submenu_labels)
 from ..strings import loc_text
@@ -58,6 +58,23 @@ HOVER_NONE_JOBS = 3               # toliko posla zaredom bez hovera = igra ne ja
 MEMORY_VERSION = 1
 NEAR_FACTOR = 1.2                 # natpisi menija se traze najvise PIE_RADIUS * ovo od tacke klika
 HOVER_MIN_REMAINING = 4.0         # manje od ovoliko sekundi do roka: bez trazenja hoverom
+# Kamera i ekran (R2.2b): koliko iznad poda predmeta ide klik dok se ne nauci (metri), koliko uzoraka se pamti.
+DEFAULT_LIFT = 0.6
+SIM_LIFT = 1.0
+VIEW_SAMPLES = 9
+PAN_SPEED_LIMITS = (0.2, 100.0)   # m/s; van toga je pogresno merenje
+PAN_DEAD_LIMIT = 2                # toliko pritisaka zaredom bez pomeranja kamere = strelice ne rade
+PAN_RETRY_AFTER = 10              # strelice koje "ne rade" se ipak probaju jednom posle ovoliko preskocenih poslova
+# Trazenje predmeta na ekranu (R2.2c): tacke oko izracunatog mesta - blize i dalje od sredine ekrana
+# (pogresna zizna) i malo nagore (pogresna visina klika).
+VIEW_RADIAL = (0.88, 1.12)
+VIEW_UP_PX = 35
+PAN_PULSES = 4                    # najvise pritisaka strelica po pokusaju
+PAN_FIRST_SECONDS = 0.25          # prvi pritisak dok se brzina kamere ne zna (meri se)
+PAN_SECONDS = (0.12, 0.9)         # najkraci i najduzi pritisak
+PAN_SETTLE_SECONDS = 0.35         # posle pritiska: kamera stane, igra javi nov polozaj
+PAN_MIN_MOVE = 0.05               # metara; manje = kamera se nije pomerila
+PAN_KEYS = {("forward", 1): "up", ("forward", -1): "down", ("right", 1): "right", ("right", -1): "left"}
 
 
 # ---------------------------------------------------------------- pamcenje
@@ -75,7 +92,24 @@ class ClickMemory:
     @staticmethod
     def _empty() -> dict:
         return {"version": MEMORY_VERSION, "offsets": {}, "hover": {"seen": 0, "jobs_without": 0},
-                "esc_opens_menu": False, "settle": {"count": 0, "max": 0.0}, "layout": {}}
+                "esc_opens_menu": False, "settle": {"count": 0, "max": 0.0}, "layout": {},
+                "view": ClickMemory._empty_view()}
+
+    @staticmethod
+    def _empty_view() -> dict:
+        return {"focal": [], "mirror": {"1": 0, "-1": 0}, "lift": {},
+                "pan": {"speed": [], "sign": {"forward": 1, "right": 1}, "dead": 0, "skips": 0}}
+
+    @staticmethod
+    def _parse_view(raw: dict) -> dict:
+        """Odeljak 'view' (R2.2b); staro pamcenje ga nema."""
+        pan = raw["pan"]
+        return {"focal": [float(v) for v in raw["focal"]][-VIEW_SAMPLES:],
+                "mirror": {"1": int(raw["mirror"]["1"]), "-1": int(raw["mirror"]["-1"])},
+                "lift": {str(kind): [float(v) for v in values][-VIEW_SAMPLES:] for kind, values in raw["lift"].items()},
+                "pan": {"speed": [float(v) for v in pan["speed"]][-VIEW_SAMPLES:],
+                        "sign": {axis: (-1 if int(pan["sign"][axis]) < 0 else 1) for axis in ("forward", "right")},
+                        "dead": int(pan["dead"]), "skips": int(pan.get("skips", 0))}}
 
     def _load(self) -> dict:
         try:
@@ -99,6 +133,11 @@ class ClickMemory:
             data["layout"] = {str(count): {str(index): [[float(a), float(r)] for a, r in samples][-LABEL_SAMPLES:]
                                            for index, samples in places.items()}
                               for count, places in raw["layout"].items()}
+            if "view" in raw:
+                try:
+                    data["view"] = self._parse_view(raw["view"])
+                except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
+                    log.warning("Pamcenje kamere u %s je pokvareno (%r) - kamera se uci ispocetka.", self.path.name, exc)
             return data
         except (ValueError, TypeError, KeyError, AttributeError, IndexError) as exc:
             log.warning("Pamcenje ruku (%s) je pokvareno (%r) - pocinje prazno.", self.path.name, exc)
@@ -192,6 +231,88 @@ class ClickMemory:
         settle["count"] += 1
         settle["max"] = round(max(settle["max"], float(seconds)), 2)
         self._save()
+
+    # ---- kamera i ekran (R2.2b): zizna daljina, ogledalo, visina klika, strelice
+    def focal(self, rect_h: float) -> float:
+        """Zizna daljina u pikselima za prozor visine rect_h (naucena kao udeo visine)."""
+        samples = self._data["view"]["focal"]
+        return (statistics.median(samples) if samples else view.DEFAULT_FOCAL) * rect_h
+
+    def add_focal(self, focal_px: float, rect_h: float) -> None:
+        fraction = float(focal_px) / rect_h
+        low, high = view.FOCAL_LIMITS
+        if not low <= fraction <= high:
+            return
+        samples = self._data["view"]["focal"]
+        samples.append(round(fraction, 4))
+        del samples[:-VIEW_SAMPLES]
+        self._save()
+
+    def mirror(self) -> int | None:
+        """+1 / -1 po vecini pogodaka; None dok se ne zna (racun tada koristi +1)."""
+        votes = self._data["view"]["mirror"]
+        if votes["1"] == votes["-1"]:
+            return None
+        return 1 if votes["1"] > votes["-1"] else -1
+
+    def note_mirror(self, mirror: int | None) -> None:
+        if mirror in (1, -1):
+            self._data["view"]["mirror"][str(mirror)] += 1
+            self._save()
+
+    def lift(self, obj_type: str) -> float:
+        samples = self._data["view"]["lift"].get(str(obj_type))
+        if samples:
+            return round(statistics.median(samples), 3)
+        return SIM_LIFT if obj_type == "sim" else DEFAULT_LIFT
+
+    def add_lift(self, obj_type: str, meters: float | None) -> None:
+        if meters is None:
+            return
+        samples = self._data["view"]["lift"].setdefault(str(obj_type), [])
+        samples.append(round(float(meters), 3))
+        del samples[:-VIEW_SAMPLES]
+        self._save()
+
+    def pan_speed(self) -> float | None:
+        samples = self._data["view"]["pan"]["speed"]
+        return round(statistics.median(samples), 3) if samples else None
+
+    def add_pan_speed(self, meters_per_second: float) -> None:
+        low, high = PAN_SPEED_LIMITS
+        if not low <= meters_per_second <= high:
+            return
+        samples = self._data["view"]["pan"]["speed"]
+        samples.append(round(float(meters_per_second), 3))
+        del samples[:-VIEW_SAMPLES]
+        self._save()
+
+    def pan_sign(self, axis: str) -> int:
+        """+1: strelica nagore/desno pomera kameru napred/desno; -1: obrnuto."""
+        return self._data["view"]["pan"]["sign"][axis]
+
+    def flip_pan_sign(self, axis: str) -> None:
+        sign = self._data["view"]["pan"]["sign"]
+        sign[axis] = -sign[axis]
+        self._save()
+
+    def pan_moved(self, moved: bool) -> None:
+        pan = self._data["view"]["pan"]
+        pan["dead"] = 0 if moved else pan["dead"] + 1
+        self._save()
+
+    def pan_works(self) -> bool:
+        return self._data["view"]["pan"]["dead"] < PAN_DEAD_LIMIT
+
+    def pan_retry(self) -> bool:
+        """Strelice su proglasene neispravnim: True jednom na PAN_RETRY_AFTER poziva (prolazna greska ne gasi ih zauvek)."""
+        pan = self._data["view"]["pan"]
+        pan["skips"] += 1
+        retry = pan["skips"] >= PAN_RETRY_AFTER
+        if retry:
+            pan["skips"] = 0
+        self._save()
+        return retry
 
     # ---- raspored natpisa u meniju (ugao u stepenima, poluprecnik kao udeo visine prozora)
     def remember_label(self, count: int, index: int, angle: float, radius: float) -> None:
@@ -343,6 +464,148 @@ class PieHands:
         rect = self.area() if self.area is not None else None
         return rect if rect is not None else self.eyes.look(1).rect
 
+    # ------------------------------------------------------------ kamera i ekran (R2.2b/c)
+    def _pose(self) -> view.Pose | None:
+        camera = getattr(self.events, "camera", None)
+        return view.Pose.from_state(camera()) if camera is not None else None
+
+    def _target_pos(self, job) -> tuple[float, float, float] | None:
+        """Polozaj mete iz najnovijeg stanja moda (Sim hoda), inace iz posla."""
+        item = self.events.item(job.batch, job.index) if hasattr(self.events, "item") else None
+        pos = ((item or {}).get("target") or {}).get("pos") or job.target.get("pos")
+        try:
+            pos = tuple(float(v) for v in pos)
+        except (TypeError, ValueError):
+            return None
+        return pos if len(pos) == 3 else None
+
+    def can_view(self, job) -> bool:
+        """Ima li sve sto treba da ruke same nadju metu: polozaj kamere i polozaj mete."""
+        return self._pose() is not None and self._target_pos(job) is not None
+
+    def _project(self, job, rect, pose) -> tuple[int, int] | None:
+        pos = self._target_pos(job)
+        if pose is None or pos is None:
+            return None
+        point = view.lifted(pos, self.memory.lift(job.target.get("type") or ""))
+        return view.project(pose, point, rect, self.memory.focal(rect.h), self.memory.mirror() or 1)
+
+    def view_aim(self, job, rect) -> tuple[int, int, str] | Failure:
+        """Prvi pokusaj bez kamere iz moda: (x, y, how) gde kliknuti, ili Failure (drugi pokusaj ide preko moda)."""
+        self._rect = rect
+        self.hands.bounds = rect
+        self.trail = []
+        pose = self._pose()
+        spot = self._project(job, rect, pose)
+        if spot is None or not view.in_safe(rect, *spot):
+            moved = self.pan_to(job, rect)
+            if isinstance(moved, Failure):
+                return moved
+            pose = self._pose()
+            spot = self._project(job, rect, pose)
+            if spot is None or not view.in_safe(rect, *spot):
+                self._note("meta nije na ekranu ni posle strelica")
+                return Failure("meta nije na ekranu")
+            wait_still(self.grab, rect, self.sleep, self.now)
+        x0, y0 = spot
+        cx, cy = rect.x + rect.w / 2.0, rect.y + rect.h / 2.0
+        mirrored = (2 * cx - x0, y0) if self.memory.mirror() is None else None
+        points = []
+        candidates = [(x0, y0)] + ([mirrored] if mirrored else []) \
+            + [(cx + (x0 - cx) * k, cy + (y0 - cy) * k) for k in VIEW_RADIAL] + [(x0, y0 - VIEW_UP_PX)]
+        for x, y in candidates:
+            point = (int(round(x)), int(round(y)))
+            if view.in_safe(rect, *point) and point not in points:
+                points.append(point)
+        deadline = getattr(job, "give_up_at", None)
+        hurry = deadline is not None and deadline - self.now() < HOVER_MIN_REMAINING
+        if self.memory.hover_works() is False or hurry:
+            return x0, y0, "guess"
+        seen = False
+        for number, (x, y) in enumerate(points[:HOVER_POINTS]):
+            n0 = self.events.last_n()
+            self.hands.move_to(x, y, overshoot=number == 0)
+            self.sleep(HOVER_WAIT_SECONDS)
+            hovers = self.events.since(n0, "hover")
+            seen = seen or bool(hovers)
+            if hovers and hovers[-1].get("target_id") == job.target.get("id"):
+                self.memory.hover_seen(True)
+                if mirrored is not None and (x, y) == (int(round(mirrored[0])), int(round(mirrored[1]))) and abs(x0 - cx) >= view.MIN_SIDE_PX:
+                    self._note("meta je na drugoj strani ekrana - slika igre je u ogledalu")
+                    self.memory.note_mirror(-1)
+                return x, y, "hover"
+        self.memory.hover_seen(seen)
+        self._note("meta nije pod kursorom ni na jednoj od %d tacaka oko (%d, %d)" % (min(len(points), HOVER_POINTS), x0, y0))
+        return Failure("meta nije nadjena na ekranu")
+
+    def pan_to(self, job, rect) -> bool | Failure:
+        """Strelicama (kratki pritisci, kao igrac) dovede metu u sigurni deo ekrana. True ili Failure."""
+        retry = False
+        if not self.memory.pan_works():
+            if not self.memory.pan_retry():
+                return Failure("strelice ne pomeraju kameru")
+            retry = True
+            self._note("strelice se probaju ponovo (ranije nisu pomerale kameru)")
+        for pulse in range(PAN_PULSES):
+            pose = self._pose()
+            pos = self._target_pos(job)
+            if pose is None or pos is None:
+                return Failure("nema polozaja kamere")
+            spot = self._project(job, rect, pose)
+            if spot is not None and view.in_comfort(rect, *spot):
+                return True
+            if not self.memory.pan_works() and not (retry and pulse == 0):
+                return Failure("strelice ne pomeraju kameru")
+            if self.now() >= job.give_up_at:
+                return Failure("nema vremena", retry=False)
+            mirror = self.memory.mirror() or 1
+            forward, right = view.ground_offset(pose, pos, mirror)
+            axis, distance = ("forward", forward) if abs(forward) >= abs(right) else ("right", right)
+            want = 1 if distance > 0 else -1
+            key = PAN_KEYS[(axis, want * self.memory.pan_sign(axis))]
+            speed = self.memory.pan_speed()
+            seconds = PAN_FIRST_SECONDS if speed is None else min(PAN_SECONDS[1], max(PAN_SECONDS[0], abs(distance) / speed))
+            self._note("kamera: %s %.2f s (meta %.1f m %s)" % (key, seconds, abs(distance), axis))
+            self.hands.hold(key, seconds)
+            self.sleep(PAN_SETTLE_SECONDS)
+            after = self._pose()
+            moved = 0.0
+            if after is not None:
+                dx, dz = after.target[0] - pose.target[0], after.target[2] - pose.target[2]
+                moved = math.hypot(dx, dz)
+            self.memory.pan_moved(moved >= PAN_MIN_MOVE)
+            if moved >= PAN_MIN_MOVE:
+                self.memory.add_pan_speed(moved / seconds)
+                along_forward, along_right = view.ground_offset(pose, (pose.target[0] + dx, pose.target[1], pose.target[2] + dz), mirror)
+                along = along_forward if axis == "forward" else along_right
+                if along * want < 0:
+                    self._note("kamera je otisla na drugu stranu - smer strelica %s se okrece" % axis)
+                    self.memory.flip_pan_sign(axis)
+        spot = self._project(job, rect, self._pose())
+        if spot is not None and view.in_comfort(rect, *spot):
+            return True
+        return Failure("meta nije na ekranu" if self.memory.pan_works() else "strelice ne pomeraju kameru")
+
+    def learn_from_menu(self, job, menu: dict, click: tuple[int, int], rect) -> None:
+        """Igra javi tacku sveta pod kursorom ('pick' u meniju): iz para piksel-tacka se uce zizna, ogledalo, visina."""
+        pose = self._pose()
+        try:
+            picked = tuple(float(v) for v in ((menu.get("pick") or {}).get("pos") or ()))
+        except (TypeError, ValueError):
+            return
+        if pose is None or len(picked) != 3:
+            return
+        self.memory.note_mirror(view.mirror_from_hit(pose, picked, click, rect))
+        focal = view.focal_from_hit(pose, picked, click, rect, self.memory.mirror() or 1)
+        if focal is not None:
+            self.memory.add_focal(focal, rect.h)
+        pos = self._target_pos(job)
+        if pos is not None:
+            low, high = view.LIFT_LIMITS
+            lift = picked[1] - pos[1]
+            if low <= lift <= high:
+                self.memory.add_lift(job.target.get("type") or "", lift)
+
     def path_texts(self, menu: dict) -> list[str | None]:
         """Natpisi puta do LUMI-ine stavke (kategorije pa stavka) iz `want.path` meni-dogadjaja."""
         return [loc_text(part, self.strings) for part in (menu.get("want") or {}).get("path") or []]
@@ -352,7 +615,7 @@ class PieHands:
         """(x, y, dy, how): tacka klika na predmet. how: 'hover' (igra je potvrdila metu) ili 'guess'."""
         self._rect = rect
         self.hands.bounds = rect
-        if attempt <= 1:
+        if attempt <= 1 and not getattr(job, "view_tried", False):
             self.trail = []
         target = job.target
         dys = self.memory.candidates(target.get("type") or "")

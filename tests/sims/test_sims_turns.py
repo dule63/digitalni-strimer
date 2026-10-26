@@ -383,6 +383,50 @@ check("u sledecem pitanju: sta se desilo i gde, a kuvanja nema",
        "- Cooking did not work out: Andrew took the ingredients to the counter, then put them down and nothing got made." in fake.prompt),
       (False, True))
 
+print("\n== TV: posle LUMI-inog TV-a 4 sata igre nije na spisku (R2.2e) ==")
+
+
+def offered(prompt):
+    return prompt.split("can do right now")[1] if "can do right now" in prompt else ""
+
+
+brain, fake = make()
+fake.say, fake.steps = "Comedy time.", [1]
+_, (command, _, _) = turn(brain, state(clock="14:05"))
+check("izabrala TV", command["actions"][0]["id"], TV["id"])
+later(3)
+brain.decide(state(doing=WATCHING, clock="14:10", options=None,
+                   last_batch={"batch": 1, "results": [{"ok": True, "result": "ok"}]}))
+later(15)
+fake.say, fake.steps = "", []
+brain.decide(state(clock="15:00"))
+wait(brain)
+check("sat kasnije: TV nije na spisku, ostalo jeste",
+      ("tvSurfaceLOW1x1" in offered(fake.prompt), "bookcaseWallSC1x1x2" in offered(fake.prompt)), (False, True))
+check("LUMI zna zasto", "TV is off the list for now" in fake.prompt, True)
+later(5)
+brain.decide(state(clock="15:01"))   # preuzima njen odgovor (pusta ga)
+later(15)
+brain.decide(state(clock="18:10"))
+wait(brain)
+check("posle 4 sata igre TV je opet na spisku", ("tvSurfaceLOW1x1" in offered(fake.prompt), "TV is off the list" in fake.prompt), (True, False))
+
+brain, fake = make()
+brain.tv_at = 2 * 1440 + 14 * 60          # TV u 14:00, dan 2
+brain.decide(state(clock="15:00", needs={"fun": 10}, options=[TV, SHOWER, TOILET]))
+wait(brain)
+check("zabava kriticna, a druge zabave nema: TV ostaje", "tvSurfaceLOW1x1" in offered(fake.prompt), True)
+brain, fake = make()
+brain.tv_at = 2 * 1440 + 14 * 60
+brain.decide(state(clock="15:00", needs={"fun": 10}, options=[TV, BOOK, SHOWER, TOILET]))
+wait(brain)
+check("zabava kriticna, ali ima knjiga: TV ne", ("tvSurfaceLOW1x1" in offered(fake.prompt), "bookcaseWallSC1x1x2" in offered(fake.prompt)), (False, True))
+brain, fake = make()
+brain.tv_at = 2 * 1440 + 14 * 60
+brain.decide(state(clock="15:00", options=[TV]))
+wait(brain)
+check("samo TV na spisku: ostaje (spisak ne sme da bude prazan)", "tvSurfaceLOW1x1" in offered(fake.prompt), True)
+
 print("\n== greske i granice ==")
 request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 brain, fake = make()
@@ -740,6 +784,55 @@ check("6 s posle: vise ne (nema kucanja lumi.reload)", "reload_mod" in reload_bo
 check("LUMI bot takodje trazi osvezavanje, a samo uz feature",
       ("reload_mod" in action_bot_with([2]).on_state({"state": state()}), action_bot_with([2]).on_state({"state": featured}).get("reload_mod")),
       (False, True))
+
+print("\n== na pocetku LUMI ceka da ruke krenu (igrac pusti mis) ==")
+
+
+class StartingHands(FakeActionHands):
+    """Ruke koje na pocetku cekaju miran mis dok test ne kaze da su krenule."""
+
+    def __init__(self):
+        super().__init__()
+        self.ready = False
+
+    def started(self):
+        return self.ready
+
+
+def waiting_bot(hands):
+    new = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+    new.brain, new_fake = make()
+    new_fake.steps = [2]
+    new.clock = lambda: NOW[0]
+    new.windows = WindowLead(new.brain, None, clock=lambda: NOW[0])
+    new.actions = ActionLead(hands, clock=lambda: NOW[0])
+    return new, new_fake
+
+
+start_hands = StartingHands()
+start_bot, start_fake = waiting_bot(start_hands)
+asked = len(start_fake.calls)
+reply = start_bot.on_state({"state": state()})
+later(5)
+reply = start_bot.on_state({"state": state()})
+check("ruke cekaju: LUMI se ne pita i nema radnji", (len(start_fake.calls) - asked, "actions" in reply, reply["ok"]), (0, False, True))
+start_hands.ready = True
+start_bot.on_state({"state": state()})
+wait(start_bot.brain)
+later(5)
+reply = start_bot.on_state({"state": state()})
+check("ruke krenule: LUMI igra", [a["id"] for a in reply.get("actions") or []], ["2:20:0"])
+start_hands.ready = False   # igrac kasnije pomeri mis: bot vise ne ceka (radnje preuzima mod, kao do sada)
+check("posle prvog polaska bot vise ne ceka ruke", start_bot._hands_started(), True)
+
+late_hands = StartingHands()
+late_bot, late_fake = waiting_bot(late_hands)
+asked = len(late_fake.calls)
+late_bot.on_state({"state": state()})
+later(sims_bot.START_WAIT_MAX_SECONDS + 1)
+late_bot.on_state({"state": state()})
+wait(late_bot.brain)
+check("ruke ne krenu ni posle 60 s: LUMI ipak krece (mod ubacuje)", (late_bot._started, len(late_fake.calls) - asked >= 1), (True, True))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

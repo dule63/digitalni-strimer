@@ -30,6 +30,7 @@ import anthropic
 from config import LOG_DIR, REPO_ROOT
 from simsbot import DEFAULT_PORT
 from simsbot.action_lead import ActionLead
+from simsbot.hands.input import PLAYER_QUIET_SECONDS
 from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
 from simsbot.lumi import MODEL, LumiPlayer
@@ -45,6 +46,8 @@ log = logging.getLogger("sims-bot")
 SILENCE_SECONDS = 15.0
 # Toliko posle prvog stanja moda koji zna za osvezavanje bot trazi da mod ucita noviju razvojnu kopiju.
 RELOAD_MOD_SECONDS = 5.0
+# Na pocetku LUMI ne odlucuje dok ruke ne krenu (igrac pusti mis, igra u prvom planu); najduze ovoliko.
+START_WAIT_MAX_SECONDS = 60.0
 
 
 def lumi_plays(kind: str) -> bool:
@@ -79,6 +82,8 @@ class SimsBot:
         self.actions = ActionLead(hands) if isinstance(self.brain, LumiLead) and hands is not None else None
         self.clock = time.monotonic
         self._reload_since: float | None = None
+        self._started = False                  # ruke su jednom krenule (ili ih nema) - posle toga se vise ne ceka
+        self._start_wait: float | None = None  # od kada bot ceka ruke na pocetku
         self._want_options = True   # iz poslednjeg celog stanja; lako stanje ga samo ponovi
         self.monitor = StateMonitor(log_dir, strings, show_options=not isinstance(self.brain, LumiLead))
         self._messages: list[str] = []
@@ -102,7 +107,9 @@ class SimsBot:
         # Lako stanje (mod ga salje na 0.5 s dok ruke rade): nema potreba ni sta Sim radi. Mozak, ispis i
         # brzina ga preskacu, inace bi konzola pisala "radi: nista", a brzina skakala 2 <-> 3.
         light = bool(state.get("light"))
-        if light:
+        # Na pocetku (igrac jos drzi mis posle pokretanja bota) LUMI ceka ruke - inace bi mod ubacio
+        # njen prvi potez bez kursora. Samo jednom: kasnije pomeren mis i dalje predaje radnje modu.
+        if light or not self._hands_started():
             result, want_options, messages = None, self._want_options, []
         else:
             result, want_options, messages = self.brain.decide(state)
@@ -148,6 +155,27 @@ class SimsBot:
         if self._reload_wanted(state):
             reply["reload_mod"] = True  # mod ucita noviju razvojnu kopiju (build.py --install) ako postoji
         return reply
+
+    def _hands_started(self) -> bool:
+        """False dok ruke na pocetku cekaju miran mis (BotHands.started); posle prvog True uvek True."""
+        if self._started:
+            return True
+        hands = self.actions.hands if self.actions is not None else None
+        started = getattr(hands, "started", None)
+        if started is None or started():
+            self._started = True
+            if started is not None:
+                log.info("Ruke spremne - LUMI krece.")
+            return True
+        now = self.clock()
+        if self._start_wait is None:
+            self._start_wait = now
+            log.info("Ruke cekaju: pusti mis i ostavi igru u prvom planu (%d s mira), pa LUMI krece.", PLAYER_QUIET_SECONDS)
+        if now - self._start_wait >= START_WAIT_MAX_SECONDS:
+            self._started = True
+            log.warning("Ruke ni posle %d s nisu krenule - LUMI krece, a radnje ubacuje mod dok ruke ne budu spremne.",
+                        START_WAIT_MAX_SECONDS)
+        return self._started
 
     def _reload_wanted(self, state: dict) -> bool:
         """Prvih RELOAD_MOD_SECONDS posle prvog stanja moda koji zna za 'reload_mod'."""
