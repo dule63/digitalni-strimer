@@ -79,6 +79,7 @@ class SimsBot:
         self.actions = ActionLead(hands) if isinstance(self.brain, LumiLead) and hands is not None else None
         self.clock = time.monotonic
         self._reload_since: float | None = None
+        self._want_options = True   # iz poslednjeg celog stanja; lako stanje ga samo ponovi
         self.monitor = StateMonitor(log_dir, strings, show_options=not isinstance(self.brain, LumiLead))
         self._messages: list[str] = []
         self._lock = threading.Lock()
@@ -98,7 +99,14 @@ class SimsBot:
             if self._reload_wanted(state):
                 reply["reload_mod"] = True   # igra stoji, a upravo tada mod treba da se osvezi
             return reply
-        result, want_options, messages = self.brain.decide(state)
+        # Lako stanje (mod ga salje na 0.5 s dok ruke rade): nema potreba ni sta Sim radi. Mozak, ispis i
+        # brzina ga preskacu, inace bi konzola pisala "radi: nista", a brzina skakala 2 <-> 3.
+        light = bool(state.get("light"))
+        if light:
+            result, want_options, messages = None, self._want_options, []
+        else:
+            result, want_options, messages = self.brain.decide(state)
+            self._want_options = want_options
         # Obicne radnje: ruke ih zadaju klikom, mod ih ubacuje tek kad ruke zakazu (ActionLead).
         # Greska u ruci ne sme da baci LUMI-in potez: bez ruku mod sam zadaje radnju / predaje izbor.
         action_reply = {}
@@ -119,7 +127,8 @@ class SimsBot:
                 log.exception("Prozori (WindowLead) nisu obradili stanje.")
                 window_reply = {}
         with self._lock:
-            self._latest = payload
+            if not light:
+                self._latest = payload
             self._received_at = time.monotonic()
             self._messages.extend(messages)
         if self._loop is not None:
@@ -129,7 +138,8 @@ class SimsBot:
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
             reply.update(window_reply)  # 'windows', 'window_plan', 'window'
             reply.update(action_reply)  # 'hands_job', 'pie_seen' dok ruke rade na radnji
-            reply["speed"] = self.brain.speed(payload.get("state") or {})
+            if not light:
+                reply["speed"] = self.brain.speed(state)
             hold = self.brain.hold()
             if hold:
                 reply["hold"] = hold  # LUMI ne odgovara - mod drzi igru na pauzi

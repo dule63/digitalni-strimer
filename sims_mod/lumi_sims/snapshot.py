@@ -19,8 +19,11 @@ def _field(snap, key, fn, *args):
 
 
 def light(knock=False):
-    """Lako stanje: samo da bot zna da je mod tu (dok igra stoji i u probi sveta)."""
-    snap = {"errors": [], "features": list(FEATURES)}
+    """Lako stanje: samo da bot zna da je mod tu (dok igra stoji, dok ruke rade i u probi sveta).
+
+    'light' kaze botu da ovde nema potreba ni sta Sim radi - ne sme da ga cita kao celo stanje.
+    """
+    snap = {"errors": [], "features": list(FEATURES), "light": True}
 
     def field(key, fn, *args):
         _field(snap, key, fn, *args)

@@ -266,7 +266,9 @@ check("kuka za dogadjaje je ticker-ova", game_api._WORLD_EVENTS["callback"].__na
 check("features u punom stanju", snapshot.build()["features"], FEATURES)
 light = snapshot.light()
 check("lako stanje", (sorted(light), light["name"], light["speed"], light["errors"]),
-      (["errors", "features", "game_running", "name", "speed", "time"], "Lumi Lovelace", "NORMAL", []))
+      (["errors", "features", "game_running", "light", "name", "speed", "time"], "Lumi Lovelace", "NORMAL", []))
+check("lako stanje je oznaceno (bot ga ne cita kao celo stanje)", light["light"], True)
+check("celo stanje nije oznaceno kao lako", "light" in snapshot.build(), False)
 check("lako stanje bez knock", "knock" in light, False)
 check("knock na zahtev", snapshot.light(knock=True)["knock"], True)
 

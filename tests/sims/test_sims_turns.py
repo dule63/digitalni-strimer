@@ -655,6 +655,25 @@ check("kucanje se i dalje odbija pre svega (bez radnji i ruku)", knock_reply, {"
 plain_knock = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").on_state({"state": {"knock": True, "game_running": True}})
 check("kucanje starog moda (bez feature-a): kao pre", plain_knock, {"ok": True, "action": None, "want_options": False})
 
+print("\n== lako stanje dok ruke rade ==")
+light_bot = action_bot_with([2])
+light_bot.on_state({"state": state(), "mod_version": "0.9", "seq": 1})   # LUMI-ina grupa 1
+light_bot._latest = None
+decided = []
+real_light_decide = light_bot.brain.decide
+light_bot.brain.decide = lambda s: decided.append(s) or real_light_decide(s)
+light_state = {"light": True, "game_running": True, "name": "Lumi Lovelace", "time": ["10:00", 1], "speed": "SPEED3",
+               "errors": [], "features": ["world", "reload_mod", "knock", "hands_actions"], "hands_batch": hands_batch(1)}
+reply = light_bot.on_state({"state": light_state, "mod_version": "0.9", "seq": 2})
+check("lako stanje: ruke ipak dobijaju posao", [(j.batch, j.index, j.label) for j in light_bot.actions.hands.jobs], [(1, 0, "Cereal")])
+check("lako stanje: nalog ide modu", reply["hands_job"]["do"], "wait")
+check("lako stanje: brzina se ne dira (nema sta Sim radi, pa bi bila pogresna)", "speed" in reply, False)
+check("lako stanje: LUMI-in tok ga ne vidi", decided, [])
+check("lako stanje: lista radnji se trazi kao posle poslednjeg celog stanja", reply["want_options"], True)
+check("lako stanje ne ide u ispis stanja (nema 'radi: nista' na 0.5 s)", light_bot._latest, None)
+light_bot.on_state({"state": state(), "mod_version": "0.9", "seq": 3})
+check("celo stanje i dalje ide u ispis i u mozak", (light_bot._latest is not None, len(decided)), (True, 1))
+
 print("\n== greska u ruci ne baca LUMI-in potez ==")
 broken_bot = action_bot_with([2])
 
