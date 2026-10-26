@@ -5,6 +5,7 @@ Pravila ovde nista ne rade sama. Ona samo (a) kazu zasto je LUMI na potezu,
 na ono sto resava problem. Bira i komentarise uvek LUMI.
 """
 
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
@@ -63,6 +64,8 @@ FIXTURE_TEXT = {"hygiene": "shower or bath", "bladder": "toilet"}
 # Potrebe koje dobijaju napomenu. Druzenje jos ne: do faze S3 (telefon, drugi Simovi)
 # LUMI nema cime da ga popravi, pa bi napomena samo smetala.
 NOTED_NEEDS = PHYSICAL_NEEDS + ("fun",)
+# Nered u kuci (pokvareno, bare, prljavo posudje) koji traje ovoliko minuta igre dobija "N hours".
+MESS_LONG_MINUTES = 180
 
 
 @dataclass
@@ -137,8 +140,65 @@ def _schedule_notes(state: dict) -> list[str]:
     return notes
 
 
-def guard(state: dict, options: list[dict]) -> Guard:
-    """Lista i napomene za potez: opasno se ne nudi, bitno se napomene, ivica suzi izbor."""
+def _thing_name(object_name: str | None) -> str:
+    """'sinkPedC 01' -> 'sink': prva rec iz tipa predmeta."""
+    first = next(iter(re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", object_name or "")), "")
+    return first.lower() or "object"
+
+
+def house_mess(options: list[dict]) -> dict:
+    """Nered u kuci iz spiska radnji: {'broken': [imena], 'puddles': n, 'dishes': n}, ili {} ako nereda nema.
+
+    Pokvareno je ono sto se popravlja (repair/unclog; ne hire, ne replace, ne opasna popravka elektronike).
+    Tus i WC vec imaju svoju napomenu ('is broken'), pa ovde ne ulaze.
+    """
+    covered = {o.get("object") for need in FIXTURE_TEXT if (o := broken_fixture(options, need)) is not None}
+    broken: list[str] = []
+    puddles = dishes = 0
+    for option in options:
+        found = words(option.get("action", ""))
+        if found & {"repair", "unclog"} and not found & {"hire", "replace"}:
+            if not is_risky(option) and option.get("object") not in covered:
+                name = _thing_name(option.get("object"))
+                if name not in broken:
+                    broken.append(name)
+        elif {"puddle", "mop"} <= found:
+            puddles += 1
+        elif {"cleanup", "dishes"} <= found:
+            dishes += 1
+    mess = {"broken": broken, "puddles": puddles, "dishes": dishes}
+    return mess if broken or puddles or dishes else {}
+
+
+def _list_text(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def mess_note(mess: dict, minutes: int = 0) -> str | None:
+    """Napomena o stanju kuce (None ako je sve cisto). minutes: koliko traje nered, u minutima igre."""
+    if not mess:
+        return None
+    parts = []
+    if mess["broken"]:
+        things = _list_text([f"the {name}" for name in mess["broken"]])
+        parts.append(f"{things} {'is' if len(mess['broken']) == 1 else 'are'} broken")
+    if mess["puddles"]:
+        parts.append("there is a puddle on the floor" if mess["puddles"] == 1
+                     else f"there are {mess['puddles']} puddles on the floor")
+    if mess["dishes"]:
+        parts.append("a dirty dish is lying around" if mess["dishes"] == 1
+                     else f"{mess['dishes']} dirty dishes are lying around")
+    note = f"The house is a mess: {_list_text(parts)}. A real person deals with this today — chat notices."
+    if minutes >= MESS_LONG_MINUTES:
+        note += f" It has been like this for {minutes // 60} hours."
+    return note
+
+
+def guard(state: dict, options: list[dict], mess_since: int | None = None) -> Guard:
+    """Lista i napomene za potez: opasno se ne nudi, bitno se napomene, ivica suzi izbor.
+
+    mess_since: minut igre od kada traje nered u kuci (vodi ga LumiLead), ili None.
+    """
     needs = state.get("needs") or {}
     shown = [o for o in options if not is_risky(o)]
     notes = []
@@ -156,6 +216,11 @@ def guard(state: dict, options: list[dict]) -> Guard:
             notes.append(f"The {fixture} is broken. 'Repair' fixes it; until then it cannot be used.")
     if any(is_bills(o) for o in shown):
         notes.append("Bills are due at the mailbox. Unpaid bills get the power and the water cut.")
+    now = game_minutes(state)
+    lasted = max(0, now - mess_since) if now is not None and mess_since is not None else 0
+    house = mess_note(house_mess(options), lasted)
+    if house:
+        notes.append(house)
     notes += _need_notes(needs, game_hour(state))
     notes += _schedule_notes(state)
 
@@ -389,6 +454,7 @@ class LumiLead:
         self.activity_since: int | None = None
         self.cook_watch: dict | None = None  # rules.new_cook_watch
         self.cook_blocked_until = 0.0
+        self.mess_since: int | None = None    # minut igre od kada traje nered u kuci (None = nema nereda)
         self.tv_at: int | None = None         # minut igre kad je LUMI poslednji put izabrala TV
         self.down_since: float | None = None  # od kada LUMI ne odgovara
         self.holding = False                  # igra je zbog toga na pauzi
@@ -424,6 +490,7 @@ class LumiLead:
         doing, queue = state.get("doing") or [], state.get("queue") or []
         if state.get("options") is not None:
             self.options = state["options"]
+            self._track_mess(state["options"], game_minutes(state))
         at_work = any(job.get("at_work") for job in state.get("jobs") or [])
         asleep = sleeping(doing) is not None
         want_options = not (at_work or asleep)
@@ -457,6 +524,13 @@ class LumiLead:
         self.asked = {"moment": moment, "happened": happened}
         return None, want_options
 
+    def _track_mess(self, options: list[dict], minutes: int | None) -> None:
+        """Pamti od kada traje nered u kuci; kad ga nema, brojac se brise."""
+        if not house_mess(options):
+            self.mess_since = None
+        elif minutes is not None and (self.mess_since is None or minutes < self.mess_since):
+            self.mess_since = minutes
+
     def speed(self, state: dict) -> str | None:
         """Brzina koju mod treba da drzi (pauziranu igru ne dira)."""
         if not state.get("game_running"):
@@ -480,7 +554,7 @@ class LumiLead:
         cooking_failed = now < self.cook_blocked_until
         if cooking_failed:
             options = [o for o in options if not is_cooking(o)]
-        guarded = guard(state, options)
+        guarded = guard(state, options, self.mess_since)
         # Ako je izbor suzen (opasnost), cistka ne sme da isprazni spisak: tada ostaje onaj iz igre.
         shown = tidy_options(guarded.shown, self.player.strings, name)
         notes = list(guarded.notes)

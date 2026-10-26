@@ -217,5 +217,73 @@ junk_food = {"id": "2:99", "action": "fridge GrabSnack", "object": "Object Spawn
 moment = brain._moment(state(needs={"hunger": 8}, options=[TV, junk_food]), ["sim-stand"], [], False, 1000.0)
 check("opasnost: cistka ne prazni spisak, ostaje onaj iz igre", (moment.must, ids(moment.shown)), (True, ["2:99"]))
 
+print("\n== nered u kuci ==")
+FIX_SINK = {"id": "30:1", "action": "object Repair Sink", "object": "sinkPedC 01", "distance": 2.0}
+HIRE_SINK = {"id": "30:2", "action": "object Hire Repair Service", "object": "sinkPedC 01", "distance": 2.0}
+REPLACE_SINK = {"id": "30:3", "action": "object ReplaceBrokenObject", "object": "sinkPedC 01", "distance": 2.0}
+PUDDLE = {"id": "31:1", "action": "Puddle Mop Small", "object": "Puddle Small", "distance": 3.0}
+DISHES = [{"id": "32:%d" % n, "action": "cleanup Dishes Aggregate", "object": "Food Cereal (empty plate)", "distance": 2.0 + n}
+          for n in range(4)]
+MESSY = HOME + [FIX_SINK, HIRE_SINK, REPLACE_SINK, PUDDLE] + DISHES
+SUFFIX = " A real person deals with this today — chat notices."
+g = lead.guard(state(), MESSY)
+check("sve troje: pokvareno, bara, tacan broj tanjira (hire/replace se ne broje)", g.notes,
+      ["The house is a mess: the sink is broken, there is a puddle on the floor and 4 dirty dishes are lying around." + SUFFIX])
+check("nered ne menja listu (osim opasnog Hire)", ids(g.shown), [i for i in ids(MESSY) if i != "30:2"])
+g = lead.guard(state(), HOME + [FIX_SINK])
+check("samo pokvareno", g.notes, ["The house is a mess: the sink is broken." + SUFFIX])
+g = lead.guard(state(), HOME + DISHES[:1])
+check("jedan tanjir", g.notes, ["The house is a mess: a dirty dish is lying around." + SUFFIX])
+g = lead.guard(state(), HOME + [PUDDLE, dict(PUDDLE, id="31:2")] + DISHES[:2])
+check("dve bare, dva tanjira", g.notes,
+      ["The house is a mess: there are 2 puddles on the floor and 2 dirty dishes are lying around." + SUFFIX])
+g = lead.guard(state(), HOME + [FIX_SINK, dict(FIX_TV, id="1:12"), dict(TOILET, id="5:51", action="object Unclog Toilet")])
+check("vise pokvarenih: imena, bez opasne popravke TV-a", g.notes,
+      ["The house is a mess: the sink and the toilet are broken." + SUFFIX])
+check("nema nereda: nema napomene", (lead.house_mess(HOME), lead.guard(state(), HOME).notes), ({}, []))
+check("hire i replace sami nisu nered", lead.house_mess([HIRE_SINK, REPLACE_SINK]), {})
+
+print("\n== nered: koliko dugo ==")
+since = rules.game_minutes(state())          # 14:05, dan 2
+g = lead.guard(state(time=["16:50", 2]), HOME + DISHES[:1], since)
+check("manje od 180 min: bez sati", g.notes[0].endswith("chat notices."), True)
+g = lead.guard(state(time=["17:05", 2]), HOME + DISHES[:1], since)
+check("tacno 180 min: 3 sata", g.notes[0].endswith("chat notices. It has been like this for 3 hours."), True)
+g = lead.guard(state(time=["19:30", 2]), HOME + DISHES[:1], since)
+check("5 sati i 25 min: 5 sati", g.notes[0].endswith("It has been like this for 5 hours."), True)
+check("bez brojaca: bez sati", lead.guard(state(time=["23:30", 2]), HOME + DISHES[:1]).notes[0].endswith("chat notices."), True)
+
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+check("pocetno: nema brojaca", brain.mess_since, None)
+brain._track_mess(HOME + DISHES[:2], since)
+brain._track_mess(HOME + DISHES[:1], since + 100)
+check("brojac se pamti od prvog puta", brain.mess_since, since)
+moment = brain._moment(state(time=["17:30", 2], options=HOME + DISHES[:1]), ["sim-stand"], [], False, 1000.0)
+check("_moment: 3 sata u napomeni", [n for n in moment.notes if "house is a mess" in n][0].endswith("for 3 hours."), True)
+brain._track_mess(HOME, since + 200)
+check("cisto: brojac se brise", brain.mess_since, None)
+brain._track_mess(HOME + [PUDDLE], since + 300)
+check("novi nered: brojac krece iz pocetka", brain.mess_since, since + 300)
+brain.pending = {"batch": 0, "at": 1000.0}      # zadato, ceka potvrdu: decide() ne pita LUMI
+brain.decide(state(time=["15:00", 2], options=HOME))
+check("decide() sa cistom listom brise brojac", brain.mess_since, None)
+brain.decide(state(time=["15:10", 2], options=HOME + [PUDDLE]))
+check("decide() sa baro pokrece brojac", brain.mess_since, rules.game_minutes(state(time=["15:10", 2])))
+
+print("\n== nered: bez duplikata sa 'is broken' ==")
+mixed = [o for o in HOME if o is not SHOWER] + [FIX_SHOWER, FIX_SINK] + DISHES[:2]
+g = lead.guard(state(needs={"hygiene": 5}), mixed)
+check("tus ima svoju napomenu", [n for n in g.notes if "shower" in n.lower()],
+      ["The shower or bath is broken. 'Repair' fixes it; until then it cannot be used."])
+check("a nered ne pominje tus", [n for n in g.notes if n.startswith("The house is a mess")],
+      ["The house is a mess: the sink is broken and 2 dirty dishes are lying around." + SUFFIX])
+only_shower = [o for o in HOME if o is not SHOWER] + [FIX_SHOWER]
+g = lead.guard(state(), only_shower)
+check("samo tus pokvaren: samo stara napomena", g.notes,
+      ["The shower or bath is broken. 'Repair' fixes it; until then it cannot be used."])
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+brain._track_mess(only_shower, since)
+check("samo tus pokvaren: brojac nereda se ne pokrece", brain.mess_since, None)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
