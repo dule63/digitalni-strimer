@@ -138,7 +138,7 @@ log_dir = Path(tempfile.mkdtemp(prefix="lumi-turns-"))
 
 print("\n== slobodan Sim: LUMI kaze, pa zada dve radnje ==")
 brain, fake = make(log_dir)
-fake.say, fake.steps = "Right, breakfast, then a shower.", [2, 3]
+fake.say, fake.steps = "Right, a shower, then breakfast.", [3, 2]
 (command, want, msgs), (command2, want2, msgs2) = turn(brain, state())
 check("prvo stanje: pita, jos nista ne salje", (command, want, msgs, len(fake.calls)), (None, True, [], 1))
 system = fake.calls[0]["system"]
@@ -149,41 +149,45 @@ check("model i razmisljanje", (fake.calls[0]["model"], fake.calls[0]["thinking"]
 check("format odgovora", fake.calls[0]["output_format"].__name__, "LumiTurn")
 check("zasto je na potezu", "Why you are up: Andrew is free: nothing running, nothing queued." in fake.prompt, True)
 check("recenica pa radnje, u ispisu tim redom", msgs2, [
-    'LUMI: "Breakfast, then a shower."',
-    "  -> 1. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01)",
-    "  -> 2. shower TakeShower (ShowerSC1x1 01)"])
+    'LUMI: "A shower, then breakfast."',
+    "  -> 1. shower TakeShower (ShowerSC1x1 01)",
+    "  -> 2. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01)"])
 check("dve radnje redom, bez prekidanja (bio je slobodan)", [(a["id"], a["interrupt"]) for a in command2["actions"]],
-      [("2:20:0", False), ("3:30", False)])
+      [("3:30", False), ("2:20:0", False)])
 check("razlog uz prvu je njena recenica", [a["reason"] for a in command2["actions"]],
-      ["LUMI: Breakfast, then a shower.", "LUMI: sledeci korak"])
-check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], command2["action"]["id"]), (1, "2:20:0"))
+      ["LUMI: A shower, then breakfast.", "LUMI: sledeci korak"])
+check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], command2["action"]["id"]), (1, "3:30"))
 entry = json.loads(next(log_dir.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
 check("potez u logu", (entry["kind"], entry["say"], entry["steps"], len(entry["did"]), entry["tokens"]),
-      ("free", "Breakfast, then a shower.", [2, 3], 2, [2000, 30, 1500, 0]))
+      ("free", "A shower, then breakfast.", [3, 2], 2, [2000, 30, 1500, 0]))
 
 print("\n== potvrda igre i sledeci potez ==")
 later(5)
 confirmed = state(doing=["generic consume food"], last_batch={"batch": 1, "results": [
-    {"ok": True, "result": "ok"}, {"ok": False, "result": "igra ne dozvoljava: no water"}]})
+    {"ok": False, "result": "igra ne dozvoljava: no water"}, {"ok": True, "result": "ok"}]})
 _, _, msgs = brain.decide(confirmed)
 check("jedna krenula, jednu je igra odbila", msgs, [
-    "  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01): krenulo",
-    "  -> shower TakeShower (ShowerSC1x1 01): igra odbila (no water)"])
+    "  -> shower TakeShower (ShowerSC1x1 01): igra odbila (no water)",
+    "  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01): krenulo"])
 check("dok jede, LUMI se ne pita", len(fake.calls), 1)
 later(15)
 fake.say, fake.steps = "Fine. Books.", [4]
 turn(brain, state())
 check("u sledecem pitanju: sta se desilo", 'What just happened:\n- "shower TakeShower (ShowerSC1x1 01)" did not start - the game refused: no water'
       in fake.prompt, True)
-check("i njen prosli potez", '- 14:05 "Breakfast, then a shower." -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01); '
-      'shower TakeShower (ShowerSC1x1 01)' in fake.prompt, True)
+check("i njen prosli potez", '- 14:05 "A shower, then breakfast." -> shower TakeShower (ShowerSC1x1 01); '
+      'fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01)' in fake.prompt, True)
 check("dogadjaj se ne ponavlja u pitanju posle toga", brain.happened, [])
 
 print("\n== brojevi iz njenog odgovora ==")
 brain, fake = make()
-fake.steps = [99, 2, 2, 1, 3, 4]
+fake.steps = [99, 3, 3, 1, 2, 4]
 _, (command, _, _) = turn(brain, state())
-check("nepostojeci i ponovljeni se preskacu, najvise tri", [a["id"] for a in command["actions"]], ["2:20:0", "1:10", "3:30"])
+check("nepostojeci i ponovljeni se preskacu, najvise tri", [a["id"] for a in command["actions"]], ["3:30", "1:10", "2:20:0"])
+brain, fake = make()
+fake.say, fake.steps = "Cereal, then mail, then bills.", [2, 1, 3]
+_, (command, _, _) = turn(brain, state())
+check("posle jela nista ne ide u isti red (sledeca radnja prekine jelo)", [a["id"] for a in command["actions"]], ["2:20:0"])
 brain, fake = make()
 fake.say, fake.steps = "", [1]
 _, (command, _, msgs) = turn(brain, state())
@@ -363,7 +367,7 @@ print("\n== kuvanje propalo kod pulta, a LUMI je posle zadala TV (proba u igri 2
 brain, fake = make()
 fake.say, fake.steps = "BLT first, then channel surf.", [6, 1]
 _, (command, _, _) = turn(brain, state(options=OPTIONS + [COOK]))
-check("kuva, pa TV", [a["id"] for a in command["actions"]], ["2:21:0", TV["id"]])
+check("kuva, a TV ne ide posle kuvanja u isti red", [a["id"] for a in command["actions"]], ["2:21:0"])
 later(3)
 _, _, msgs = brain.decide(state(doing=WATCHING, queue=["mixer TV WatchNewsAndCooking", "fridge CreateTray"], options=None))
 check("sastojci tek na redu: nista", [m for m in msgs if "kuvanje" in m], [])
@@ -593,13 +597,13 @@ check("pauza prolazi", player.can_ask_window(NOW[0] + 31), True)
 print("\n== bot salje modu njen potez ==")
 bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
 bot.brain, fake = make()
-fake.steps = [2, 3]
+fake.steps = [3, 2]
 bot.on_state({"state": state()})
 wait(bot.brain)
 later(5)
 reply = bot.on_state({"state": state()})
 check("odgovor modu: radnje redom + lista se trazi stalno", ([a["id"] for a in reply["actions"]], reply["batch"], reply["want_options"], reply["ok"]),
-      (["2:20:0", "3:30"], 1, True, True))
+      (["3:30", "2:20:0"], 1, True, True))
 check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-5-5): svaki potez je njen - prvo kaze, pa uradi.")
 
 print("\n== bot i prozori igre ==")

@@ -121,6 +121,9 @@ def is_risky(option: dict) -> bool:
     found = _words(option)
     if is_spoiled_meal(option):
         return True
+    if "hire" in found:
+        # Majstor nema rizika od struje; vodovod Sim popravlja sam (odluka korisnika 2026-10-27).
+        return bool(found & PLUMBING_WORDS)
     return bool(found & {"repair", "upgrade", "tinker"}) and not is_plumbing_repair(option)
 
 

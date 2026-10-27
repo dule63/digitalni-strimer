@@ -311,5 +311,46 @@ brain.dish_watch, brain.dish_blocked_until = {"32": start}, None
 brain._check_dishes(state(time=["21:00", 2], options=HOME), messages)
 check("tanjir je otisao: uspelo, bez bloka", (brain.dish_watch, brain.dish_blocked_until), ({}, None))
 
+print("\n== kucni posao: majstor, popravke pre svega, zapoceto se zavrsava, jelo pa tanjir ==")
+HIRE_TV = {"id": "1:12", "action": "object Hire Repair Service", "object": "tvSurfaceLOW1x1 01", "distance": 1.8}
+check("majstor za TV da, sam popravak TV-a ne, majstor za lavabo ne (Sim ga popravlja sam)",
+      (rules.is_risky(HIRE_TV), rules.is_risky(FIX_TV), rules.is_risky(HIRE_SINK)), (False, True, True))
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+broken = HOME + [FIX_SINK, HIRE_SINK, HIRE_TV, FIX_TV]
+moment = brain._moment(state(options=broken), ["sim-stand"], [], False, 1000.0)
+check("slobodan, a nesto je pokvareno: samo popravke, mora da bira",
+      (moment.kind, sorted(ids(moment.shown)), moment.must), ("chore", ["1:12", "30:1"], True))
+check("majstor se pamti kad ga LUMI izabere", (lead.is_hire(HIRE_TV), lead.is_chore(HIRE_TV), lead.is_chore(FIX_SINK)), (True, False, True))
+brain.hired["1"] = rules.game_minutes(state())
+moment = brain._moment(state(options=broken), ["sim-stand"], [], False, 1000.0)
+check("majstor vec pozvan: ne zove se ponovo, ostaje lavabo", sorted(ids(moment.shown)), ["30:1"])
+moment = brain._moment(state(needs={"hunger": 15}, options=broken), ["sim-stand"], [], False, 1000.0)
+check("glad ispod 20: popravke ne idu pre potrebe", moment.kind != "chore", True)
+
+fixing = ["object Repair Sink"]
+check("popravlja, glad 30: ne pita se (zapoceto se zavrsava)",
+      brain._moment(state(needs={"hunger": 30}, options=broken), fixing, [], False, 1000.0), None)
+moment = brain._moment(state(needs={"hunger": 15}, options=broken), fixing, [], False, 1000.0)
+check("popravlja, glad 15: prekida posao zbog hrane",
+      (moment.kind, ids(moment.shown), moment.interrupt, moment.must), ("need", ["2:20:0"], True, True))
+check("kuva, glad 15: kuvanje se ne prekida",
+      brain._moment(state(needs={"hunger": 15}, options=broken), ["stove MakeFood Pot Staging Basic"], [], False, 1000.0), None)
+
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+brain.task = PUDDLE
+moment = brain._moment(state(options=HOME + [PUDDLE]), ["sim-stand"], [], False, 1000.0)
+check("posle potrebe: nazad na zapoceti posao", (moment.kind, ids(moment.shown), moment.key), ("chore", ["31:1"], "task"))
+moment = brain._moment(state(options=HOME), ["sim-stand"], [], False, 1000.0)
+check("posao je gotov (nema ga na spisku): slobodan izbor", (moment.kind, brain.task), ("free", None))
+
+MEAL = {"id": "40:1", "action": "generic consume food", "object": "Food MacNCheese", "distance": 1.0}
+brain.meal_step = "eat"
+moment = brain._moment(state(options=HOME + [MEAL] + DISHES[:1]), ["sim-stand"], [], False, 1000.0)
+check("skuvao: prvo pojede", (moment.kind, ids(moment.shown), moment.key), ("chore", ["40:1"], "meal-eat"))
+moment = brain._moment(state(options=HOME + DISHES[:1]), ["sim-stand"], [], False, 1000.0)
+check("pojeo: pa skloni tanjir", (moment.key, ids(moment.shown)), ("meal-clean", ["32:0"]))
+check("jelo i kuvanje su 'hrana' (posle njih nista u isti red)", (lead.is_food(SNACK), lead.is_food(SALAD), lead.is_food(TV)),
+      (True, True, False))
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
