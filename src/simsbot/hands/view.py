@@ -12,12 +12,16 @@ je x osa igre na ekranu okrenuta kao u ogledalu (mirror -1) takodje se uci.
 import math
 from dataclasses import dataclass
 
+import numpy as np
+
 from .screen import Rect
 
 Vec = tuple[float, float, float]
 
 UP: Vec = (0.0, 1.0, 0.0)
-DEFAULT_FOCAL = 1.07          # udeo visine prozora (~50 stepeni vidnog polja) - procena dok se ne nauci
+# Udeo visine prozora (~35 stepeni vidnog polja) dok se ne nauci. Izmereno na slikama promasaja iz probe
+# 2026-10-26 (poznat polozaj kamere i 5 predmeta): 1.6; ranija procena 1.07 je bila 0.67x prava i promasivala.
+DEFAULT_FOCAL = 1.6
 FOCAL_LIMITS = (0.3, 3.0)     # zizna daljina u udelima visine prozora; van toga je pogresan pogodak
 MIN_DEPTH = 0.5               # metara ispred kamere; blize ili iza - nema je na ekranu
 MIN_SIDE = 0.05               # |X/Z| ispod ovoga se zizna i ogledalo ne uce (premalo vodoravnog pomaka)
@@ -196,3 +200,151 @@ def ground_offset(pose: Pose, point, mirror: int = 1) -> tuple[float, float]:
     d = _sub(tuple(float(v) for v in point), pose.target)
     d = (d[0], 0.0, d[2])
     return _dot(d, ground_forward), mirror * _dot(d, ground_right)
+
+
+# Mapa pod -> ekran iz hovera, kad polozaja kamere nema (R2.2c, ispravka): piksel ~ A * (x, z) + b.
+FIT_MIN_METERS = 0.2          # dva hovera bliza od ovoga (po podu) ne govore nista o mapi
+FIT_MIN_PX = 10               # isto, u pikselima
+FIT_MIN_SPREAD = 0.05         # m^2: tri+ tacke skoro na pravoj - mapa se racuna samo iz poslednje dve
+FIT_LAST = 6                  # najvise ovoliko poslednjih hovera ulazi u mapu
+
+
+def ground_map(pairs, mirror: int = 1) -> tuple[np.ndarray, np.ndarray] | None:
+    """(A, b) tako da je piksel ~ A @ (x, z) + b, iz parova (piksel, tacka igre) sa hovera; None kad se ne moze.
+
+    Tri ili vise tacaka: najmanji kvadrati (pokriva i skracenje dubine). Dve: okret i razmera, a da li je
+    slika u ogledalu kaze `mirror` (+1: (x, z) -> ekran cuva smer obrtanja, kao bez ogledala).
+    """
+    rows = [((float(p[0]), float(p[1])), (float(w[0]), float(w[2]))) for p, w in pairs][-FIT_LAST:]
+    if len(rows) >= 3:
+        ground = np.array([g for _, g in rows])
+        spread = np.linalg.det(np.cov(ground.T, bias=True))
+        if spread >= FIT_MIN_SPREAD:
+            design = np.column_stack([ground, np.ones(len(rows))])
+            solution, *_ = np.linalg.lstsq(design, np.array([p for p, _ in rows]), rcond=None)
+            return solution[:2].T, solution[2]
+    if len(rows) < 2:
+        return None
+    (p0, g0), (p1, g1) = rows[-2], rows[-1]
+    gx, gz = g1[0] - g0[0], g1[1] - g0[1]
+    px, py = p1[0] - p0[0], p1[1] - p0[1]
+    norm = gx * gx + gz * gz
+    if math.sqrt(norm) < FIT_MIN_METERS or math.hypot(px, py) < FIT_MIN_PX:
+        return None
+    if mirror >= 0:       # [[a, -b], [b, a]]
+        a, b = (gx * px + gz * py) / norm, (gx * py - gz * px) / norm
+        matrix = np.array([[a, -b], [b, a]])
+    else:                 # [[a, b], [b, -a]]
+        a, b = (gx * px - gz * py) / norm, (gz * px + gx * py) / norm
+        matrix = np.array([[a, b], [b, -a]])
+    return matrix, np.array(p1) - matrix @ np.array(g1)
+
+
+def height_px(matrix: np.ndarray, meters: float) -> float:
+    """Koliko piksela nagore je `meters` visine, iz mape pod -> ekran (ground_map).
+
+    Pod se po dubini skracuje (sin nagiba kamere), a visina (cos nagiba): bocna razmera s1 i dubinska s2
+    daju visinu kao sqrt(s1^2 - s2^2). Iz samo dve tacke mapa nema skracenja, pa je to 0.
+    """
+    s1, s2 = np.linalg.svd(np.asarray(matrix, dtype=float), compute_uv=False)
+    return float(meters) * math.sqrt(max(s1 * s1 - s2 * s2, 0.0))
+
+
+PATH_TOLERANCE_PX = 6         # putanja kursora sme ovoliko da promasi pravac tacke (zaokruzivanje, mala greska poze)
+SURE_SPREAD = 1.1             # zizne tacaka jednog pokreta se slazu (max/min) - to ogledalo je pravo
+WRONG_SPREAD = 1.25           # ...a ovoliko se ne slazu za drugo ogledalo
+
+
+def _ray_hits(center, direction, path, tolerance) -> list[tuple[int, float]]:
+    """Mesta (indeks tacke putanje, t) gde putanja sece zrak center + t * direction (t >= MIN_SIDE_PX, direction jedinicni).
+
+    Presek duzi je tacan; tacka putanje bliza zraku od `tolerance` vazi kad putanja samo okrzne zrak. Od niza
+    susednih takvih tacaka ostaje ona najbliza zraku (putanja pod malim uglom je dugo blizu zraka).
+    """
+    ux, uy = direction
+    rows = []                          # (indeks, t, udaljenost od zraka)
+    for index in range(len(path)):
+        qx, qy = path[index][0] - center[0], path[index][1] - center[1]
+        along, side = qx * ux + qy * uy, ux * qy - uy * qx
+        if index:
+            px, py = path[index - 1][0] - center[0], path[index - 1][1] - center[1]
+            before = ux * py - uy * px
+            if before * side < 0:          # duz izmedju dve tacke prelazi preko pravca
+                share = before / (before - side)
+                cross = (px + share * (qx - px)) * ux + (py + share * (qy - py)) * uy
+                if cross >= MIN_SIDE_PX:       # blize sredini svaki zrak prolazi kroz putanju - ne govori nista
+                    rows.append((index, cross, 0.0))
+                    continue
+        if along >= MIN_SIDE_PX and abs(side) <= tolerance:
+            rows.append((index, along, abs(side)))
+    runs: list[list] = []              # [poslednji indeks niza, najbliza tacka (indeks, t, udaljenost)]
+    for row in rows:
+        if runs and row[0] == runs[-1][0] + 1:
+            runs[-1][0] = row[0]
+            if row[2] < runs[-1][1][2]:
+                runs[-1][1] = row
+        else:
+            runs.append([row[0], row])
+    return [(best[0], best[1]) for _, best in runs]
+
+
+def _locate_all(pose: Pose, points, path, rect: Rect, side: int, tolerance: float) -> list:
+    """Za ogledalo `side`: za svaku tacku (piksel, zizna ili None, indeks na putanji) ili None.
+
+    Tacke idu redom kako ih je igra javila, pa se traze od poslednje: poslednja je poslednji presek
+    putanje sa njenim zrakom, svaka ranija - poslednji presek pre sledece.
+    """
+    cx, cy = _center(rect)
+    low, high = FOCAL_LIMITS
+    found = [None] * len(points)
+    limit = len(path)
+    for number in range(len(points) - 1, -1, -1):
+        space = _camera_space(pose, tuple(float(v) for v in points[number]))
+        if space is None or space[2] < MIN_DEPTH:
+            continue
+        dx, dy = side * space[0] / space[2], -space[1] / space[2]
+        length = math.hypot(dx, dy)
+        if length < MIN_SIDE:          # tacka je na sredini ekrana: kursor je bio tu (zizna se ne vidi)
+            near = [i for i in range(limit) if math.hypot(path[i][0] - cx, path[i][1] - cy) <= tolerance + MIN_SIDE_PX]
+            if near:
+                found[number] = ((int(round(cx)), int(round(cy))), None, near[-1])
+                limit = near[-1] + 1
+            continue
+        hits = [(i, t) for i, t in _ray_hits((cx, cy), (dx / length, dy / length), path[:limit], tolerance)
+                if low * rect.h <= t / length <= high * rect.h]
+        if hits:
+            index, along = hits[-1]
+            found[number] = ((int(round(cx + dx / length * along)), int(round(cy + dy / length * along))),
+                             along / length, index)
+            limit = index + 1
+    return found
+
+
+def locate_on_path(pose: Pose, points, path, rect: Rect, mirror: int | None = None,
+                   tolerance: float = PATH_TOLERANCE_PX):
+    """Gde je kursor bio kad je igra javila tacke `points` (hoveri jednog pokreta, redom) pod njim.
+
+    Igra javi hover kad kursor predje na drugu stvar (ne kad stane), pa piksel tog trenutka nije kraj
+    pokreta. Za svaku ziznu tacka pada na zrak iz sredine ekrana (pravac X/Z, -Y/Z), pa je njen piksel
+    mesto gde putanja kursora (`path`, redom) sece taj zrak - odatle i zizna. Pravo ogledalo je ono za
+    koje se nadje vise tacaka i cije se zizne slazu; "sigurno" kad drugo ocigledno ne odgovara.
+
+    Vraca (nadjeno po tackama: (piksel, zizna ili None) ili None, ogledalo, sigurno) ili None.
+    """
+    if not points or not path:
+        return None
+    scored = []
+    for side in (1, -1):
+        found = _locate_all(pose, points, path, rect, side, tolerance)
+        focals = [row[1] for row in found if row is not None and row[1] is not None]
+        spread = max(focals) / min(focals) if focals else float("inf")
+        count = sum(row is not None for row in found)
+        scored.append(((count, -spread, side == (mirror or 1)), side, found, spread, count))
+    scored.sort(reverse=True)
+    (_, side, found, spread, count), (_, _, other, other_spread, other_count) = scored
+    if count == 0:
+        return None
+    cx = _center(rect)[0]
+    sideways = any(row is not None and abs(row[0][0] - cx) >= MIN_SIDE_PX for row in found)
+    sure = sideways and found != other and (other_count < count or (spread <= SURE_SPREAD and other_spread >= WRONG_SPREAD))
+    return [None if row is None else (row[0], row[1] if sure or not sideways else None) for row in found], side, sure

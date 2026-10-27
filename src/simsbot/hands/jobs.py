@@ -305,6 +305,8 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
         # R2.2c: ruke same nadju metu (izracunato mesto, strelice ako treba), bez kamere iz moda.
         job.view_tried = True
         found = pie.view_aim(job, rect)
+        if getattr(pie, "search", None):
+            record["search"] = pie.search      # poza, meta, izracunat piksel, svaki hover (za JSON neuspeha)
         if isinstance(found, Failure):
             record["view"] = found.why
             return found

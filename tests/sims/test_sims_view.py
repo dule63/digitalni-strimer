@@ -89,5 +89,40 @@ check("desno na ekranu", (round(forward, 2), round(right, 2)), (0.0, 4.0))
 forward, right = view.ground_offset(POSE, (-4, 0, 0), mirror=-1)
 check("desno u ogledalu je levo", round(right, 2), -4.0)
 
+print("\n== bez polozaja kamere: mapa pod -> ekran iz hovera ==")
+floor_points = [(0.0, 0.0, 0.0), (-2.0, 0.0, 0.5), (1.0, 0.0, 2.0), (-1.0, 0.0, -1.5)]
+for mirror in (1, -1):
+    pairs = [(view.project(POSE, point, RECT, F, mirror), point) for point in floor_points]
+    matrix, offset = view.ground_map(pairs[:2], mirror)
+    back = [tuple(int(round(v)) for v in matrix @ (point[0], point[2]) + offset) for _, point in pairs[:2]]
+    check("dve tacke (%+d): mapa ih vraca tacno" % mirror, back, [pixel for pixel, _ in pairs[:2]])
+    check("dve tacke (%+d): smer obrtanja kao ogledalo" % mirror,
+          bool(matrix[0][0] * matrix[1][1] - matrix[0][1] * matrix[1][0] > 0), mirror > 0)
+    matrix, offset = view.ground_map(pairs[:3], mirror)
+    guess = matrix @ (-1.0, -1.5) + offset
+    real = pairs[3][0]
+    check("tri tacke (%+d): cetvrta tacka poda blizu prave (perspektiva)" % mirror,
+          bool(abs(guess[0] - real[0]) < 40 and abs(guess[1] - real[1]) < 40), True)
+check("jedna tacka: nema mape", view.ground_map(pairs[:1]), None)
+check("dve iste tacke: nema mape", view.ground_map([pairs[0], pairs[0]]), None)
+matrix, _ = view.ground_map([(view.project(POSE, p, RECT, F), p) for p in floor_points[:3]], 1)
+up = view.project(POSE, (0.0, 0.0, 0.0), RECT, F)[1] - view.project(POSE, (0.0, 0.9, 0.0), RECT, F)[1]
+check("visina iz skracenja dubine (0.9 m)", abs(view.height_px(matrix, 0.9) - up) < 0.25 * up, True)
+
+print("\n== hover: gde je kursor bio na putanji ==")
+start, end = (250, 300), (1600, 500)        # putanja prolazi iznad sredine ekrana
+path = [(int(round(start[0] + (end[0] - start[0]) * i / 200)), int(round(start[1] + (end[1] - start[1]) * i / 200)))
+        for i in range(201)]
+for mirror in (1, -1):
+    marks = [40, 100, 170]         # igra javi hover kad kursor ude u nesto: na ovim tackama putanje
+    points = [view.unproject_to_height(POSE, path[i], RECT, F, mirror, 0.0) for i in marks]
+    found, side, sure = view.locate_on_path(POSE, points, path, RECT, mirror=-mirror)
+    check("ogledalo %+d se prepozna iz redosleda hovera (pamcenje kaze suprotno)" % mirror, (side, sure), (mirror, True))
+    check("pikseli hovera su tacke putanje (ne kraj pokreta)",
+          all(abs(found[k][0][0] - path[i][0]) <= 2 and abs(found[k][0][1] - path[i][1]) <= 2 for k, i in enumerate(marks)),
+          True)
+    check("i zizna iz njih", all(abs(row[1] - F) < 0.01 * F for row in found), True)
+check("tacka ispod sredine, a putanja ide iznad: nista", view.locate_on_path(POSE, [(-3.0, 0.0, -5.0)], path, RECT), None)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

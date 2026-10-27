@@ -90,6 +90,10 @@ class FakeWorld:
         self.clock = None
         self._down = {}             # strelica -> kad je pritisnuta
         self.pans = []              # (strelica, sekundi)
+        self.hover_pos = True       # hover nosi tacku sveta pod kursorom (pick.pos), kao u igri
+        self.floor_y = 0.0          # visina poda (pick.pos kad pod kursorom nema predmeta)
+        self.hover_on_change = False  # True: hover samo kad se promeni stvar pod kursorom (pick.pos = mesto ulaska)
+        self._hovered = None
 
     # ---- kamera
     def pose(self):
@@ -151,9 +155,21 @@ class FakeWorld:
         if not self.hover_enabled:
             return
         obj = self._object_at(x, y)
+        if self.hover_on_change:
+            # Kao has_choices u igri (verovatno): hover tek kad kursor predje na drugu stvar.
+            if self._hovered == (obj["id"] if obj else None) and self.events.items:
+                return
+            self._hovered = obj["id"] if obj else None
+        pick = {"type": "PICK_OBJECT", "level": obj["level"]} if obj else {"type": "PICK_FLOOR", "level": 0}
+        pose = self.pose()
+        if self.hover_pos and pose is not None:
+            # Tacka sveta pod kursorom, kao 'pick.pos' u igri: na telu predmeta ili na podu.
+            point = (self.pick_pos(obj, x, y) if obj and "pos" in obj else
+                     view.unproject_to_height(pose, (x, y), GAME, self.true_focal, self.true_mirror, self.floor_y))
+            if point is not None:
+                pick["pos"] = [round(v, 3) for v in point]
         self.events.add({"what": "hover", "target_id": obj["id"] if obj else None,
-                         "target": obj["name"] if obj else None, "interactable": bool(obj),
-                         "pick": {"type": "PICK_OBJECT", "level": obj["level"]} if obj else {"type": "PICK_FLOOR", "level": 0}})
+                         "target": obj["name"] if obj else None, "interactable": bool(obj), "pick": pick})
 
     # ---- meni
     def _event(self, obj):

@@ -81,6 +81,7 @@ class FakeMod:
         self.last_batch = None
         self.window = None      # otvoren prozor igre koji mod javlja botu ({"id": ...})
         self.over = False       # grupa je zatvorena (posle poslednjeg stanja koje je jos nosilo hands_batch)
+        self.report_camera = True   # False: igra jos nije javila kameru (stanje bez polozaja kamere)
 
     def item(self):
         return self.items[self.current] if self.current < len(self.items) else None
@@ -135,7 +136,7 @@ class FakeMod:
             state["hands_batch"] = {"batch": self.batch, "current": min(self.current, len(self.items) - 1),
                                     "items": [dict(i) for i in self.items]}
             state["pie_events"] = [e for e in self.world.events.items if e["n"] > self.pie_seen]
-            camera = self.world.camera
+            camera = self.world.camera if self.report_camera else None
             state["camera"] = {"camera": list(camera["camera"]), "target": list(camera["target"])} if camera else None
             self.over = self.last_batch is not None
         if self.window:
@@ -501,12 +502,113 @@ check("sledeci put (isto pamcenje) odmah rukama, bez kamere iz moda", (outcome.o
 
 env = make_env("view5", target=dict(FRIDGE_TARGET, pos=[1.5, 0.0, 1.0]))
 outcome = run(env)
-check("igra jos nije javila kameru: kao pre (kamera iz moda)", (outcome.ok, env.commands[0]), (True, (1, "focus")))
+check("igra jos nije javila kameru, a hover bez tacke sveta: od sredine, pa kamera iz moda",
+      (outcome.ok, env.commands[0], env.pie.search["fresh"], env.pie.search["spot"]), (True, (2, "focus"), False, [960, 600]))
 
 env = view_env("view6", fridge_pos=(-14.0, 0.0, 0.0), pan_speed=0.0)
 outcome = run(env)
 check("strelice ne pomeraju kameru: odustane od njih, drugi pokusaj preko moda", (outcome.ok, env.mod.focus_calls), (True, [2]))
 check("posle dva mrtva pritiska strelice se pamte kao neispravne", pie.ClickMemory(TMP / "view6.json").pan_works(), False)
+
+# ---------------------------------------------------------------- R2.2c ispravka: ucenje iz svakog hovera
+print("\n== R2.2c ispravka: kamera uci iz svakog hovera, ispravke ka meti ==")
+TRUE_F = 1.15 * 1200          # prava zizna laznog sveta (FakeWorld.true_focal)
+
+
+def search_steps(env):
+    """Koliko tacaka je kursor obisao trazeci metu u prvom pokusaju (1 = pogodio iz prve)."""
+    return len(env.pie.search.get("steps") or [])
+
+
+def wrong_memory(env, mirror):
+    """Pamcenje koje veruje u pogresnu ziznu (0.6x prave) i u ogledalo `mirror`."""
+    for _ in range(3):
+        env.memory.add_focal(0.6 * TRUE_F, 1200)
+        env.memory.note_mirror(mirror)
+
+
+def timed_commands(env):
+    times = []
+    original = env.events.command
+
+    def record(batch, index, attempt, do, why=None):
+        times.append((attempt, do, env.clock.now))
+        original(batch, index, attempt, do, why)
+
+    env.events.command = record
+    return times
+
+
+env = view_env("fix-ab", fridge_pos=(3.0, 0.0, 2.0), true_mirror=-1)
+wrong_memory(env, 1)
+outcome = run(env)
+check("(a) pogresna zizna (0.6x) i pogresno ogledalo: rukama u prvom pokusaju, bez kamere iz moda",
+      (outcome.ok, env.commands, env.mod.focus_calls, env.world.selected), (True, [(1, "clicking")], [], [11]))
+check("(a) prva tacka promasi, posle najvise 3 ispravke hover javi metu", 2 <= search_steps(env) <= 1 + pie.VIEW_CORRECTIONS, True)
+check("(a) ispravke idu kroz Hands.move_to (pokret se vidi u tragu)", any("ispravka" in line for line in env.pie.trail), True)
+for spot in ((-2.5, 0.0, 3.0), (2.0, 0.0, -1.5), (-3.0, 0.0, -1.0), (4.0, 0.0, 3.5)):
+    env = view_env("fix-ab", fridge_pos=spot, true_mirror=-1)
+    outcome = run(env)
+    check("(b) radnja na %s: rukama u prvom pokusaju" % (spot,), (outcome.ok, env.commands), (True, [(1, "clicking")]))
+learned = pie.ClickMemory(TMP / "fix-ab.json")
+check("(b) posle nekoliko radnji pamcenje zna pravu ziznu (1.15 visine)", abs(learned.focal(1200) - TRUE_F) < 0.02 * TRUE_F, True)
+check("(b) i da je slika u ogledalu", learned.mirror(), -1)
+env = view_env("fix-ab", fridge_pos=(-1.0, 0.0, 2.5), true_mirror=-1)
+outcome = run(env)
+check("(b) naucen model: pogodi iz prve", (outcome.ok, search_steps(env)), (True, 1))
+
+for number, spot in enumerate(((3.0, 0.0, 2.0), (-2.5, 0.0, 3.0), (-1.0, 0.0, 2.5))):
+    env = view_env("fix-e", fridge_pos=spot, true_mirror=-1, hover_on_change=True)     # isto pamcenje
+    if number == 0:
+        wrong_memory(env, 1)
+    outcome = run(env)
+    check("(e) igra javlja hover samo pri prelasku (tacka = mesto ulaska, ne kraj pokreta), meta %s: rukama" % (spot,),
+          (outcome.ok, env.commands, search_steps(env) <= 1 + pie.VIEW_CORRECTIONS), (True, [(1, "clicking")], True))
+check("(e) i tada nauci ogledalo", env.memory.mirror(), -1)
+
+env = view_env("fix-c", fridge_pos=(3.0, 0.0, 2.0), hover_pos=False)
+wrong_memory(env, 1)
+before = list(env.memory._data["view"]["focal"])
+outcome = run(env)
+check("(c) hover bez pick.pos: nista ne puca, drugi pokusaj (kamera iz moda) uradi radnju",
+      (outcome.ok, env.mod.focus_calls, env.world.selected), (True, [2], [11]))
+check("(c) prvi pokusaj ne ispravlja naslepo (jedna tacka)", search_steps(env), 1)
+check("(c) hover bez tacke ne uci kameru (uci samo meni iz drugog pokusaja)", env.memory._data["view"]["focal"][:3], before)
+
+env = view_env("fix-d", fridge_pos=(3.0, 0.0, 2.0), refuse_select=True)
+wrong_memory(env, 1)
+outcome = run(env)
+info = json.loads((env.out / "7-0.json").read_text(encoding="utf-8"))
+search = info["tries"][0].get("search") or {}
+check("(d) JSON promasaja: poza kamere, polozaj mete i izracunati piksel prvog pokusaja",
+      (search.get("pose"), search.get("pos"), len(search.get("spot") or [])), (CAMERA, [3.0, 0.0, 2.0], 2))
+hover_rows = search.get("hovers") or []
+check("(d) i za svaki hover: piksel, pick.type, pick.pos, target_id",
+      bool(hover_rows) and all(set(row) >= {"at", "type", "pos", "target_id"} for row in hover_rows), True)
+check("(d) poslednji hover je meta, sa tackom na njoj", (hover_rows[-1]["target_id"], len(hover_rows[-1]["pos"])), (101, 3))
+
+env = view_env("fix-nocam", fridge_pos=(2.5, 0.0, 1.5))
+env.mod.report_camera = False
+env.mod.feed()
+outcome = run(env)
+check("stanje bez polozaja kamere: od sredine ekrana, ispravke iz hovera, rukama u prvom pokusaju",
+      (outcome.ok, env.commands, env.mod.focus_calls, env.pie.search["fresh"], env.pie.search["spot"]),
+      (True, [(1, "clicking")], [], False, [960, 600]))
+
+env = view_env("fix-time", fridge_pos=(3.0, 0.0, 2.0))
+env.world.objects[0]["size"] = (3, 3)        # meta se hoverom tesko nalazi
+times = timed_commands(env)
+began = env.clock.now
+env.job.give_up_at = began + 8.0
+run(env)
+focus_at = next((t for attempt, do, t in times if do == "focus"), None)
+check("rok 8 s: trazenje staje kad drugom pokusaju ostaje tek koliko mu treba, drugi (kamera iz moda) krece odmah",
+      (any("isteklo vreme" in line for line in env.pie.trail),
+       focus_at is not None and focus_at - began <= pie.FIRST_TRY_MIN_SECONDS + 1.5), (True, True))
+env = view_env("fix-time2", fridge_pos=(3.0, 0.0, 2.0))
+env.world.objects[0]["size"] = (3, 3)
+run(env)
+check("rok 13 s: prvo trazenje ne traje duze od ~6 s", env.pie.search["seconds"] <= pie.FIRST_TRY_SECONDS + 1.5, True)
 
 # ---------------------------------------------------------------- ActionLead
 print("\n== ActionLead.mark ==")

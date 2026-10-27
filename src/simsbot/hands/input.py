@@ -230,6 +230,8 @@ class Hands:
         self._player_since = 0.0                        # od kada kursor miruje
         # Zove se sa True kad pauza pocne i sa False kad se zavrsi.
         self.on_player: Callable[[bool], None] | None = None
+        # Kad nije None, svaka tacka kroz koju kursor prodje dodaje se ovde (ruke traze gde je igra javila hover).
+        self.trace: list[tuple[int, int]] | None = None
 
     def ready(self) -> str | None:
         """None = ruke smeju da rade; inace razlog zasto ne."""
@@ -343,6 +345,8 @@ class Hands:
                 px, py = self._clamp(px, py)
             self.backend.move(px, py)
             self._at = (px, py)
+            if self.trace is not None:
+                self.trace.append((px, py))
 
     def move_to(self, x: int, y: int, slowness: float = 1.0, overshoot: bool = True) -> None:
         if self.bounds is not None and not self.bounds.contains(x, y):

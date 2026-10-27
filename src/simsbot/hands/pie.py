@@ -20,6 +20,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import numpy as np
+
 from . import screen, view, windows
 from .world_probe import (FRAME_EVERY_SECONDS, GAME_MENU_WORDS, HOVER_EDGE_PX, MOVE_MIN_DIFF, frame_diff,
                           menu_labels, submenu_labels)
@@ -65,14 +67,24 @@ VIEW_SAMPLES = 9
 PAN_SPEED_LIMITS = (0.2, 100.0)   # m/s; van toga je pogresno merenje
 PAN_DEAD_LIMIT = 2                # toliko pritisaka zaredom bez pomeranja kamere = strelice ne rade
 PAN_RETRY_AFTER = 10              # strelice koje "ne rade" se ipak probaju jednom posle ovoliko preskocenih poslova
-# Trazenje predmeta na ekranu (R2.2c): tacke oko izracunatog mesta - blize i dalje od sredine ekrana
-# (pogresna zizna) i malo nagore (pogresna visina klika).
-VIEW_RADIAL = (0.88, 1.12)
-VIEW_UP_PX = 35
+# Trazenje predmeta na ekranu (R2.2c, ispravka posle probe 2026-10-26): kursor ode na izracunato mesto; svaki
+# hover javlja tacku sveta pod kursorom, pa se iz nje i polozaja mete racuna kratka ispravka ka meti.
+VIEW_CORRECTIONS = 3              # najvise ispravki posle prvog pokreta
+VIEW_UP_PX = 35                   # model kaze "tu je", a hover nije meta: jos malo nagore (telo predmeta)
+VIEW_MIN_STEP_PX = 8              # ispravka kraca od ovoga = model misli da je kursor vec na meti
+VIEW_PROBE_PX = 160               # bez polozaja kamere: jedan pokret u stranu da se vidi kako pod ide po ekranu
+VIEW_FLOOR_METERS = 0.3           # bez polozaja kamere: hover je "na podu" ako je ovoliko blizu poda mete
+FIRST_TRY_SECONDS = 6.0           # cilj: prvi pokusaj (strelice + trazenje) ne traje duze od ovoga
+SECOND_TRY_SECONDS = 6.0          # toliko treba drugom pokusaju (kamera iz moda, smirivanje, hover, meni, izbor)
+FIRST_TRY_MIN_SECONDS = 2.0       # i kad rok ne ostavlja mesta drugom pokusaju, prvi dobija bar ovoliko
+VIEW_LOCATE_LAST = 6              # ovoliko poslednjih hovera pokreta trazi se na putanji (redosled bira ogledalo)
+VIEW_HOVERS_LOGGED = 3            # u JSON-u neuspeha: poslednji hoveri svakog pokreta
+FOCUS_NEAR_METERS = 1.5           # drugi pokusaj uci iz hovera tek kad stanje javi kameru na meti (ne staru)
 PAN_PULSES = 4                    # najvise pritisaka strelica po pokusaju
 PAN_FIRST_SECONDS = 0.25          # prvi pritisak dok se brzina kamere ne zna (meri se)
 PAN_SECONDS = (0.12, 0.9)         # najkraci i najduzi pritisak
 PAN_SETTLE_SECONDS = 0.35         # posle pritiska: kamera stane, igra javi nov polozaj
+PAN_POSE_WAIT_SECONDS = 0.6       # posle toga jos najvise ovoliko ceka nov polozaj (inace: zastareo/ne pomera se)
 PAN_MIN_MOVE = 0.05               # metara; manje = kamera se nije pomerila
 PAN_KEYS = {("forward", 1): "up", ("forward", -1): "down", ("right", 1): "right", ("right", -1): "left"}
 
@@ -390,6 +402,15 @@ def find_label(view, wanted: str, expected, strings_fallback=None) -> screen.Mat
 
 
 # ---------------------------------------------------------------- ruke na kruznom meniju
+def _pick_pos(event: dict) -> tuple[float, float, float] | None:
+    """Tacka sveta pod kursorom iz hover/menu dogadjaja ('pick.pos'), ili None."""
+    try:
+        pos = tuple(float(v) for v in ((event.get("pick") or {}).get("pos") or ()))
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return pos if len(pos) == 3 else None
+
+
 @dataclass
 class Failure:
     """Zasto korak nije uspeo i da li ima smisla pokusati ponovo (retry) kod drugog pomaka."""
@@ -421,6 +442,8 @@ class PieHands:
         self._click: tuple[int, int] | None = None
         self._texts: list[str] = []          # natpisi menija koji je (verovatno) na ekranu
         self.trail: list[str] = []           # sta se desilo, za sliku neuspeha
+        self.search: dict = {}               # prvi pokusaj: poza, meta, tacke i hoveri (za JSON neuspeha)
+        self._stale: view.Pose | None = None  # poza koja se nije promenila posle strelica (zastarela)
 
     # ------------------------------------------------------------ pomocno
     def _note(self, text: str) -> None:
@@ -465,9 +488,17 @@ class PieHands:
         return rect if rect is not None else self.eyes.look(1).rect
 
     # ------------------------------------------------------------ kamera i ekran (R2.2b/c)
-    def _pose(self) -> view.Pose | None:
+    def _raw_pose(self) -> view.Pose | None:
         camera = getattr(self.events, "camera", None)
         return view.Pose.from_state(camera()) if camera is not None else None
+
+    def _pose(self) -> view.Pose | None:
+        """Polozaj kamere iz stanja; None i kad je zastareo (strelice su pritisnute, a igra nije javila nov)."""
+        pose = self._raw_pose()
+        if pose is not None and pose == self._stale:
+            return None
+        self._stale = None
+        return pose
 
     def _target_pos(self, job) -> tuple[float, float, float] | None:
         """Polozaj mete iz najnovijeg stanja moda (Sim hoda), inace iz posla."""
@@ -480,8 +511,10 @@ class PieHands:
         return pos if len(pos) == 3 else None
 
     def can_view(self, job) -> bool:
-        """Ima li sve sto treba da ruke same nadju metu: polozaj kamere i polozaj mete."""
-        return self._pose() is not None and self._target_pos(job) is not None
+        """Mogu li ruke same da nadju metu: polozaj mete, i polozaj kamere ili hover (tada se krece od sredine)."""
+        if self._target_pos(job) is None:
+            return False
+        return self._pose() is not None or self.memory.hover_works() is not False
 
     def _project(self, job, rect, pose) -> tuple[int, int] | None:
         pos = self._target_pos(job)
@@ -491,55 +524,206 @@ class PieHands:
         return view.project(pose, point, rect, self.memory.focal(rect.h), self.memory.mirror() or 1)
 
     def view_aim(self, job, rect) -> tuple[int, int, str] | Failure:
-        """Prvi pokusaj bez kamere iz moda: (x, y, how) gde kliknuti, ili Failure (drugi pokusaj ide preko moda)."""
+        """Prvi pokusaj bez kamere iz moda: (x, y, how) gde kliknuti, ili Failure (drugi pokusaj ide preko moda).
+
+        Kursor ode na izracunato mesto (bez polozaja kamere: na sredinu ekrana); dok hover nije meta, iz tacke
+        sveta pod kursorom i polozaja mete racuna se kratka ispravka (najvise VIEW_CORRECTIONS).
+        """
         self._rect = rect
         self.hands.bounds = rect
         self.trail = []
+        began = self.now()
+        until = min(began + FIRST_TRY_SECONDS, max(job.give_up_at - SECOND_TRY_SECONDS, began + FIRST_TRY_MIN_SECONDS))
         pose = self._pose()
-        spot = self._project(job, rect, pose)
-        if spot is None or not view.in_safe(rect, *spot):
-            moved = self.pan_to(job, rect)
-            if isinstance(moved, Failure):
-                return moved
-            pose = self._pose()
+        pos = self._target_pos(job)
+        aim = view.lifted(pos, self.memory.lift(job.target.get("type") or ""))     # telo mete, ne pod
+        camera = getattr(self.events, "camera", None)
+        self.search = {"pose": dict(camera() or {}) if camera is not None else None, "fresh": pose is not None,
+                       "pos": list(pos), "focal": round(self.memory.focal(rect.h), 1), "mirror": self.memory.mirror(),
+                       "spot": None, "steps": [], "hovers": []}
+        if pose is not None:
             spot = self._project(job, rect, pose)
             if spot is None or not view.in_safe(rect, *spot):
-                self._note("meta nije na ekranu ni posle strelica")
-                return Failure("meta nije na ekranu")
-            wait_still(self.grab, rect, self.sleep, self.now)
-        x0, y0 = spot
-        cx, cy = rect.x + rect.w / 2.0, rect.y + rect.h / 2.0
-        mirrored = (2 * cx - x0, y0) if self.memory.mirror() is None else None
-        points = []
-        candidates = [(x0, y0)] + ([mirrored] if mirrored else []) \
-            + [(cx + (x0 - cx) * k, cy + (y0 - cy) * k) for k in VIEW_RADIAL] + [(x0, y0 - VIEW_UP_PX)]
-        for x, y in candidates:
-            point = (int(round(x)), int(round(y)))
-            if view.in_safe(rect, *point) and point not in points:
-                points.append(point)
+                moved = self.pan_to(job, rect, until)
+                pose = self._pose()
+                if isinstance(moved, Failure) and (pose is not None or not moved.retry):
+                    return moved
+                if pose is None:
+                    self._note("igra nije javila nov polozaj kamere posle strelica - trazim od sredine ekrana")
+                    spot = None
+                else:
+                    spot = self._project(job, rect, pose)
+                    if spot is None or not view.in_safe(rect, *spot):
+                        self._note("meta nije na ekranu ni posle strelica")
+                        return Failure("meta nije na ekranu")
+                wait_still(self.grab, rect, self.sleep, self.now)
+        else:
+            spot = None
+            self._note("nema polozaja kamere - trazim od sredine ekrana")
+        if spot is None:
+            spot = (int(rect.x + rect.w // 2), int(rect.y + rect.h // 2))
+        self.search["spot"] = list(spot)
         deadline = getattr(job, "give_up_at", None)
         hurry = deadline is not None and deadline - self.now() < HOVER_MIN_REMAINING
         if self.memory.hover_works() is False or hurry:
-            return x0, y0, "guess"
-        seen = False
-        for number, (x, y) in enumerate(points[:HOVER_POINTS]):
+            if pose is None:
+                return Failure("nema polozaja kamere ni hovera")
+            return spot[0], spot[1], "guess"
+        found = self._search(job, rect, pose, (pos, aim), spot, until)
+        self.search["seconds"] = round(self.now() - began, 2)
+        return found
+
+    def _search(self, job, rect, pose, target, spot, until) -> tuple[int, int, str] | Failure:
+        """Kursor na `spot`, pa ispravke iz hovera dok hover ne javi metu (najvise VIEW_CORRECTIONS).
+
+        target: (polozaj mete na podu, tacka na telu mete). Par (piksel, tacka) iz hovera: sa polozajem kamere
+        piksel je mesto na putanji kursora gde je igra javila hover (view.locate_on_path); bez njega - kraj pokreta.
+        """
+        floor, aim = target
+        pairs: list[tuple] = []      # (piksel, tacka igre, ogledalo ili None, zizna ili None, korak)
+        seen, nudged = False, False
+        visited: list[tuple[int, int]] = []
+        x, y = spot
+        for step in range(VIEW_CORRECTIONS + 1):
+            if step > 0 and self.now() >= until:
+                self._note("prvi pokusaj: isteklo vreme za trazenje (%d ispravki)" % (step - 1))
+                break
             n0 = self.events.last_n()
-            self.hands.move_to(x, y, overshoot=number == 0)
+            before = self._pose() if pose is not None else None
+            path = self._move_traced(x, y, overshoot=step == 0)
             self.sleep(HOVER_WAIT_SECONDS)
+            visited.append((x, y))
             hovers = self.events.since(n0, "hover")
             seen = seen or bool(hovers)
+            self.search["steps"].append({"at": [x, y], "hovers": len(hovers)})
+            for hover in hovers[-VIEW_HOVERS_LOGGED:]:
+                pick = hover.get("pick") or {}
+                self.search["hovers"].append({"at": [x, y], "step": step, "type": pick.get("type"),
+                                              "pos": pick.get("pos"), "target_id": hover.get("target_id")})
             if hovers and hovers[-1].get("target_id") == job.target.get("id"):
                 self.memory.hover_seen(True)
-                if mirrored is not None and (x, y) == (int(round(mirrored[0])), int(round(mirrored[1]))) and abs(x0 - cx) >= view.MIN_SIDE_PX:
-                    self._note("meta je na drugoj strani ekrana - slika igre je u ogledalu")
-                    self.memory.note_mirror(-1)
+                if step:
+                    self._note("meta nadjena posle %d ispravki (%d, %d)" % (step, x, y))
                 return x, y, "hover"
+            touched = [_pick_pos(h) for h in hovers if h.get("target_id") == job.target.get("id")]
+            touched = [t for t in touched if t is not None]
+            if touched:
+                # Kursor je presao preko mete; ta tacka je na ivici mete (tu je usao), pa cilj ide pola puta ka njoj.
+                aim = tuple((a + b) / 2.0 for a, b in zip(aim, touched[-1]))
+            picked = _pick_pos(hovers[-1]) if hovers else None
+            if pose is not None:
+                after = self._pose()
+                pose = after or pose
+                if picked is not None and after is not None and after == before:
+                    found = self.learn_from_hover(after, hovers, path, rect)
+                    if found is not None:
+                        pairs.append(found + (step,))
+                        self.search["hovers"][-1]["hit"] = list(found[0])
+            elif picked is not None:
+                pairs.append(((x, y), picked, None, None, step))
+            if step == VIEW_CORRECTIONS:
+                break
+            fresh = bool(pairs) and pairs[-1][4] == step
+            nxt = self._correct(rect, pose, pairs, (floor, aim), (x, y), fresh)
+            if nxt is None:
+                break
+            if any(math.hypot(nxt[0] - a, nxt[1] - b) < VIEW_MIN_STEP_PX for a, b in visited):
+                if nudged or (hovers and not fresh):
+                    break                 # nista novo (hover bez tacke sveta): ista tacka bi dala isti hover
+                nudged, nxt = True, (x, y - VIEW_UP_PX)
+            nxt = (int(round(nxt[0])), int(round(nxt[1])))
+            if not view.in_safe(rect, *nxt):
+                self._note("ispravka vodi van sigurnog dela ekrana (%d, %d)" % nxt)
+                break
+            self._note("ispravka %d: (%d, %d) -> (%d, %d)" % (step + 1, x, y, nxt[0], nxt[1]))
+            x, y = nxt
         self.memory.hover_seen(seen)
-        self._note("meta nije pod kursorom ni na jednoj od %d tacaka oko (%d, %d)" % (min(len(points), HOVER_POINTS), x0, y0))
+        self._note("meta nije pod kursorom posle %d tacaka od (%d, %d)" % (len(self.search["steps"]), spot[0], spot[1]))
         return Failure("meta nije nadjena na ekranu")
 
-    def pan_to(self, job, rect) -> bool | Failure:
-        """Strelicama (kratki pritisci, kao igrac) dovede metu u sigurni deo ekrana. True ili Failure."""
+    def _move_traced(self, x: int, y: int, overshoot: bool) -> list[tuple[int, int]]:
+        """Kursor do (x, y) kroz Hands.move_to; vraca sve tacke kroz koje je prosao (od polaska)."""
+        path = [tuple(self.hands.backend.cursor())]
+        self.hands.trace = path
+        try:
+            self.hands.move_to(x, y, overshoot=overshoot)
+        finally:
+            self.hands.trace = None
+        return path
+
+    def _local_model(self, rect, pairs) -> tuple[float, int]:
+        """Zizna i ogledalo za ovaj pokusaj: iz hovera ovog pokusaja (poslednje ogledalo, srednja zizna), inace pamcenje."""
+        mirrors = [pair[2] for pair in pairs if pair[2] is not None]
+        focals = [pair[3] for pair in pairs if pair[3] is not None]
+        return (statistics.median(focals) if focals else self.memory.focal(rect.h),
+                mirrors[-1] if mirrors else self.memory.mirror() or 1)
+
+    def _correct(self, rect, pose, pairs, target, here, fresh) -> tuple[float, float] | None:
+        """Sledeca tacka kursora ka meti, ili None kad nema iz cega da se racuna.
+
+        target: (polozaj mete na podu, tacka na telu mete); fresh: poslednji par je iz ovog pokreta. Sa
+        polozajem kamere: pomak = projekcija mete minus projekcija tacke iz hovera, od piksela tog hovera
+        (zizna i ogledalo iz hovera ovog pokusaja). Bez njega: mapa pod -> ekran iz hovera na podu
+        (view.ground_map); dok nje nema - pokret u stranu da se vidi kako pod ide po ekranu.
+        """
+        floor, aim = target
+        if pose is not None:
+            focal, mirror = self._local_model(rect, pairs)
+            goal = view.project(pose, aim, rect, focal, mirror)
+            if goal is None:
+                return None
+            if not fresh:
+                return goal                       # nema novog hovera: kuda model kaze
+            start = view.project(pose, pairs[-1][1], rect, focal, mirror)
+            if start is None:
+                return goal
+            base = pairs[-1][0]
+            return base[0] + goal[0] - start[0], base[1] + goal[1] - start[1]
+        level = [(pair[0], pair[1]) for pair in pairs if abs(pair[1][1] - floor[1]) <= VIEW_FLOOR_METERS]
+        fit = view.ground_map(level, self.memory.mirror() or 1)
+        if fit is None:
+            if not fresh:
+                return None
+            for dx, dy in ((VIEW_PROBE_PX, 0), (0, VIEW_PROBE_PX), (-VIEW_PROBE_PX, 0), (0, -VIEW_PROBE_PX)):
+                probe = (here[0] + dx, here[1] + dy)
+                if view.in_safe(rect, *probe):
+                    self._note("bez polozaja kamere: pokret u stranu da se vidi kako pod ide po ekranu")
+                    return probe
+            return None
+        matrix, offset = fit
+        goal = matrix @ (floor[0], floor[2]) + offset
+        if fresh and level[-1][0] == here:
+            point = level[-1][1]
+            goal = np.array(here, dtype=float) + matrix @ (floor[0] - point[0], floor[2] - point[2])
+        return float(goal[0]), float(goal[1]) - view.height_px(matrix, aim[1] - floor[1])
+
+    def learn_from_hover(self, pose, hovers, path, rect) -> tuple[tuple[int, int], tuple, int, float | None] | None:
+        """Hoveri jednog pokreta javljaju tacke sveta pod kursorom: gde su bile na putanji (view.locate_on_path)
+        uci ogledalo i ziznu. Vraca (piksel, tacka, ogledalo, zizna) za poslednji hover, ili None.
+        """
+        rows = [(hover, _pick_pos(hover)) for hover in hovers[-VIEW_LOCATE_LAST:]]
+        rows = [(hover, point) for hover, point in rows if point is not None]
+        if not rows or rows[-1][0] is not hovers[-1]:
+            return None
+        located = view.locate_on_path(pose, [point for _, point in rows], path, rect, self.memory.mirror())
+        if located is None:
+            return None
+        found, mirror, sure = located
+        if sure:
+            self.memory.note_mirror(mirror)
+        focals = [row[1] for row in found if row is not None and row[1] is not None]
+        if focals:
+            self.memory.add_focal(statistics.median(focals), rect.h)
+        if found[-1] is None:
+            return None
+        return found[-1][0], rows[-1][1], mirror, found[-1][1]
+
+    def pan_to(self, job, rect, until: float | None = None) -> bool | Failure:
+        """Strelicama (kratki pritisci, kao igrac) dovede metu u sigurni deo ekrana. True ili Failure.
+
+        until: posle ovoga se ne pritiska (rok prvog pokusaja). Ako se polozaj kamere posle pritiska
+        nije nimalo promenio, smatra se zastarelim (self._stale) dok igra ne javi drugi.
+        """
         retry = False
         if not self.memory.pan_works():
             if not self.memory.pan_retry():
@@ -547,7 +731,7 @@ class PieHands:
             retry = True
             self._note("strelice se probaju ponovo (ranije nisu pomerale kameru)")
         for pulse in range(PAN_PULSES):
-            pose = self._pose()
+            pose = self._raw_pose()
             pos = self._target_pos(job)
             if pose is None or pos is None:
                 return Failure("nema polozaja kamere")
@@ -558,6 +742,8 @@ class PieHands:
                 return Failure("strelice ne pomeraju kameru")
             if self.now() >= job.give_up_at:
                 return Failure("nema vremena", retry=False)
+            if until is not None and self.now() >= until:
+                return Failure("prvi pokusaj: isteklo vreme za strelice")
             mirror = self.memory.mirror() or 1
             forward, right = view.ground_offset(pose, pos, mirror)
             axis, distance = ("forward", forward) if abs(forward) >= abs(right) else ("right", right)
@@ -568,11 +754,16 @@ class PieHands:
             self._note("kamera: %s %.2f s (meta %.1f m %s)" % (key, seconds, abs(distance), axis))
             self.hands.hold(key, seconds)
             self.sleep(PAN_SETTLE_SECONDS)
-            after = self._pose()
+            after = self._raw_pose()
+            waited_until = self.now() + PAN_POSE_WAIT_SECONDS
+            while after == pose and self.now() < waited_until:     # stanje moda stize na 0.5 s
+                self.sleep(0.05)
+                after = self._raw_pose()
             moved = 0.0
             if after is not None:
                 dx, dz = after.target[0] - pose.target[0], after.target[2] - pose.target[2]
                 moved = math.hypot(dx, dz)
+                self._stale = pose if after == pose else None   # isti polozaj posle pritiska: zastareo
             self.memory.pan_moved(moved >= PAN_MIN_MOVE)
             if moved >= PAN_MIN_MOVE:
                 self.memory.add_pan_speed(moved / seconds)
@@ -581,10 +772,19 @@ class PieHands:
                 if along * want < 0:
                     self._note("kamera je otisla na drugu stranu - smer strelica %s se okrece" % axis)
                     self.memory.flip_pan_sign(axis)
-        spot = self._project(job, rect, self._pose())
+        spot = self._project(job, rect, self._raw_pose())
         if spot is not None and view.in_comfort(rect, *spot):
             return True
         return Failure("meta nije na ekranu" if self.memory.pan_works() else "strelice ne pomeraju kameru")
+
+    def _learn_focused(self, job, hovers, path, rect) -> None:
+        """Drugi pokusaj (kamera iz moda): hover uci kameru samo kad stanje vec javlja kameru na meti."""
+        picked = _pick_pos(hovers[-1]) if hovers else None
+        pose, pos = self._pose(), self._target_pos(job)
+        if picked is None or pose is None or pos is None:
+            return
+        if math.hypot(pose.target[0] - pos[0], pose.target[2] - pos[2]) <= FOCUS_NEAR_METERS:
+            self.learn_from_hover(pose, hovers, path, rect)
 
     def learn_from_menu(self, job, menu: dict, click: tuple[int, int], rect) -> None:
         """Igra javi tacku sveta pod kursorom ('pick' u meniju): iz para piksel-tacka se uce zizna, ogledalo, visina."""
@@ -628,10 +828,11 @@ class PieHands:
             seen = False
             for x, y, dy in points[first:first + HOVER_POINTS]:
                 n0 = self.events.last_n()
-                self.hands.move_to(x, y, overshoot=False)
+                path = self._move_traced(x, y, overshoot=False)
                 self.sleep(HOVER_WAIT_SECONDS)
                 hovers = self.events.since(n0, "hover")
                 seen = seen or bool(hovers)
+                self._learn_focused(job, hovers, path, rect)
                 if hovers and hovers[-1].get("target_id") == target.get("id"):
                     self.memory.hover_seen(True)
                     return x, y, dy, "hover"
