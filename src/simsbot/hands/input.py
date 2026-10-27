@@ -24,9 +24,36 @@ FOCUS_CHECK_EVERY_STEPS = 12
 PATH_STEP_SECONDS = 0.008  # ~125 pomeraja u sekundi, kao obican mis
 # Prelet: samo za duze pokrete; kursor prodje 5-25 px iza cilja (i do 8 px u stranu),
 # zastane, pa se ispravi. Od ivice prozora igre najmanje OVERSHOOT_EDGE_PX.
+# R2.2d: prelet je redji slucaj; obicno je zamah koji stane pored cilja (dole).
 OVERSHOOT_MIN_DISTANCE = 300
-OVERSHOOT_CHANCE = 1 / 3
+OVERSHOOT_CHANCE = 1 / 5
 OVERSHOOT_EDGE_PX = 10
+# Ljudski kursor (R2.2d). Pokret do tacke klika: brz zamah koji stane malo pored cilja, pa 1-2
+# kratke, spore ispravke. "(procena)" = nije iz plana, izabrano da izgleda prirodno.
+SWING_MIN_DISTANCE = 120            # (procena) kraci pokret je jedan potez (i brzi: rok ruku je 13 s)
+SWING_REACH = (0.85, 0.97)          # zamah stane na ovom delu puta...
+SWING_ASIDE_PX = (3, 12)            # ...i ovoliko u stranu
+SWING_SHARE = 0.75                  # (procena) zamah je brz: ovoliko osnovnog vremena za njegovu duzinu
+SWING_SETTLE_SECONDS = (0.02, 0.08)  # (procena) ruka stane posle zamaha (i izmedju ispravki)
+SECOND_CORRECTION_CHANCE = 0.35     # (procena) dve ispravke umesto jedne
+SECOND_CORRECTION_MIN_PX = 8        # ostatak kraci od ovoga: uvek jedna ispravka
+CORRECTION_REACH = (0.55, 0.85)     # (procena) prva od dve ispravke prodje ovoliko ostatka puta...
+CORRECTION_ASIDE_PX = 3             # ...i najvise ovoliko u stranu
+CORRECTION_SLOWNESS = (0.6, 0.9)    # (procena) puta osnovno vreme za tu duzinu: i tako je ispravka mnogo sporija od zamaha
+CORRECTION_CURVE = 0.2              # ispravka je skoro prava (deo krivine obicnog pokreta)
+# Brzina: svaki pokret svoj tempo (puta osnovno vreme iz travel_seconds), ponekad zastoj na pola puta.
+TEMPO = (0.75, 1.4)
+MID_PAUSE_CHANCE = 1 / 6
+MID_PAUSE_SECONDS = (0.1, 0.3)
+MID_PAUSE_MIN_DISTANCE = 200        # (procena) kraci pokret ne zastaje usput
+MID_PAUSE_AT = (0.4, 0.6)           # deo pokreta gde kursor zastane
+CLICK_HESITATE_SECONDS = (0.05, 0.4)  # oklevanje pred klikom (kursor vec stoji na meti)
+# Oblik putanje: ubrzanje/usporenje i kriva se razlikuju od pokreta do pokreta, bez drhtanja
+# (nema visokofrekventnog suma: samo jedan blag talas preko celog pokreta).
+PEAK_SKEW = (0.8, 1.25)             # (procena) vreme^k: k < 1 krene brze, k > 1 duze ubrzava
+WOBBLE_SHARE = (0.01, 0.035)        # (procena) talas krive: amplituda kao deo duzine pokreta...
+WOBBLE_MAX_PX = 12                  # ...najvise ovoliko piksela
+WOBBLE_WAVES = (2, 3)               # pola-talasa preko pokreta: 1-2 promene zakrivljenosti
 # Igrac uzme mis: ruke cekaju ovoliko sekundi mira pre nego sto nastave.
 PLAYER_QUIET_SECONDS = 10.0
 # Dok se drzi taster (kamera), mis i prvi plan se proveravaju na ovoliko.
@@ -74,17 +101,30 @@ def _ease(t: float) -> float:
     return t * t * t * (10.0 - 15.0 * t + 6.0 * t * t)
 
 
+def _profile(t: float, skew: float, blend: float) -> float:
+    """Koliko je puta predjeno u trenutku t (0..1): krene i stane polako, a gde je najbrze zavisi od pokreta.
+
+    skew pomera najbrzi deo (vreme^skew), blend mesa ostriji (_ease) i blazi (smoothstep) oblik.
+    """
+    s = t ** skew
+    return blend * _ease(s) + (1.0 - blend) * s * s * (3.0 - 2.0 * s)
+
+
 def travel_seconds(distance: float, rng: random.Random) -> float:
     """Dalji cilj trazi vise vremena, ali ne srazmerno (kao kod coveka)."""
     return (0.18 + 0.09 * math.log2(1.0 + distance / 12.0)) * rng.uniform(0.85, 1.25)
 
 
 def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random,
-               slowness: float = 1.0) -> list[tuple[int, int, float]]:
+               slowness: float = 1.0, curve: float = 1.0, pause: float = 0.0) -> list[tuple[int, int, float]]:
     """Tacke (x, y, pauza pre te tacke) od start do end: blaga kriva, nejednaka brzina.
 
-    Putanja je glatka, bez drhtanja (izmena 2026-10-22 posle probe u igri).
+    Putanja je glatka, bez drhtanja (izmena 2026-10-22 posle probe u igri): kriva sa dve kontrolne
+    tacke i jednim blagim talasom (1-2 promene zakrivljenosti), brzina krene i stane polako, a gde je
+    najbrza razlikuje se od pokreta do pokreta (R2.2d).
     slowness: koliko puta sporije od obicnog pokreta (2.0 = dvaput duze).
+    curve: deo obicne krivine (0 = prava linija; ispravke su skoro prave).
+    pause: sekundi zastoja usput - kursor uspori do stajanja, zastane, pa nastavi istom krivom.
     """
     sx, sy = start
     ex, ey = end
@@ -95,18 +135,34 @@ def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random,
     steps = max(6, int(duration / PATH_STEP_SECONDS))
     # Dve kontrolne tacke malo sa strane - putanja nije prava linija.
     nx, ny = -(ey - sy) / distance, (ex - sx) / distance
-    bend = min(distance * 0.18, 90.0)
+    bend = min(distance * 0.18, 90.0) * curve
     b1, b2 = rng.uniform(-bend, bend), rng.uniform(-bend, bend) * 0.6
     c1 = (sx + (ex - sx) * 0.3 + nx * b1, sy + (ey - sy) * 0.3 + ny * b1)
     c2 = (sx + (ex - sx) * 0.7 + nx * b2, sy + (ey - sy) * 0.7 + ny * b2)
+    # Blaga nepravilnost: jedan spor talas u stranu, nula na pocetku i na kraju (nije drhtanje).
+    wobble = min(distance * rng.uniform(*WOBBLE_SHARE), WOBBLE_MAX_PX) * curve * rng.choice((-1, 1))
+    waves = rng.choice(WOBBLE_WAVES)
+    skew, blend = rng.uniform(*PEAK_SKEW), rng.random()
+    # Zastoj: dva poteza istom krivom; prvi stane na delu `split` koraka (i puta), drugi krene odatle.
+    split = min(steps - 1, max(1, int(round(steps * rng.uniform(*MID_PAUSE_AT))))) if pause > 0 else 0
+
+    def progress(i: int) -> float:
+        if not split:
+            return _profile(i / steps, skew, blend)
+        share = split / steps
+        if i <= split:
+            return share * _profile(i / split, skew, blend)
+        return share + (1.0 - share) * _profile((i - split) / (steps - split), skew, blend)
+
     points = []
     for i in range(1, steps + 1):
-        t = _ease(i / steps)
+        t = progress(i)
         u = 1.0 - t
-        x = u * u * u * sx + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * ex
-        y = u * u * u * sy + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * ey
-        points.append((int(round(x)), int(round(y)), duration / steps))
-    points[-1] = (ex, ey, duration / steps)
+        side = wobble * math.sin(waves * math.pi * t)
+        x = u * u * u * sx + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t * t * t * ex + nx * side
+        y = u * u * u * sy + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t * t * t * ey + ny * side
+        points.append((int(round(x)), int(round(y)), duration / steps + (pause if split and i == split + 1 else 0.0)))
+    points[-1] = (ex, ey, points[-1][2])
     return points
 
 
@@ -330,40 +386,82 @@ class Hands:
         return self._clamp(target[0] + ux * beyond - uy * aside,
                            target[1] + uy * beyond + ux * aside, OVERSHOOT_EDGE_PX)
 
-    def _travel(self, end: tuple[int, int], slowness: float) -> None:
+    def _swing_point(self, start: tuple[int, int], target: tuple[int, int]) -> tuple[int, int]:
+        """Gde brz zamah stane: malo pre cilja (SWING_REACH puta) i malo u stranu."""
+        dx, dy = target[0] - start[0], target[1] - start[1]
+        dist = math.hypot(dx, dy)
+        ux, uy = dx / dist, dy / dist
+        reach = self.rng.uniform(*SWING_REACH)
+        aside = self.rng.uniform(*SWING_ASIDE_PX) * self.rng.choice((-1, 1))
+        return self._clamp(start[0] + dx * reach - uy * aside, start[1] + dy * reach + ux * aside, OVERSHOOT_EDGE_PX)
+
+    def _partway(self, target: tuple[int, int]) -> tuple[int, int]:
+        """Prva od dve ispravke: deo ostatka puta do cilja, malo u stranu."""
+        here = self.backend.cursor()
+        dx, dy = target[0] - here[0], target[1] - here[1]
+        dist = math.hypot(dx, dy)
+        reach = self.rng.uniform(*CORRECTION_REACH)
+        aside = self.rng.uniform(-CORRECTION_ASIDE_PX, CORRECTION_ASIDE_PX)
+        return self._clamp(here[0] + dx * reach - dy / dist * aside, here[1] + dy * reach + dx / dist * aside,
+                           OVERSHOOT_EDGE_PX)
+
+    def _travel(self, end: tuple[int, int], slowness: float, curve: float = 1.0, pause: float = 0.0) -> None:
         """Jedna putanja od trenutnog mesta kursora do end; sve tacke ostaju u bounds (ako je polazak u njima)."""
         start = self.backend.cursor()
-        path = mouse_path(start, end, self.rng, slowness=slowness)
+        path = mouse_path(start, end, self.rng, slowness=slowness, curve=curve, pause=pause)
         # Ako kursor krece spolja (van bounds), ne hvata se na ivicu u jednom koraku.
         clamp = self.bounds is None or self.bounds.contains(*start)
-        for step, (px, py, pause) in enumerate(path):
-            self.backend.sleep(pause)
+        for step, (px, py, wait) in enumerate(path):
+            self.backend.sleep(wait)
             self._check_cursor()
             if step % FOCUS_CHECK_EVERY_STEPS == 0:
                 self._check_focus()
             if clamp and step < len(path) - 1:  # krajnja tacka je tacno cilj
                 px, py = self._clamp(px, py)
+            if (px, py) == self._at and step < len(path) - 1:
+                continue   # spor deo pokreta: kursor jos nije presao ceo piksel (pravi mis tada nista ne javlja)
             self.backend.move(px, py)
             self._at = (px, py)
             if self.trace is not None:
                 self.trace.append((px, py))
 
-    def move_to(self, x: int, y: int, slowness: float = 1.0, overshoot: bool = True) -> None:
+    def move_to(self, x: int, y: int, slowness: float = 1.0, overshoot: bool = True, precise: bool = True) -> None:
+        """Kursor tacno na (x, y), kao ruka (R2.2d): svaki pokret svojim tempom, ponekad zastoj na pola puta.
+
+        precise: (x, y) je tacka klika - brz zamah stane malo pored cilja, pa 1-2 kratke, spore ispravke.
+        False (lutanje, pogled na natpis): jedan potez. overshoot: dug pokret ponekad prodje iza cilja
+        pa se vrati (redji slucaj od zamaha). Svaka tacka putanje ide kroz _travel (i u trace).
+        """
         if self.bounds is not None and not self.bounds.contains(x, y):
             raise HandsStopped("cilj (%d, %d) je van prozora igre" % (x, y))
         self._check_focus()
         self._check_cursor()
         target = (int(x), int(y))
         start = self.backend.cursor()
-        if (overshoot and math.hypot(target[0] - start[0], target[1] - start[1]) > OVERSHOOT_MIN_DISTANCE
-                and self.rng.random() < OVERSHOOT_CHANCE):
-            self._travel(self._overshoot_point(start, target), slowness)
+        distance = math.hypot(target[0] - start[0], target[1] - start[1])
+        pace = slowness * self.rng.uniform(*TEMPO)
+        pause = 0.0
+        if distance >= MID_PAUSE_MIN_DISTANCE and self.rng.random() < MID_PAUSE_CHANCE:
+            pause = self.rng.uniform(*MID_PAUSE_SECONDS)
+        if overshoot and distance > OVERSHOOT_MIN_DISTANCE and self.rng.random() < OVERSHOOT_CHANCE:
+            self._travel(self._overshoot_point(start, target), pace, pause=pause)
             self._pause(0.08, 0.20)  # ruka shvati da je prosla cilj
-        self._travel(target, slowness)
+            self._travel(target, pace * self.rng.uniform(*CORRECTION_SLOWNESS), curve=CORRECTION_CURVE)
+        elif precise and distance >= SWING_MIN_DISTANCE:
+            self._travel(self._swing_point(start, target), pace * SWING_SHARE, pause=pause)
+            here = self.backend.cursor()
+            if (math.hypot(target[0] - here[0], target[1] - here[1]) >= SECOND_CORRECTION_MIN_PX
+                    and self.rng.random() < SECOND_CORRECTION_CHANCE):
+                self._pause(*SWING_SETTLE_SECONDS)
+                self._travel(self._partway(target), pace * self.rng.uniform(*CORRECTION_SLOWNESS), curve=CORRECTION_CURVE)
+            self._pause(*SWING_SETTLE_SECONDS)
+            self._travel(target, pace * self.rng.uniform(*CORRECTION_SLOWNESS), curve=CORRECTION_CURVE)
+        else:
+            self._travel(target, pace, pause=pause)
 
     def click(self, x: int, y: int) -> None:
         self.move_to(x, y)
-        self._pause(0.06, 0.16)
+        self._pause(*CLICK_HESITATE_SECONDS)
         self._press_button()
 
     def double_click(self, x: int, y: int) -> None:

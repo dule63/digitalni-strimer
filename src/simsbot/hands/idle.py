@@ -80,7 +80,8 @@ class Idler:
         inset = _inset(area)
         saved, self.hands.bounds = self.hands.bounds, inset if inset.contains(*cursor) else area
         try:
-            self.hands.move_to(*self._wander_target(area, inset, cursor), slowness=self.rng.uniform(*SLOWNESS), overshoot=False)
+            self.hands.move_to(*self._wander_target(area, inset, cursor), slowness=self.rng.uniform(*SLOWNESS),
+                               overshoot=False, precise=False)
             self._schedule(backend.now())
         except HandsStopped:
             self._scheduled = False

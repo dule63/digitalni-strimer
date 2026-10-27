@@ -87,6 +87,9 @@ PAN_SETTLE_SECONDS = 0.35         # posle pritiska: kamera stane, igra javi nov 
 PAN_POSE_WAIT_SECONDS = 0.6       # posle toga jos najvise ovoliko ceka nov polozaj (inace: zastareo/ne pomera se)
 PAN_MIN_MOVE = 0.05               # metara; manje = kamera se nije pomerila
 PAN_KEYS = {("forward", 1): "up", ("forward", -1): "down", ("right", 1): "right", ("right", -1): "left"}
+# Klik ne ide uvek u isti piksel predmeta (R2.2d): svaka tacka koju hover proverava pomeri se malo nasumicno,
+# pa klik ide u tacku koju je hover potvrdio kao metu - nikad u nepotvrdjen pomak (bez hovera: bez pomaka).
+CLICK_SPREAD_PX = (4, 14)         # (procena) koliko daleko od izracunate tacke
 
 
 # ---------------------------------------------------------------- pamcenje
@@ -457,6 +460,12 @@ class PieHands:
         return (int(min(max(round(x), rect.x + margin), rect.x + rect.w - 1 - margin)),
                 int(min(max(round(y), rect.y + margin), rect.y + rect.h - 1 - margin)))
 
+    def _jitter(self, x: float, y: float) -> tuple[int, int]:
+        """(x, y) pomereno CLICK_SPREAD_PX u nasumicnom pravcu (uvuceno od ivice): hover ce proveriti tu tacku."""
+        rng = self.hands.rng
+        angle, radius = rng.uniform(0.0, 2.0 * math.pi), rng.uniform(*CLICK_SPREAD_PX)
+        return self._inside(x + radius * math.cos(angle), y + radius * math.sin(angle))
+
     def _blocked(self) -> str | None:
         """Razlog zasto sada ne sme klik (prozor igre, rok, mod preuzeo), ili None."""
         return self.guard() if self.guard is not None else None
@@ -582,17 +591,20 @@ class PieHands:
         floor, aim = target
         pairs: list[tuple] = []      # (piksel, tacka igre, ogledalo ili None, zizna ili None, korak)
         seen, nudged = False, False
-        visited: list[tuple[int, int]] = []
+        visited: list[tuple[int, int]] = []      # izracunate tacke (pre pomaka): ispravka na isto mesto ne pomaze
         x, y = spot
         for step in range(VIEW_CORRECTIONS + 1):
             if step > 0 and self.now() >= until:
                 self._note("prvi pokusaj: isteklo vreme za trazenje (%d ispravki)" % (step - 1))
                 break
+            visited.append((x, y))
+            jittered = self._jitter(x, y)
+            if view.in_safe(rect, *jittered):
+                x, y = jittered          # R2.2d: ne uvek isti piksel; hover posle pokreta proverava bas ovu tacku
             n0 = self.events.last_n()
             before = self._pose() if pose is not None else None
             path = self._move_traced(x, y, overshoot=step == 0)
             self.sleep(HOVER_WAIT_SECONDS)
-            visited.append((x, y))
             hovers = self.events.since(n0, "hover")
             seen = seen or bool(hovers)
             self.search["steps"].append({"at": [x, y], "hovers": len(hovers)})
@@ -827,6 +839,7 @@ class PieHands:
         if self.memory.hover_works() is not False and not hurry:
             seen = False
             for x, y, dy in points[first:first + HOVER_POINTS]:
+                x, y = self._jitter(x, y)   # R2.2d: klik (posle potvrde hoverom) ne ide uvek u isti piksel
                 n0 = self.events.last_n()
                 path = self._move_traced(x, y, overshoot=False)
                 self.sleep(HOVER_WAIT_SECONDS)
@@ -964,7 +977,7 @@ class PieHands:
     def _glance(self, x: int, y: int) -> None:
         rng = self.hands.rng
         gx, gy = self._inside(x + rng.randint(*GLANCE_DX), y + rng.randint(-GLANCE_DY, GLANCE_DY))
-        self.hands.move_to(gx, gy, overshoot=False)
+        self.hands.move_to(gx, gy, overshoot=False, precise=False)
         self.sleep(rng.uniform(*GLANCE_SECONDS))
 
     # ------------------------------------------------------------ zatvaranje

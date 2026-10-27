@@ -24,7 +24,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from simsbot.hands import screen, windows  # noqa: E402
 from simsbot.hands.idle import EDGE_MARGIN_PX, Idler  # noqa: E402
-from simsbot.hands.input import KEYS, OVERSHOOT_MIN_DISTANCE, PLAYER_QUIET_SECONDS, Hands, HandsStopped, _ease, mouse_path, travel_seconds  # noqa: E402
+from simsbot.hands.input import (KEYS, OVERSHOOT_MIN_DISTANCE, PLAYER_QUIET_SECONDS, SWING_MIN_DISTANCE, Hands,  # noqa: E402
+                                 HandsStopped, mouse_path, travel_seconds)
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
 from hands_fakes import (CHAR, GAME, RECIPES, SIZES, Clock, FakeBackend, FakeEyes, FakePicker,  # noqa: E402
                          FakeTextWindow, line, setup, text_window_image)
@@ -55,28 +56,54 @@ check("dalji cilj traje duze, ali ne srazmerno", [round(travel_seconds(d, random
       sorted(round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)))
 check("ne srazmerno", travel_seconds(1500, random.Random(3)) < 3 * travel_seconds(50, random.Random(3)), True)
 
-# bez drhtanja: putanja je tacno osnovna kriva (isti nasumici, bez ikakvog odstupanja)
-for seed in range(1, 21):
-    (sx, sy), (ex, ey) = (100, 100), (900, 600)
-    ref_rng = random.Random(seed)
-    dist = math.hypot(ex - sx, ey - sy)
-    seconds = travel_seconds(dist, ref_rng)
-    count = max(6, int(seconds / 0.008))
-    bend = min(dist * 0.18, 90.0)
-    b1, b2 = ref_rng.uniform(-bend, bend), ref_rng.uniform(-bend, bend) * 0.6
-    nx, ny = -(ey - sy) / dist, (ex - sx) / dist
-    c1 = (sx + (ex - sx) * 0.3 + nx * b1, sy + (ey - sy) * 0.3 + ny * b1)
-    c2 = (sx + (ex - sx) * 0.7 + nx * b2, sy + (ey - sy) * 0.7 + ny * b2)
-    base = []
-    for i in range(1, count + 1):
-        t = _ease(i / count)
-        u = 1.0 - t
-        base.append((int(round(u ** 3 * sx + 3 * u * u * t * c1[0] + 3 * u * t * t * c2[0] + t ** 3 * ex)),
-                     int(round(u ** 3 * sy + 3 * u * u * t * c1[1] + 3 * u * t * t * c2[1] + t ** 3 * ey))))
-    base[-1] = (ex, ey)
-    got = mouse_path((sx, sy), (ex, ey), random.Random(seed))
-    check(f"glatka putanja seed {seed}: odstupanje od osnovne krive 0", [p[:2] for p in got] == base, True)
-    check(f"glatka putanja seed {seed}: iste pauze, isti broj koraka", [p[2] for p in got] == [seconds / count] * count, True)
+
+def turns(points, spacing=4.0, limit=45.0):
+    """Koliko puta putanja naglo promeni smer (vise od `limit` stepeni) - mera drhtanja.
+
+    Tacke se prvo prorede na razmak `spacing` px, da zaokruzivanje na piksel ne izgleda kao skretanje.
+    """
+    kept = [points[0]]
+    for p in points[1:]:
+        if math.hypot(p[0] - kept[-1][0], p[1] - kept[-1][1]) >= spacing:
+            kept.append(p)
+    count = 0
+    for a, b, c in zip(kept, kept[1:], kept[2:]):
+        v1, v2 = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+        cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (math.hypot(*v1) * math.hypot(*v2))
+        count += math.degrees(math.acos(max(-1.0, min(1.0, cos)))) > limit
+    return count
+
+
+# bez drhtanja (R2.2d): nijedan nagli zaokret unutar jednog poteza, ni sa zastojem; brojac hvata pravo drhtanje
+smooth = [turns([(100, 100)] + [p[:2] for p in mouse_path((100, 100), end, random.Random(seed), pause=pause)])
+          for seed in range(40) for end in ((900, 600), (130, 700), (400, 120)) for pause in (0.0, 0.2)]
+check("bez drhtanja: 240 putanja, nijedan zaokret > 45 stepeni", max(smooth), 0)
+shake = [(round(x - 0.53 * (2 if i % 2 else -2)), round(y + 0.85 * (2 if i % 2 else -2)))   # +-2 px poprecno
+         for i, (x, y, _) in enumerate(mouse_path((100, 100), (900, 600), random.Random(1)))]
+check("brojac zaokreta hvata drhtanje (+-2 px poprecno)", turns([(100, 100)] + shake) > 10, True)
+# oblik i brzina se razlikuju od putanje do putanje (isti polazak i cilj)
+shapes, peaks = set(), []
+for seed in range(30):
+    got = mouse_path((100, 100), (900, 600), random.Random(seed))
+    offs = [((y - 100) * 800 - (x - 100) * 500) / math.hypot(800, 500) for x, y, _ in got]
+    widest = max(range(len(offs)), key=lambda i: abs(offs[i]))
+    shapes.add((round(offs[widest] / 5), round(widest / len(offs) * 10)))
+    moved = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(got, got[1:])]
+    peaks.append(max(range(len(moved)), key=moved.__getitem__) / len(moved))
+check("oblik krive se razlikuje (30 putanja, bar 20 razlicitih)", len(shapes) >= 20, True)
+check("najbrzi deo pokreta nije uvek na istom mestu", max(peaks) - min(peaks) >= 0.1, True)
+# zastoj na pola puta: kursor uspori do stajanja, zastane, pa nastavi; trajanje je duze bas za zastoj
+plain = mouse_path((100, 100), (900, 600), random.Random(7))
+paused = mouse_path((100, 100), (900, 600), random.Random(7), pause=0.2)
+stop = max(range(len(paused)), key=lambda i: paused[i][2])
+check("zastoj: jedno cekanje od 0.2 s vise", round(sum(p[2] for p in paused) - sum(p[2] for p in plain), 3), 0.2)
+check("zastoj je oko pola puta", 0.35 <= stop / len(paused) <= 0.65, True)
+moved = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(paused, paused[1:])]
+check("pred zastojem i posle njega kursor ide polako", max(moved[stop - 2:stop + 1]) < max(moved) / 3, True)
+check("zastoj ne menja kraj", paused[-1][:2], (900, 600))
+check("ispravka (curve=0) je prava linija",
+      max(abs((y - 100) * 300 - (x - 100) * 40) / math.hypot(300, 40)
+          for x, y, _ in mouse_path((100, 100), (400, 140), random.Random(2), curve=0.0)) <= 1.0, True)
 fast = sum(p[2] for p in mouse_path((100, 100), (900, 600), random.Random(4), slowness=1.0))
 slow = sum(p[2] for p in mouse_path((100, 100), (900, 600), random.Random(4), slowness=2.0))
 check("slowness=2.0 traje oko dvaput duze", 1.9 < slow / fast < 2.1, True)
@@ -296,7 +323,7 @@ def long_click(seed, target=(1500, 900)):
 long_target, long_start = (1500, 900), (300, 300)
 runs = [long_click(seed) for seed in range(60)]
 passed_over = [overshot(b.trail, long_start, long_target) >= 3 for b in runs]
-check("dugi klik: prelet u 20-40 % slucajeva (od 60)", 12 <= sum(passed_over) <= 24, True)
+check("dugi klik: prelet u 10-33 % slucajeva (od 60; redji od zamaha)", 6 <= sum(passed_over) <= 20, True)
 check("dugi klik: svaki klik tacno na cilju", all(b.clicks() == [long_target] for b in runs), True)
 check("dugi klik: kursor na cilju i pre klika", all(b.trail[-1] == long_target for b in runs), True)
 ex = next(b for b, hit in zip(runs, passed_over) if hit)
@@ -369,6 +396,121 @@ for what in ("drift_at", "leave_at"):
     want = "igrac je pomerio mis" if what == "drift_at" else "igra nije u prvom planu (opera.exe)"
     check("prelet, " + what + ": staje bez klika", (stopped, backend.clicks()), (want, []))
     check("prelet, " + what + ": ne dolazi do cilja", long_target in backend.trail, False)
+
+print("\n== ljudski kursor: zamah, ispravke, tempo, zastoj (R2.2d) ==")
+
+
+class Timed(Recorder):
+    """Pamti i kada je kursor stigao u svaku tacku i kada je pritisnut taster."""
+
+    def __init__(self, clock):
+        super().__init__(clock)
+        self.times, self.pressed = [], []
+
+    def move(self, x, y):
+        super().move(x, y)
+        self.times.append(self.clock.now)
+
+    def button(self, down):
+        if down:
+            self.pressed.append(self.clock.now)
+        super().button(down)
+
+
+def gesture(seed, target=(1500, 900), start=(300, 300), click=True, **kwargs):
+    """Jedan pokret (klik ili move_to) uz spisak poteza: (kraj, slowness, curve, pause, pocetak) svakog _travel."""
+    backend = Timed(Clock())
+    backend.pos = start
+    hands = Hands(backend, random.Random(seed))
+    legs = []
+    original = hands._travel
+
+    def travel(end, slowness, curve=1.0, pause=0.0):
+        legs.append((end, slowness, curve, pause, backend.clock.now))
+        original(end, slowness, curve=curve, pause=pause)
+
+    hands._travel = travel
+    hands.trace = []
+    if click:
+        hands.click(*target, **kwargs)
+    else:
+        hands.move_to(*target, **kwargs)
+    return backend, hands, legs
+
+
+gestures = [gesture(seed) for seed in range(120)]
+swings = [(b, h, legs) for b, h, legs in gestures if legs[0][2] == 1.0 and len(legs) >= 2
+          and overshot([legs[0][0]], long_start, long_target) < 0]
+check("klik: svaki tacno na cilju (120)", all(b.clicks() == [long_target] for b, _, _ in gestures), True)
+check("klik: kursor je na cilju pre klika", all(b.trail[-1] == long_target for b, _, _ in gestures), True)
+check("zamah sa ispravkama je obican slucaj (bar 2/3)", len(swings) >= 80, True)
+dx, dy = long_target[0] - long_start[0], long_target[1] - long_start[1]
+dist = math.hypot(dx, dy)
+reach = [((s[0] - long_start[0]) * dx + (s[1] - long_start[1]) * dy) / dist ** 2 for s in (legs[0][0] for _, _, legs in swings)]
+aside = [abs((s[1] - long_start[1]) * dx - (s[0] - long_start[0]) * dy) / dist for s in (legs[0][0] for _, _, legs in swings)]
+check("zamah stane na 85-97 % puta", 0.845 <= min(reach) and max(reach) <= 0.975, True)
+check("zamah stane 3-12 px u stranu", 2.0 <= min(aside) and max(aside) <= 13.0, True)
+check("mesto stajanja zamaha se razlikuje", len({legs[0][0] for _, _, legs in swings}) >= 0.9 * len(swings), True)
+fixes = [len(legs) - 1 for _, _, legs in swings]
+check("posle zamaha 1 ili 2 ispravke (obe se desavaju)", (set(fixes), min(fixes.count(1), fixes.count(2)) >= 10), ({1, 2}, True))
+
+
+def speeds(backend, legs, start):
+    """Brzina (px/s) svakog poteza: put od kraja proslog poteza do svog kraja, kroz vreme do sledeceg poteza."""
+    out, here = [], start
+    stamps = [leg[4] for leg in legs] + [backend.times[-1]]
+    for leg, (t0, t1) in zip(legs, zip(stamps, stamps[1:])):
+        out.append(math.hypot(leg[0][0] - here[0], leg[0][1] - here[1]) / max(t1 - t0, 1e-9))
+        here = leg[0]
+    return out
+
+
+slow_fixes = []
+for b, _, legs in swings:
+    first, *rest = speeds(b, legs, long_start)
+    slow_fixes += [speed < first / 2 for speed in rest]
+check("ispravke su spore (manje od pola brzine zamaha) i skoro prave",
+      (all(slow_fixes), all(leg[2] < 1.0 for _, _, legs in swings for leg in legs[1:])), (True, True))
+durations = [b.times[-1] for b, _, _ in gestures]
+check("trajanje pokreta se razlikuje (najduzi bar 1.6x najkraci)", max(durations) / min(durations) >= 1.6, True)
+paused = sum(legs[0][3] > 0 for _, _, legs in gestures)
+check("zastoj na pola puta oko 1 u 6 (120 pokreta: 8-35)", 8 <= paused <= 35, True)
+check("zastoj traje 0.1-0.3 s", all(0.1 <= legs[0][3] <= 0.3 for _, _, legs in gestures if legs[0][3] > 0), True)
+waits = [b.pressed[0] - b.times[-1] for b, _, _ in gestures]
+check("oklevanje pred klikom 0.05-0.4 s, razlicito",
+      (min(waits) >= 0.05, max(waits) <= 0.4, max(waits) - min(waits) > 0.2), (True, True, True))
+check("bez drhtanja: najvise 3 zaokreta po pokretu (samo izmedju poteza)",
+      max(turns([long_start] + b.trail) for b, _, _ in gestures) <= 3, True)
+check("trace ima svaku tacku kroz koju je kursor prosao", all(h.trace == b.trail for b, h, _ in gestures), True)
+loose = [gesture(seed, click=False, precise=False, overshoot=False) for seed in range(20)]
+check("precise=False (lutanje, pogled): jedan potez, tacno na cilj",
+      (all(len(legs) == 1 for _, _, legs in loose), all(b.pos == long_target for b, _, _ in loose)), (True, True))
+tiny = [gesture(seed, target=(300 + SWING_MIN_DISTANCE - 2, 300)) for seed in range(20)]
+check("kratak pokret (< SWING_MIN_DISTANCE): jedan potez", all(len(legs) == 1 for _, _, legs in tiny), True)
+# igrac uzme mis (ili igra izgubi prvi plan) tokom ispravki posle zamaha: ruke staju, bez klika
+backend, _, legs = swings[0]
+swing_moves = backend.trail.index(legs[0][0]) + 1          # pomeraji do kraja zamaha
+for what in ("drift_at", "leave_at"):
+    stopped_backend = Timed(Clock())
+    stopped_backend.pos = long_start
+    setattr(stopped_backend, what, swing_moves + 2)
+    try:
+        Hands(stopped_backend, random.Random(gestures.index(swings[0]))).click(*long_target)
+        stopped = None
+    except HandsStopped as exc:
+        stopped = str(exc)
+    want = "igrac je pomerio mis" if what == "drift_at" else "igra nije u prvom planu (opera.exe)"
+    check("tokom ispravke, " + what + ": staje bez klika", (stopped, stopped_backend.clicks()), (want, []))
+# uz ivicu prozora: ni zamah ni ispravke ne izlaze iz bounds
+edge_ok = True
+for seed in range(40):
+    backend = Timed(Clock())
+    backend.pos = (700, 550)
+    hands = Hands(backend, random.Random(seed))
+    hands.bounds = box_edge = screen.Rect(100, 100, 1300, 900)
+    hands.click(1395, 104)
+    edge_ok = edge_ok and all(box_edge.contains(x, y) for x, y in backend.trail) and backend.clicks() == [(1395, 104)]
+check("cilj u uglu prozora: sve tacke unutra, klik na cilju", edge_ok, True)
 
 print("\n== nalazenje teksta ==")
 lines = [line("COOK...", 907, 296), line("Garden Salad Tomato (0/1) 1 S3", 667, 472), line("Mac and Cheese", 668, 555),
@@ -495,8 +637,8 @@ check("ruke stale, nista izabrano", (result.ok, result.stopped, result.why, ui.p
 print("\n== citanje spiska dok LUMI odlucuje ==")
 ui = FakePicker(RECIPES, SIZES)
 clock, backend, solver = setup(ui)
-solver.browse(RECIPES, lambda: True, 6.0, 20.0)
-check("traje bar zadato vreme", 6.0 <= clock.now < 8.0, True)
+solver.browse(RECIPES, lambda: True, 8.0, 20.0)     # 8 s: pet redova svojim tempom, pa skrol (R2.2d)
+check("traje bar zadato vreme", 8.0 <= clock.now < 10.0, True)
 check("ne klikce", (backend.clicks(), ui.closed, ui.expanded), ([], False, None))
 check("kursor je bio na spisku", 580 <= backend.pos[0] <= 1310 and 440 <= backend.pos[1] <= 860, True)
 check("skrolovao da vidi ostale", ui.scroll > 0, True)
@@ -626,9 +768,9 @@ def make_idler(seed, area=lambda: GAME):
     calls = []
     original = hands.move_to
 
-    def spy(x, y, slowness=1.0, overshoot=True):
-        calls.append((backend.cursor(), (x, y), slowness, overshoot))
-        original(x, y, slowness=slowness, overshoot=overshoot)
+    def spy(x, y, slowness=1.0, overshoot=True, precise=True):
+        calls.append((backend.cursor(), (x, y), slowness, overshoot, precise))
+        original(x, y, slowness=slowness, overshoot=overshoot, precise=precise)
 
     hands.move_to = spy
     return clock, backend, hands, Idler(hands, area), calls
@@ -650,12 +792,12 @@ for seed in range(12):
     summary["clicks"] += len(backend.events)
     summary["outside"] += sum(not INSET.contains(x, y) for x, y in backend.trail)
     summary["moves"].append(len(calls))
-    summary["slow"] += [(c[2], c[3]) for c in calls]
+    summary["slow"] += [(c[2], c[3] or c[4]) for c in calls]
     summary["short"] += [math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) for c in calls]
 check("lutanje 600 s: ni klik, ni tockic, ni taster, ni slovo", summary["clicks"], 0)
 check("svaki polozaj unutar prozora uvucenog 60 px", summary["outside"], 0)
 check("broj pokreta u 600 s je 10-30 (svaki seed)", all(10 <= n <= 30 for n in summary["moves"]), True)
-check("pokret sporiji 1.4-2.0 puta, bez preleta", all(1.4 <= sl <= 2.0 and not over for sl, over in summary["slow"]), True)
+check("pokret sporiji 1.4-2.0 puta, bez preleta i bez zamaha sa ispravkama", all(1.4 <= sl <= 2.0 and not over for sl, over in summary["slow"]), True)
 check("nijedan pomeraj kraci od 20 px (nema sitnog pomeranja)", min(summary["short"]) >= 20.0, True)
 check("svaki korak vraca pozitivno cekanje", min(summary["waits"]) > 0, True)
 

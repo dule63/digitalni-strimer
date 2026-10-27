@@ -267,7 +267,16 @@ def glances(env):
 print("\n== aim ==")
 env = make("aim1")
 x, y, dy, how = env.pie.aim(FRIDGE, GAME, 1)
-check("hover: meta pogodjena na drugoj tacki (-0.05) - ta tacka", (x, y, dy, how), (960, 540, -0.05, "hover"))
+check("hover: meta pogodjena na drugoj tacki (-0.05) - ta tacka, malo pomerena (R2.2d)",
+      (math.hypot(x - 960, y - 540) <= pie.CLICK_SPREAD_PX[1] + 1, dy, how), (True, -0.05, "hover"))
+check("tacka klika je ona koju je hover potvrdio (na frizideru)", (env.backend.pos, env.world._object_at(x, y)["id"]),
+      ((x, y), 101))
+spots = {(x, y)}
+for _ in range(5):
+    sx, sy, _, sh = env.pie.aim(FRIDGE, GAME, 1)
+    spots.add((sx, sy))
+    check("ponovljen nisan: hover potvrdi bas tu tacku (na frizideru)", (sh, env.world._object_at(sx, sy)["id"]), ("hover", 101))
+check("isti tip predmeta: klik ne ide uvek u isti piksel (6 nisana, bar 5 razlicitih tacaka)", len(spots) >= 5, True)
 check("bez klika", env.backend.clicks(), [])
 check("memorija je videla hover", env.memory.hover_works(), True)
 check("hands.bounds je prozor igre", env.hands.bounds, GAME)
@@ -275,7 +284,8 @@ check("hands.bounds je prozor igre", env.hands.bounds, GAME)
 env = make("aim2")
 env.memory.ok("object_fridge", -0.05)
 x, y, dy, how = env.pie.aim(FRIDGE, GAME, 1)
-check("naucen pomak ide prvi: jedno pomeranje, hover", (y, dy, how, env.backend.moves > 0), (540, -0.05, "hover", True))
+check("naucen pomak ide prvi: jedno pomeranje, hover", (abs(y - 540) <= pie.CLICK_SPREAD_PX[1] + 1, dy, how, env.backend.moves > 0),
+      (True, -0.05, "hover", True))
 
 env = make("aim3")
 env.world.hover_enabled = False

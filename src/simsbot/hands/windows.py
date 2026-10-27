@@ -200,7 +200,7 @@ class WindowHands:
                 return
             if position < len(visible):
                 x, y = view.at(visible[position][1])
-                self.hands.move_to(x + self.rng.randint(-12, 40), y + self.rng.randint(-4, 6))
+                self.hands.move_to(x + self.rng.randint(-12, 40), y + self.rng.randint(-4, 6), precise=False)
                 position += 1
                 self._sleep(self.rng.uniform(*HOVER_SECONDS))
                 continue
@@ -229,7 +229,7 @@ class WindowHands:
         visible = self._visible_rows(view, rows)
         if visible:
             x, y = view.at(visible[len(visible) // 2][1])
-            self.hands.move_to(x + self.rng.randint(20, 120), y + self.rng.randint(-4, 6))
+            self.hands.move_to(x + self.rng.randint(20, 120), y + self.rng.randint(-4, 6), precise=False)
         return len(visible)
 
     # ------------------------------------------------------------ resavanje

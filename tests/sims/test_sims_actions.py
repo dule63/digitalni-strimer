@@ -341,6 +341,16 @@ check("nalog giveup ostaje modu", env.events.reply_fields()["hands_job"]["do"], 
 
 env = make_env("late", wrong_object_world(), hover=False)
 env.job.give_up_at = env.clock.now + 3.0
+close_menu = env.pie.close
+
+
+def close_late():
+    """Rok istekne bas tokom prvog pokusaja (posle pogresnog klika) - ne zavisi od toga koliko traju pokreti."""
+    env.job.give_up_at = min(env.job.give_up_at, env.clock.now)
+    return close_menu()
+
+
+env.pie.close = close_late
 outcome = run(env)
 check("rok prosao posle prvog pokusaja: nema drugog, 'nema vremena'", (outcome.ok, outcome.why, escapes(env)), (False, "nema vremena", 1))
 check("giveup nalog posle jednog pokusaja", env.commands[-1], (1, "giveup"))
@@ -559,6 +569,9 @@ check("(b) naucen model: pogodi iz prve", (outcome.ok, search_steps(env)), (True
 
 for number, spot in enumerate(((3.0, 0.0, 2.0), (-2.5, 0.0, 3.0), (-1.0, 0.0, 2.5))):
     env = view_env("fix-e", fridge_pos=spot, true_mirror=-1, hover_on_change=True)     # isto pamcenje
+    # Kursor ne krece sa prave sredina ekrana - meta: pokret duz zraka iz sredine ne kaze gde je bio hover
+    # (prvi hover je pod polaznom tackom), pa bi ishod zavisio od slucajne krivine putanje.
+    env.backend.pos = (400, 1000)
     if number == 0:
         wrong_memory(env, 1)
     outcome = run(env)
