@@ -291,8 +291,11 @@ env = make("aim3")
 env.world.hover_enabled = False
 outcomes = []
 for job in range(3):
-    outcomes.append(env.pie.aim(FRIDGE, GAME, 1)[3])
-check("bez hovera: tri posla daju 'guess' (prva tacka)", (outcomes, env.memory.hover_works()), (["guess"] * 3, False))
+    found = env.pie.aim(FRIDGE, GAME, 1)
+    outcomes.append(found.why if isinstance(found, pie.Failure) else found[3])
+check("hover se jos ne zna: bez klika naslepo (Failure) dok tri posla ne prodju bez ijednog hovera",
+      (outcomes, env.memory.hover_works(), env.backend.clicks()), (["hover nije potvrdio metu"] * 3, False, []))
+check("tek kad je jasno da igra ne javlja hover: 'guess' (stari put, igra bez hovera)", env.pie.aim(FRIDGE, GAME, 1)[3], "guess")
 moves_before = env.backend.moves
 x, y, dy, how = env.pie.aim(FRIDGE, GAME, 2)
 check("hover ne radi: drugi pokusaj uzima drugu tacku bez pomeranja", (y, dy, how, env.backend.moves - moves_before), (540, -0.05, "guess", 0))
@@ -300,8 +303,9 @@ check("prvi pokusaj bez hovera uzima prvu tacku", env.pie.aim(FRIDGE, GAME, 1)[:
 
 env = make("aim4")
 nothing = SimpleNamespace(target={"id": 999, "type": "object_fridge", "name": "Nista", "level": 0})
-x, y, dy, how = env.pie.aim(nothing, GAME, 1)
-check("meta nije pogodjena ni na jednoj tacki: 'guess', prva tacka", (how, dy), ("guess", 0.0))
+found = env.pie.aim(nothing, GAME, 1)
+check("hover radi, a meta nije potvrdjena ni na jednoj tacki: Failure (bez klika naslepo), drugi pokusaj sme",
+      (isinstance(found, pie.Failure), found.why, found.retry, env.backend.clicks()), (True, "hover nije potvrdio metu", True, []))
 x, y, dy, how = env.pie.aim(FRIDGE, GAME, 2)
 check("drugi pokusaj sa hoverom preskace prvu tacku", (dy, how), (-0.05, "hover"))
 
@@ -319,10 +323,40 @@ env = make("aim6")
 env.world.hover_enabled = True
 rushed = SimpleNamespace(target=dict(FRIDGE.target), give_up_at=env.clock() + 3.0)
 moves_before = env.backend.moves
-x, y, dy, how = env.pie.aim(rushed, GAME, 1)
-check("malo vremena do roka (<4 s): bez trazenja hoverom, bez pomeranja", (how, env.backend.moves - moves_before, env.memory.hover_works()), ("guess", 0, None))
+found = env.pie.aim(rushed, GAME, 1)
+check("hover radi, a do roka nema vremena da potvrdi metu: Failure bez pomeranja i bez klika (radnju ubacuje mod)",
+      (isinstance(found, pie.Failure), found.why, found.retry, env.backend.moves - moves_before, env.backend.clicks(),
+       env.memory.hover_works()), (True, "nema vremena za hover", False, 0, [], None))
+# Ima vremena za jednu tacku, ne za dve: prva tacka (dy 0) promasi frizider, druga se ne pocinje.
+tight = SimpleNamespace(target=dict(FRIDGE.target), give_up_at=env.clock() + pie.FIND_TO_CLICK_SECONDS + 2.0)
+began = env.clock()
+found = env.pie.aim(tight, GAME, 1)
+check("tacka koja ne bi stala do roka se ne pocinje: Failure posle prve tacke, bez klika",
+      (isinstance(found, pie.Failure), found.why, env.backend.clicks()), (True, "nema vremena za hover", []))
+check("i svaka zapoceta tacka (pokret + hover) se zavrsila do roka minus vreme za meni",
+      env.clock() <= tight.give_up_at - pie.FIND_TO_CLICK_SECONDS + 1e-9, True)
 roomy = SimpleNamespace(target=dict(FRIDGE.target), give_up_at=env.clock() + 12.0)
 check("dovoljno vremena: hover radi", env.pie.aim(roomy, GAME, 1)[3], "hover")
+
+print("\n== cekanje hovera posle pokreta ==")
+
+
+def hover_wait(arrivals):
+    """Koliko traje _hover_wait kad nova stanja moda stizu u `arrivals` sekundi posle kraja pokreta."""
+    env = make("wait")
+    began = env.clock()
+    env.world.events.states = lambda: sum(1 for at in arrivals if env.clock() >= began + at - 1e-9)
+    env.pie._hover_wait()
+    return env.clock() - began
+
+
+check("novo stanje moda posle smirivanja: cekanje se zavrsi tada (ne fiksnih 0.8 s)",
+      pie.HOVER_SETTLE_SECONDS < hover_wait([0.45]) <= 0.45 + 1e-6, True)
+check("stanje stiglo tokom smirivanja se ne racuna (moze biti od pre hovera): ceka se sledece",
+      abs(hover_wait([0.1, 0.6]) - 0.6) < 1e-6, True)
+check("nijedno novo stanje: najduze HOVER_WAIT_SECONDS, ni malo preko", abs(hover_wait([]) - pie.HOVER_WAIT_SECONDS) < 1e-6, True)
+check("bez brojaca stanja (stari dogadjaji): fiksno HOVER_WAIT_SECONDS", (lambda env: (env.pie._hover_wait(), env.clock())[1])(make("wait0")),
+      pie.HOVER_WAIT_SECONDS)
 
 # ---------------------------------------------------------------- open
 print("\n== open ==")

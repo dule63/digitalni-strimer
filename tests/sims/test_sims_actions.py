@@ -29,7 +29,7 @@ from simsbot.hands.windows import Outcome  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPlayer, LumiTurn  # noqa: E402
 from hands_fakes import Clock, FakeEyes  # noqa: E402
-from pie_fakes import STRINGS, FakeWorld, WorldBackend, objects  # noqa: E402
+from pie_fakes import FRIDGE_TARGET, SIM_TARGET, STRINGS, FakeMod, FakeWorld, WorldBackend, objects  # noqa: E402
 
 
 class Records(logging.Handler):
@@ -60,101 +60,17 @@ def check(label, got, want):
     print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
 
 
-FRIDGE_TARGET = {"id": 101, "type": "object_fridge", "name": "Fridge", "level": 0}
-SIM_TARGET = {"id": 104, "type": "sim", "name": "Mia", "level": 0}
-TERMINAL = ("done", "pushed", "failed")
-
-
-# ---------------------------------------------------------------- lazni mod
-class FakeMod:
-    """Mod kakvog vidi bot: odgovara na naloge ruku kao ticker i na 0.5 s salje stanje (ModEvents.feed)."""
-
-    def __init__(self, world, events, clock, labels, batch=7, target=FRIDGE_TARGET, confirm=True):
-        self.world, self.events, self.clock = world, events, clock
-        self.batch, self.confirm = batch, confirm
-        self.items = [{"index": i, "id": "101:5004:%d" % i, "label": label, "status": "waiting", "target": target,
-                       "step": None, "attempt": 0, "why": None, "interaction": None} for i, label in enumerate(labels)]
-        self.current, self.pie_seen, self.selected_base = 0, 0, 0
-        self.focus_calls = []
-        self.version, self.seq = "t1", 0
-        self.tick_at = self.fed_at = float("-inf")
-        self.last_batch = None
-        self.window = None      # otvoren prozor igre koji mod javlja botu ({"id": ...})
-        self.over = False       # grupa je zatvorena (posle poslednjeg stanja koje je jos nosilo hands_batch)
-        self.report_camera = True   # False: igra jos nije javila kameru (stanje bez polozaja kamere)
-
-    def item(self):
-        return self.items[self.current] if self.current < len(self.items) else None
-
-    def tick(self):
-        now = self.clock.now
-        if now - self.tick_at < 0.1:
-            return
-        self.tick_at = now
-        reply = self.events.reply_fields()
-        job = reply.get("hands_job")
-        self.pie_seen = max(self.pie_seen, reply.get("pie_seen", 0))
-        item = self.item()
-        if job and item and item["status"] not in TERMINAL and job["batch"] == self.batch and job["index"] == item["index"]:
-            self._apply(item, job)
-        if item and item["status"] == "clicking" and self.confirm and len(self.world.selected) > self.selected_base:
-            item.update(status="done", interaction=900 + item["index"], by="hands", ok=True, result="u redu od igraca")
-        finished = self._advance()
-        if finished or now - self.fed_at >= 0.5:
-            self.feed()
-
-    def _apply(self, item, job):
-        attempt = job.get("attempt") or 0
-        if job["do"] == "focus" and item.get("focused") != attempt:
-            item.update(focused=attempt, status="focus", step="focus", attempt=attempt)
-            self.focus_calls.append(attempt)
-            self.world.focus(item["target"]["id"])
-        elif job["do"] == "clicking" and (item["status"] != "clicking" or item["attempt"] != attempt):
-            item.update(status="clicking", step="clicking", attempt=attempt)
-            self.selected_base = len(self.world.selected)
-        elif job["do"] == "giveup":
-            item.update(status="pushed", why=job.get("why"), ok=True, result="ubaceno", by="mod")
-
-    def _advance(self):
-        while self.item() is not None and self.item()["status"] in TERMINAL:
-            self.current += 1
-        if self.item() is None and self.last_batch is None:
-            self.last_batch = {"batch": self.batch, "results": [
-                {"id": i["id"], "label": i["label"], "ok": bool(i.get("ok")), "result": i.get("result"), "by": i.get("by")}
-                for i in self.items]}
-            return True
-        return False
-
-    def feed(self):
-        self.fed_at = self.clock.now
-        self.seq += 1
-        state = {}
-        if self.last_batch is not None:
-            state["last_batch"] = self.last_batch     # kao u modu: ostaje u svim kasnijim stanjima
-        if not self.over:
-            # Poslednje stanje grupe nosi i hands_batch i dogadjaje (mod ga pravi pre nego sto zatvori grupu).
-            state["hands_batch"] = {"batch": self.batch, "current": min(self.current, len(self.items) - 1),
-                                    "items": [dict(i) for i in self.items]}
-            state["pie_events"] = [e for e in self.world.events.items if e["n"] > self.pie_seen]
-            camera = self.world.camera if self.report_camera else None
-            state["camera"] = {"camera": list(camera["camera"]), "target": list(camera["target"])} if camera else None
-            self.over = self.last_batch is not None
-        if self.window:
-            state["window"] = self.window
-        self.events.feed(state, (self.version, self.seq))
-
-
 # ---------------------------------------------------------------- okolina za jedan posao
 ENVS = []
 
 
 def make_env(name, objs=None, labels=("Have a Quick Meal: Cereal (fridge)",), target=FRIDGE_TARGET, confirm=True,
-             hover=True, give_up=13.0):
+             hover=True, give_up=13.0, seed=3):
     clock = Clock()
     world = FakeWorld(objs or objects())
     backend = WorldBackend(clock, world)
     ENVS.append(backend)
-    hands = Hands(backend, random.Random(3))
+    hands = Hands(backend, random.Random(seed))
     events = ModEvents()
     commands = []
     original = events.command
@@ -259,6 +175,13 @@ events.feed({"pie_events": [{"n": 1, "what": "menu"}]}, ("v2", 2))
 check("nova verzija moda = restart", events.last_n(), 1)
 events.feed({"pie_events": [{"n": n, "what": "hover"} for n in range(2, 400)]})
 check("pamti se najvise EVENTS_KEPT dogadjaja, ali brojac ide dalje", (len(events.since(0)), events.last_n()), (300, 399))
+events = ModEvents()
+events.feed({"game_running": True})                              # stanje bez dogadjaja kuka (nije lako stanje ruku)
+events.feed({"pie_events": []}, ("v1", 1))
+events.feed({"pie_events": [{"n": 1, "what": "hover"}]}, ("v1", 2))
+events.feed({"pie_events": []}, ("v2", 1))                       # restart moda
+check("states(): broji stanja sa dogadjajima kuka (ruke cekaju novo stanje posle pokreta), raste i posle restarta",
+      events.states(), 3)
 
 # ---------------------------------------------------------------- run_click_job: uspeh
 print("\n== run_click_job: uspeh ==")
@@ -314,7 +237,7 @@ outcome = run(env)
 check("radnje nema u meniju: bez drugog pokusaja", (outcome.ok, outcome.why, env.commands), (False, "radnje nema u meniju", [(1, "focus"), (1, "clicking"), (1, "giveup")]))
 check("meni je zatvoren jednim Esc-om", (escapes(env), env.world.menu), (1, None))
 
-env = make_env("ignored")
+env = make_env("ignored", give_up=20.0)     # oba pokusaja staju u rok (test je o odbijenom izboru, ne o vremenu)
 env.world.refuse_select = True
 outcome = run(env)
 check("mod odbio izbor: 'pogresna stavka' u oba pokusaja", (outcome.ok, outcome.why, env.world.selected), (False, "pogresna stavka", []))
@@ -340,7 +263,6 @@ check("nema slike", env.out.exists(), False)
 check("nalog giveup ostaje modu", env.events.reply_fields()["hands_job"]["do"], "giveup")
 
 env = make_env("late", wrong_object_world(), hover=False)
-env.job.give_up_at = env.clock.now + 3.0
 close_menu = env.pie.close
 
 
@@ -458,11 +380,11 @@ CAMERA = {"camera": [0.0, 10.0, -10.0], "target": [0.0, 0.0, 0.0]}
 RIGHT_SCAN = KEYS["right"][0]
 
 
-def view_env(name, fridge_pos=(1.5, 0.0, 1.0), **world):
+def view_env(name, fridge_pos=(1.5, 0.0, 1.0), seed=3, give_up=13.0, **world):
     objs = objects()
     objs[0].update(pos=list(fridge_pos), lift=0.9)
     objs[1].update(pos=[30.0, 0.0, 30.0])                 # sporet daleko, van slike
-    env = make_env(name, objs, target=dict(FRIDGE_TARGET, pos=list(fridge_pos)), hover=True)
+    env = make_env(name, objs, target=dict(FRIDGE_TARGET, pos=list(fridge_pos)), hover=True, seed=seed, give_up=give_up)
     env.world.camera = {"camera": list(CAMERA["camera"]), "target": list(CAMERA["target"])}
     env.world.clock = env.clock
     for key_name, value in world.items():
@@ -513,7 +435,10 @@ check("sledeci put (isto pamcenje) odmah rukama, bez kamere iz moda", (outcome.o
 env = make_env("view5", target=dict(FRIDGE_TARGET, pos=[1.5, 0.0, 1.0]))
 outcome = run(env)
 check("igra jos nije javila kameru, a hover bez tacke sveta: od sredine, pa kamera iz moda",
-      (outcome.ok, env.commands[0], env.pie.search["fresh"], env.pie.search["spot"]), (True, (2, "focus"), False, [960, 600]))
+      (outcome.ok, env.commands[:2], env.pie.search["fresh"], env.pie.search["spot"]),
+      (True, [(1, "clicking"), (2, "focus")], False, [960, 600]))
+check("nalog 'clicking' prvog pokusaja ide pre trazenja (mod ga potvrdi dok ruke traze)",
+      env.commands.count((1, "clicking")), 1)
 
 env = view_env("view6", fridge_pos=(-14.0, 0.0, 0.0), pan_speed=0.0)
 outcome = run(env)
@@ -549,13 +474,69 @@ def timed_commands(env):
     return times
 
 
+# Test ne zavisi od jednog srecnog semena (I2): svojstva (rok, nijedan klik pored mete) vaze za svako od SEEDS, a
+# ucenje kamere se meri kao stopa preko RATE_SEEDS (polozaj mete i polazak kursora po semenu). Izmereno preko 200
+# semena (2026-10-27): (a) 90 % u prvom pokusaju, (e) 81 %, rukama 200/200, nijedan klik pored mete; pragovi su
+# dovoljno ispod toga da slucaj ne obara test.
+SEEDS = range(1, 11)
+RATE_SEEDS = range(1, 21)
+FIRST_TRY_MIN_RATE = 12       # od 20: rukama vec u prvom pokusaju
+BY_HAND_MIN_RATE = 19         # od 20: rukama u prvom ili drugom pokusaju
+
+
+def wrong_clicks(env, target_id=101):
+    """Klikovi na svet (ne u meni) koji nisu pali na metu - greska koja se vidi na strimu. Puni se tokom posla."""
+    wrong = []
+    world_click = env.world.click
+
+    def click(x, y):
+        if env.world.menu is None:
+            obj = env.world._object_at(x, y)
+            if obj is None or obj["id"] != target_id:
+                wrong.append((x, y))
+        world_click(x, y)
+
+    env.world.click = click
+    return wrong
+
+
+def spot_for(seed):
+    """Nasumican polozaj mete na ekranu i polazna tacka kursora (bilo gde u prozoru) za seme."""
+    rng = random.Random(seed * 7919 + 17)
+    spot = (round(rng.uniform(-4.0, 4.0), 2), 0.0, round(rng.uniform(-2.5, 4.0), 2))
+    return spot, (rng.randrange(40, 1880), rng.randrange(40, 1160))
+
+
+def rate_runs(prefix, prepare=None, seeds=SEEDS, **world):
+    """Po jedan posao za svako seme, svaki sa svojim pamcenjem: [(ishod, env, klikovi pored mete)]."""
+    rows = []
+    for seed in seeds:
+        spot, start = spot_for(seed)
+        env = view_env("%s-%d" % (prefix, seed), fridge_pos=spot, seed=seed, **world)
+        env.backend.pos = start
+        if prepare is not None:
+            prepare(env)
+        wrong = wrong_clicks(env)
+        rows.append((run(env), env, wrong))
+    return rows
+
+
+def by_hand(rows, attempt=None):
+    return sum(1 for outcome, env, _ in rows if outcome.ok and (attempt is None or outcome.steps == ["pokusaj %d" % attempt]))
+
+
+rows = rate_runs("fix-a", prepare=lambda env: wrong_memory(env, 1), seeds=RATE_SEEDS, true_mirror=-1)
+check("(a) pogresna zizna (0.6x) i pogresno ogledalo, 20 polozaja: bar 12/20 rukama u prvom pokusaju (bez kamere iz moda)",
+      by_hand(rows, 1) >= FIRST_TRY_MIN_RATE, True)
+check("(a) i bar 19/20 rukama (prvi ili drugi pokusaj)", by_hand(rows) >= BY_HAND_MIN_RATE, True)
+check("(a) nijedan klik pored mete", sum(len(wrong) for _, _, wrong in rows), 0)
+first = [env for outcome, env, _ in rows if outcome.steps == ["pokusaj 1"]]
+check("(a) kad prvi pokusaj uspe, najvise 3 ispravke", all(search_steps(env) <= 1 + pie.VIEW_CORRECTIONS for env in first), True)
+check("(a) ispravke idu kroz Hands.move_to (pokret se vidi u tragu)",
+      any("ispravka" in line for env in first for line in env.pie.trail), True)
 env = view_env("fix-ab", fridge_pos=(3.0, 0.0, 2.0), true_mirror=-1)
 wrong_memory(env, 1)
-outcome = run(env)
-check("(a) pogresna zizna (0.6x) i pogresno ogledalo: rukama u prvom pokusaju, bez kamere iz moda",
-      (outcome.ok, env.commands, env.mod.focus_calls, env.world.selected), (True, [(1, "clicking")], [], [11]))
-check("(a) prva tacka promasi, posle najvise 3 ispravke hover javi metu", 2 <= search_steps(env) <= 1 + pie.VIEW_CORRECTIONS, True)
-check("(a) ispravke idu kroz Hands.move_to (pokret se vidi u tragu)", any("ispravka" in line for line in env.pie.trail), True)
+run(env)
 for spot in ((-2.5, 0.0, 3.0), (2.0, 0.0, -1.5), (-3.0, 0.0, -1.0), (4.0, 0.0, 3.5)):
     env = view_env("fix-ab", fridge_pos=spot, true_mirror=-1)
     outcome = run(env)
@@ -567,17 +548,70 @@ env = view_env("fix-ab", fridge_pos=(-1.0, 0.0, 2.5), true_mirror=-1)
 outcome = run(env)
 check("(b) naucen model: pogodi iz prve", (outcome.ok, search_steps(env)), (True, 1))
 
-for number, spot in enumerate(((3.0, 0.0, 2.0), (-2.5, 0.0, 3.0), (-1.0, 0.0, 2.5))):
-    env = view_env("fix-e", fridge_pos=spot, true_mirror=-1, hover_on_change=True)     # isto pamcenje
-    # Kursor ne krece sa prave sredina ekrana - meta: pokret duz zraka iz sredine ne kaze gde je bio hover
-    # (prvi hover je pod polaznom tackom), pa bi ishod zavisio od slucajne krivine putanje.
-    env.backend.pos = (400, 1000)
-    if number == 0:
-        wrong_memory(env, 1)
-    outcome = run(env)
-    check("(e) igra javlja hover samo pri prelasku (tacka = mesto ulaska, ne kraj pokreta), meta %s: rukama" % (spot,),
-          (outcome.ok, env.commands, search_steps(env) <= 1 + pie.VIEW_CORRECTIONS), (True, [(1, "clicking")], True))
-check("(e) i tada nauci ogledalo", env.memory.mirror(), -1)
+# (e) Igra javlja hover samo pri prelasku (tacka = mesto ulaska, ne kraj pokreta), kursor krece bilo odakle (i sa
+# prave sredina ekrana - meta, gde ni putanja ne kaze gde je bio hover): to je stvarna stopa, ne izbegnut slucaj.
+rows = rate_runs("fix-e", prepare=lambda env: wrong_memory(env, 1), seeds=RATE_SEEDS, true_mirror=-1, hover_on_change=True)
+check("(e) hover samo pri prelasku, 20 polozaja: bar 12/20 rukama u prvom pokusaju",
+      by_hand(rows, 1) >= FIRST_TRY_MIN_RATE, True)
+check("(e) i bar 19/20 rukama (prvi ili drugi pokusaj)", by_hand(rows) >= BY_HAND_MIN_RATE, True)
+check("(e) nijedan klik pored mete", sum(len(wrong) for _, _, wrong in rows), 0)
+for seed in (1, 2):
+    for number in range(6):           # isto pamcenje kroz nekoliko radnji: ogledalo se nauci (200 semena: najvise 6)
+        spot, start = spot_for(seed * 100 + number)
+        env = view_env("fix-e-learn-%d" % seed, fridge_pos=spot, seed=seed * 100 + number, true_mirror=-1, hover_on_change=True)
+        env.backend.pos = start
+        if number == 0:
+            wrong_memory(env, 1)
+        run(env)
+    check("(e) i tada nauci ogledalo (seme %d, 6 radnji)" % seed, env.memory.mirror(), -1)
+
+# Rok: nijedan korak (pokret + hover) se ne pocinje ako ne staje u svoj rok, i nijedan klik naslepo (C1).
+# Meta 3x3 px se hoverom tesko nalazi: trazenje traje do kraja svog vremena.
+ROUNDED = 0.005               # search["seconds"] je zaokruzeno na 0.01 s
+
+
+def tiny_runs(prefix, give_up):
+    rows = []
+    for seed in SEEDS:
+        env = view_env("%s-%d" % (prefix, seed), fridge_pos=(3.0, 0.0, 2.0), seed=seed, give_up=give_up)
+        env.world.objects[0]["size"] = (3, 3)
+        env.backend.pos = spot_for(seed)[1]
+        times = timed_commands(env)
+        wrong = wrong_clicks(env)
+        began = env.clock.now
+        rows.append((run(env), env, wrong, times, began))
+    return rows
+
+
+rows = tiny_runs("fix-time", 8.0)
+check("rok 8 s (hitno, 10 semena): jedan pokusaj sa celim vremenom - bez kamere iz moda, pa giveup modu",
+      all(not any(do == "focus" for _, do, _ in times) and times[-1][1] == "giveup" for _, _, _, times, _ in rows), True)
+check("rok 8 s: trazenje se zavrsi do poslednjeg klika minus vreme za meni (korak koji ne staje se ne pocinje)",
+      all(began + env.pie.search["seconds"] <= env.job.last_click_at - pie.FIND_TO_CLICK_SECONDS + ROUNDED
+          for _, env, _, _, began in rows), True)
+check("rok 8 s: nijedan klik (meta nije potvrdjena hoverom)", sum(len(env.backend.clicks()) for _, env, _, _, _ in rows), 0)
+rows = tiny_runs("fix-time2", 13.0)
+check("rok 13 s (10 semena): prvo trazenje se zavrsi do svog roka (6 s, ili koliko ostavlja drugi pokusaj)",
+      all(env.pie.search["seconds"] <= min(pie.FIRST_TRY_SECONDS, env.job.last_click_at - pie.SECOND_TRY_SECONDS - began) + ROUNDED
+          for _, env, _, _, began in rows), True)
+check("rok 13 s: drugi pokusaj (kamera iz moda) krece odmah posle prvog",
+      all(next(t for _, do, t in times if do == "focus") - began - env.pie.search["seconds"] <= 0.5
+          for _, env, _, times, began in rows), True)
+check("rok 13 s: nijedan klik pored mete", sum(len(wrong) for _, _, wrong, _, _ in rows), 0)
+
+# Hitna radnja sa pogresnim modelom (prava zizna 1.15, pamcenje 1.6) i malom metom: ruke ili urade radnju, ili je
+# daju modu - nikad klik pored mete (pre ispravke: ~70 % takvih radnji je kliknulo na pod pored mete).
+
+
+def urgent(env):
+    env.world.objects[0]["size"] = (40, 40)
+    env.world.true_focal = 1.15 * 1200
+
+
+rows = rate_runs("fix-urgent", prepare=urgent, give_up=6.0)
+check("hitno 6 s, pogresan model, mala meta (10 semena): nijedan klik pored mete", sum(len(w) for _, _, w in rows), 0)
+check("hitno: jedan pokusaj (nikad kamera iz moda), neuspeh ide modu (giveup)",
+      all(env.mod.focus_calls == [] and (outcome.ok or env.commands[-1][1] == "giveup") for outcome, env, _ in rows), True)
 
 env = view_env("fix-c", fridge_pos=(3.0, 0.0, 2.0), hover_pos=False)
 wrong_memory(env, 1)
@@ -607,21 +641,6 @@ outcome = run(env)
 check("stanje bez polozaja kamere: od sredine ekrana, ispravke iz hovera, rukama u prvom pokusaju",
       (outcome.ok, env.commands, env.mod.focus_calls, env.pie.search["fresh"], env.pie.search["spot"]),
       (True, [(1, "clicking")], [], False, [960, 600]))
-
-env = view_env("fix-time", fridge_pos=(3.0, 0.0, 2.0))
-env.world.objects[0]["size"] = (3, 3)        # meta se hoverom tesko nalazi
-times = timed_commands(env)
-began = env.clock.now
-env.job.give_up_at = began + 8.0
-run(env)
-focus_at = next((t for attempt, do, t in times if do == "focus"), None)
-check("rok 8 s: trazenje staje kad drugom pokusaju ostaje tek koliko mu treba, drugi (kamera iz moda) krece odmah",
-      (any("isteklo vreme" in line for line in env.pie.trail),
-       focus_at is not None and focus_at - began <= pie.FIRST_TRY_MIN_SECONDS + 1.5), (True, True))
-env = view_env("fix-time2", fridge_pos=(3.0, 0.0, 2.0))
-env.world.objects[0]["size"] = (3, 3)
-run(env)
-check("rok 13 s: prvo trazenje ne traje duze od ~6 s", env.pie.search["seconds"] <= pie.FIRST_TRY_SECONDS + 1.5, True)
 
 # ---------------------------------------------------------------- ActionLead
 print("\n== ActionLead.mark ==")

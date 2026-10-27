@@ -35,8 +35,11 @@ SETTLE_STILL_FRAMES = 3
 SETTLE_MIN_SECONDS = 0.3
 SETTLE_RELATIVE = 0.25            # smireno = ispod ovoliko najvece razlike do tada
 # Plan je trazio 0.35 s, ali mod salje dogadjaje na 0.5 s (stanje u rezimu probe) pa hover
-# stize i do 0.5 s kasno; R2.1 je zato merio sa 0.8 s.
+# stize i do 0.5 s kasno; R2.1 je zato merio sa 0.8 s. Posle pokreta ruke cekaju bar HOVER_SETTLE_SECONDS
+# (igra salje hover serveru, mod ga upise), pa prvo novo stanje moda - u njemu su svi hoveri do tada;
+# najduze HOVER_WAIT_SECONDS (kao ranije), i toliko se racuna kad se gleda da li korak staje u rok.
 HOVER_WAIT_SECONDS = 0.8
+HOVER_SETTLE_SECONDS = 0.3
 HOVER_POINTS = 4
 MENU_WAIT_SECONDS = 1.5
 MENU_SETTLE_SECONDS = 0.45
@@ -59,7 +62,6 @@ GUESS_MIN_SAMPLES = 2
 HOVER_NONE_JOBS = 3               # toliko posla zaredom bez hovera = igra ne javlja hover
 MEMORY_VERSION = 1
 NEAR_FACTOR = 1.2                 # natpisi menija se traze najvise PIE_RADIUS * ovo od tacke klika
-HOVER_MIN_REMAINING = 4.0         # manje od ovoliko sekundi do roka: bez trazenja hoverom
 # Kamera i ekran (R2.2b): koliko iznad poda predmeta ide klik dok se ne nauci (metri), koliko uzoraka se pamti.
 DEFAULT_LIFT = 0.6
 SIM_LIFT = 1.0
@@ -74,9 +76,19 @@ VIEW_UP_PX = 35                   # model kaze "tu je", a hover nije meta: jos m
 VIEW_MIN_STEP_PX = 8              # ispravka kraca od ovoga = model misli da je kursor vec na meti
 VIEW_PROBE_PX = 160               # bez polozaja kamere: jedan pokret u stranu da se vidi kako pod ide po ekranu
 VIEW_FLOOR_METERS = 0.3           # bez polozaja kamere: hover je "na podu" ako je ovoliko blizu poda mete
+# Vreme pokusaja (posle zavrsnog pregleda R2.2c/d). Sve se racuna od poslednjeg trenutka kad klik jos sme
+# (job.last_click_at: rok ruku + 1 s; mod preuzima 2 s posle roka ruku). Trajanja su izmerena u laznom svetu
+# (tests/sims/measure_hands.py --delovi, 90. percentil, ljudski kursor) i malo zaokruzena navise.
 FIRST_TRY_SECONDS = 6.0           # cilj: prvi pokusaj (strelice + trazenje) ne traje duze od ovoga
-SECOND_TRY_SECONDS = 6.0          # toliko treba drugom pokusaju (kamera iz moda, smirivanje, hover, meni, izbor)
-FIRST_TRY_MIN_SECONDS = 2.0       # i kad rok ne ostavlja mesta drugom pokusaju, prvi dobija bar ovoliko
+FIND_TO_CLICK_SECONDS = 3.8       # od tacke koju je hover potvrdio do klika na stavku (klik, meni, pogled, stavka)
+FOCUS_SECONDS = 1.0               # kamera iz moda: potvrda fokusa i smirena slika
+HOVER_STEP_SECONDS = 2.0          # jedan pokret do tacke i cekanje hovera
+# Drugi pokusaj (kamera iz moda): fokus, dve tacke za hover, pa meni i izbor.
+SECOND_TRY_SECONDS = FOCUS_SECONDS + 2 * HOVER_STEP_SECONDS + FIND_TO_CLICK_SECONDS
+FIRST_TRY_MIN_SECONDS = 2 * HOVER_STEP_SECONDS    # prvi pokusaj kraci od ovoga (pre drugog) nema smisla
+# Manje vremena do poslednjeg klika od ovoga (hitna radnja): jedan pokusaj, koji trazi do
+# last_click_at - FIND_TO_CLICK_SECONDS, pa mod - dva pokusaja ne bi stala.
+TWO_TRIES_MIN_SECONDS = FIRST_TRY_MIN_SECONDS + SECOND_TRY_SECONDS
 VIEW_LOCATE_LAST = 6              # ovoliko poslednjih hovera pokreta trazi se na putanji (redosled bira ogledalo)
 VIEW_HOVERS_LOGGED = 3            # u JSON-u neuspeha: poslednji hoveri svakog pokreta
 FOCUS_NEAR_METERS = 1.5           # drugi pokusaj uci iz hovera tek kad stanje javi kameru na meti (ne staru)
@@ -414,6 +426,11 @@ def _pick_pos(event: dict) -> tuple[float, float, float] | None:
     return pos if len(pos) == 3 else None
 
 
+def _last_click(job) -> float | None:
+    """Posle ovoga guard ne pusta klik (ClickJob.last_click_at); posao bez toga: rok ruku, ili None."""
+    return getattr(job, "last_click_at", getattr(job, "give_up_at", None))
+
+
 @dataclass
 class Failure:
     """Zasto korak nije uspeo i da li ima smisla pokusati ponovo (retry) kod drugog pomaka."""
@@ -481,6 +498,18 @@ class PieHands:
                 lines.append(line)
         return windows.View(view.rect, view.image, lines)
 
+    def _hover_wait(self) -> None:
+        """Posle pokreta: bar HOVER_SETTLE_SECONDS, pa do prvog novog stanja moda, najduze HOVER_WAIT_SECONDS."""
+        states = getattr(self.events, "states", None)
+        if states is None:
+            self.sleep(HOVER_WAIT_SECONDS)
+            return
+        self.sleep(HOVER_SETTLE_SECONDS)
+        seen = states()
+        limit = self.now() + HOVER_WAIT_SECONDS - HOVER_SETTLE_SECONDS
+        while states() == seen and self.now() < limit:
+            self.sleep(min(0.05, limit - self.now()))     # ne preko roka koraka
+
     def _wait_event(self, what: str, after: int, timeout: float) -> dict | None:
         deadline = self.now() + timeout
         while True:
@@ -542,7 +571,10 @@ class PieHands:
         self.hands.bounds = rect
         self.trail = []
         began = self.now()
-        until = min(began + FIRST_TRY_SECONDS, max(job.give_up_at - SECOND_TRY_SECONDS, began + FIRST_TRY_MIN_SECONDS))
+        if getattr(job, "one_try", False):
+            until = _last_click(job) - FIND_TO_CLICK_SECONDS       # jedini pokusaj: trazi dok jos stizu meni i izbor
+        else:
+            until = min(began + FIRST_TRY_SECONDS, _last_click(job) - SECOND_TRY_SECONDS)
         pose = self._pose()
         pos = self._target_pos(job)
         aim = view.lifted(pos, self.memory.lift(job.target.get("type") or ""))     # telo mete, ne pod
@@ -572,9 +604,8 @@ class PieHands:
         if spot is None:
             spot = (int(rect.x + rect.w // 2), int(rect.y + rect.h // 2))
         self.search["spot"] = list(spot)
-        deadline = getattr(job, "give_up_at", None)
-        hurry = deadline is not None and deadline - self.now() < HOVER_MIN_REMAINING
-        if self.memory.hover_works() is False or hurry:
+        if self.memory.hover_works() is False:
+            # Igra ne javlja hover: klik bez potvrde (stari put). Dok hover radi (ili se ne zna), nikad.
             if pose is None:
                 return Failure("nema polozaja kamere ni hovera")
             return spot[0], spot[1], "guess"
@@ -594,17 +625,22 @@ class PieHands:
         visited: list[tuple[int, int]] = []      # izracunate tacke (pre pomaka): ispravka na isto mesto ne pomaze
         x, y = spot
         for step in range(VIEW_CORRECTIONS + 1):
-            if step > 0 and self.now() >= until:
-                self._note("prvi pokusaj: isteklo vreme za trazenje (%d ispravki)" % (step - 1))
-                break
-            visited.append((x, y))
-            jittered = self._jitter(x, y)
-            if view.in_safe(rect, *jittered):
-                x, y = jittered          # R2.2d: ne uvek isti piksel; hover posle pokreta proverava bas ovu tacku
+            goal = (x, y)
+            if step == 0:
+                # R2.2d: ne uvek isti piksel. Samo prva tacka: ispravke su racunate iz hovera (i tako se razlikuju),
+                # a pomak ispravke bi mali predmet (posude, bara) mogao da promasi i potrosi jos jedan korak.
+                jittered = self._jitter(x, y)
+                goal = jittered if view.in_safe(rect, *jittered) else (x, y)
             n0 = self.events.last_n()
             before = self._pose() if pose is not None else None
-            path = self._move_traced(x, y, overshoot=step == 0)
-            self.sleep(HOVER_WAIT_SECONDS)
+            path = self._move_traced(goal[0], goal[1], overshoot=step == 0, until=until)
+            if path is None:
+                # Korak (pokret + hover) ne bi stao u rok: ne pocinje se.
+                self._note("prvi pokusaj: isteklo vreme za trazenje (%d ispravki)" % max(step - 1, 0))
+                break
+            visited.append((x, y))
+            computed, (x, y) = (x, y), goal      # hover posle pokreta proverava bas ovu tacku
+            self._hover_wait()
             hovers = self.events.since(n0, "hover")
             seen = seen or bool(hovers)
             self.search["steps"].append({"at": [x, y], "hovers": len(hovers)})
@@ -642,26 +678,35 @@ class PieHands:
             if any(math.hypot(nxt[0] - a, nxt[1] - b) < VIEW_MIN_STEP_PX for a, b in visited):
                 if nudged or (hovers and not fresh):
                     break                 # nista novo (hover bez tacke sveta): ista tacka bi dala isti hover
-                nudged, nxt = True, (x, y - VIEW_UP_PX)
+                nudged, nxt = True, (computed[0], computed[1] - VIEW_UP_PX)   # od izracunate tacke, bez pomaka
             nxt = (int(round(nxt[0])), int(round(nxt[1])))
             if not view.in_safe(rect, *nxt):
                 self._note("ispravka vodi van sigurnog dela ekrana (%d, %d)" % nxt)
                 break
             self._note("ispravka %d: (%d, %d) -> (%d, %d)" % (step + 1, x, y, nxt[0], nxt[1]))
             x, y = nxt
+        if not self.search["steps"]:
+            return Failure("nema vremena za trazenje")      # ni prvi korak nije stao u rok: kursor se nije pomerio
         self.memory.hover_seen(seen)
         self._note("meta nije pod kursorom posle %d tacaka od (%d, %d)" % (len(self.search["steps"]), spot[0], spot[1]))
         return Failure("meta nije nadjena na ekranu")
 
-    def _move_traced(self, x: int, y: int, overshoot: bool) -> list[tuple[int, int]]:
-        """Kursor do (x, y) kroz Hands.move_to; vraca sve tacke kroz koje je prosao (od polaska)."""
+    def _move_traced(self, x: int, y: int, overshoot: bool, until: float | None = None) -> list[tuple[int, int]] | None:
+        """Kursor do (x, y) kroz Hands.move_to; vraca sve tacke kroz koje je prosao (od polaska).
+
+        until: pokret i cekanje hovera (HOVER_WAIT_SECONDS) moraju da se zavrse do tada. Ako ne mogu ni brzim
+        pokretom, kursor se ne pomera i vraca se None.
+        """
+        budget = None if until is None else until - self.now() - HOVER_WAIT_SECONDS
+        if budget is not None and budget <= 0:
+            return None
         path = [tuple(self.hands.backend.cursor())]
         self.hands.trace = path
         try:
-            self.hands.move_to(x, y, overshoot=overshoot)
+            moved = self.hands.move_to(x, y, overshoot=overshoot, budget=budget)
         finally:
             self.hands.trace = None
-        return path
+        return path if moved is not False else None
 
     def _local_model(self, rect, pairs) -> tuple[float, int]:
         """Zizna i ogledalo za ovaj pokusaj: iz hovera ovog pokusaja (poslednje ogledalo, srednja zizna), inace pamcenje."""
@@ -754,8 +799,6 @@ class PieHands:
                 return Failure("strelice ne pomeraju kameru")
             if self.now() >= job.give_up_at:
                 return Failure("nema vremena", retry=False)
-            if until is not None and self.now() >= until:
-                return Failure("prvi pokusaj: isteklo vreme za strelice")
             mirror = self.memory.mirror() or 1
             forward, right = view.ground_offset(pose, pos, mirror)
             axis, distance = ("forward", forward) if abs(forward) >= abs(right) else ("right", right)
@@ -763,6 +806,8 @@ class PieHands:
             key = PAN_KEYS[(axis, want * self.memory.pan_sign(axis))]
             speed = self.memory.pan_speed()
             seconds = PAN_FIRST_SECONDS if speed is None else min(PAN_SECONDS[1], max(PAN_SECONDS[0], abs(distance) / speed))
+            if until is not None and self.now() + seconds + PAN_SETTLE_SECONDS + PAN_POSE_WAIT_SECONDS > until:
+                return Failure("prvi pokusaj: isteklo vreme za strelice")    # pritisak ne bi stao u rok
             self._note("kamera: %s %.2f s (meta %.1f m %s)" % (key, seconds, abs(distance), axis))
             self.hands.hold(key, seconds)
             self.sleep(PAN_SETTLE_SECONDS)
@@ -823,8 +868,13 @@ class PieHands:
         return [loc_text(part, self.strings) for part in (menu.get("want") or {}).get("path") or []]
 
     # ------------------------------------------------------------ nisanjenje
-    def aim(self, job, rect, attempt: int) -> tuple[int, int, float, str]:
-        """(x, y, dy, how): tacka klika na predmet. how: 'hover' (igra je potvrdila metu) ili 'guess'."""
+    def aim(self, job, rect, attempt: int) -> tuple[int, int, float, str] | Failure:
+        """(x, y, dy, how): tacka klika na predmet. how: 'hover' (igra je potvrdila metu) ili 'guess'.
+
+        'guess' (klik bez potvrde) samo kad igra ne javlja hover. Dok hover radi (ili se jos ne zna), tacka koju
+        hover nije potvrdio - ili nema vremena da je potvrdi - daje Failure: radnju tada ubacuje mod, bez klika
+        pored mete. Svaka tacka (pokret + hover) mora da stane do poslednjeg klika minus FIND_TO_CLICK_SECONDS.
+        """
         self._rect = rect
         self.hands.bounds = rect
         if attempt <= 1 and not getattr(job, "view_tried", False):
@@ -834,24 +884,32 @@ class PieHands:
         cx, cy = rect.x + rect.w // 2, rect.y + rect.h // 2
         points = [self._inside(cx, cy + dy * rect.h) + (dy,) for dy in dys]
         first = min(max(attempt, 1) - 1, len(points) - 1)     # drugi pokusaj = malo pomereno
-        deadline = getattr(job, "give_up_at", None)
-        hurry = deadline is not None and deadline - self.now() < HOVER_MIN_REMAINING
-        if self.memory.hover_works() is not False and not hurry:
-            seen = False
-            for x, y, dy in points[first:first + HOVER_POINTS]:
-                x, y = self._jitter(x, y)   # R2.2d: klik (posle potvrde hoverom) ne ide uvek u isti piksel
-                n0 = self.events.last_n()
-                path = self._move_traced(x, y, overshoot=False)
-                self.sleep(HOVER_WAIT_SECONDS)
-                hovers = self.events.since(n0, "hover")
-                seen = seen or bool(hovers)
-                self._learn_focused(job, hovers, path, rect)
-                if hovers and hovers[-1].get("target_id") == target.get("id"):
-                    self.memory.hover_seen(True)
-                    return x, y, dy, "hover"
-            self.memory.hover_seen(seen)
-        x, y, dy = points[first]
-        return x, y, dy, "guess"
+        if self.memory.hover_works() is False:
+            x, y, dy = points[first]
+            return x, y, dy, "guess"
+        deadline = _last_click(job)
+        until = None if deadline is None else deadline - FIND_TO_CLICK_SECONDS
+        seen, tried = False, 0
+        for x, y, dy in points[first:first + HOVER_POINTS]:
+            x, y = self._jitter(x, y)   # R2.2d: klik (posle potvrde hoverom) ne ide uvek u isti piksel
+            n0 = self.events.last_n()
+            path = self._move_traced(x, y, overshoot=False, until=until)
+            if path is None:
+                if tried:
+                    self.memory.hover_seen(seen)
+                self._note("nema vremena da hover potvrdi metu (%d tacaka) - bez klika, radnju ubacuje mod" % tried)
+                return Failure("nema vremena za hover", retry=False)
+            tried += 1
+            self._hover_wait()
+            hovers = self.events.since(n0, "hover")
+            seen = seen or bool(hovers)
+            self._learn_focused(job, hovers, path, rect)
+            if hovers and hovers[-1].get("target_id") == target.get("id"):
+                self.memory.hover_seen(True)
+                return x, y, dy, "hover"
+        self.memory.hover_seen(seen)
+        self._note("hover nije potvrdio metu ni u jednoj od %d tacaka - bez klika naslepo" % tried)
+        return Failure("hover nije potvrdio metu")
 
     # ------------------------------------------------------------ otvaranje
     def open(self, job, x: int, y: int) -> dict | Failure:

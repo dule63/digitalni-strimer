@@ -338,3 +338,87 @@ def objects():
              "entries": [item("Water", 31)]},
             {"id": 104, "name": "Mia", "type": "sim", "level": 0, "rect": (500, 700, 560, 800),
              "entries": [category("Friendly", [item("Chat", 41), item("Tell Joke", 42)]), item("Hug", 43)]}]
+
+
+# ---------------------------------------------------------------- lazni mod (strana bota, R2.2)
+FRIDGE_TARGET = {"id": 101, "type": "object_fridge", "name": "Fridge", "level": 0}
+SIM_TARGET = {"id": 104, "type": "sim", "name": "Mia", "level": 0}
+TERMINAL = ("done", "pushed", "failed")
+
+
+class FakeMod:
+    """Mod kakvog vidi bot: odgovara na naloge ruku kao ticker i na 0.5 s salje stanje (ModEvents.feed)."""
+
+    def __init__(self, world, events, clock, labels, batch=7, target=FRIDGE_TARGET, confirm=True):
+        self.world, self.events, self.clock = world, events, clock
+        self.batch, self.confirm = batch, confirm
+        self.items = [{"index": i, "id": "101:5004:%d" % i, "label": label, "status": "waiting", "target": target,
+                       "step": None, "attempt": 0, "why": None, "interaction": None} for i, label in enumerate(labels)]
+        self.current, self.pie_seen, self.selected_base = 0, 0, 0
+        self.focus_calls = []
+        self.version, self.seq = "t1", 0
+        self.tick_at = self.fed_at = float("-inf")
+        self.last_batch = None
+        self.window = None      # otvoren prozor igre koji mod javlja botu ({"id": ...})
+        self.over = False       # grupa je zatvorena (posle poslednjeg stanja koje je jos nosilo hands_batch)
+        self.report_camera = True   # False: igra jos nije javila kameru (stanje bez polozaja kamere)
+
+    def item(self):
+        return self.items[self.current] if self.current < len(self.items) else None
+
+    def tick(self):
+        now = self.clock.now
+        if now - self.tick_at < 0.1:
+            return
+        self.tick_at = now
+        reply = self.events.reply_fields()
+        job = reply.get("hands_job")
+        self.pie_seen = max(self.pie_seen, reply.get("pie_seen", 0))
+        item = self.item()
+        if job and item and item["status"] not in TERMINAL and job["batch"] == self.batch and job["index"] == item["index"]:
+            self._apply(item, job)
+        if item and item["status"] == "clicking" and self.confirm and len(self.world.selected) > self.selected_base:
+            item.update(status="done", interaction=900 + item["index"], by="hands", ok=True, result="u redu od igraca")
+        finished = self._advance()
+        if finished or now - self.fed_at >= 0.5:
+            self.feed()
+
+    def _apply(self, item, job):
+        attempt = job.get("attempt") or 0
+        if job["do"] == "focus" and item.get("focused") != attempt:
+            item.update(focused=attempt, status="focus", step="focus", attempt=attempt)
+            self.focus_calls.append(attempt)
+            self.world.focus(item["target"]["id"])
+        elif job["do"] == "clicking" and (item["status"] != "clicking" or item["attempt"] != attempt):
+            item.update(status="clicking", step="clicking", attempt=attempt)
+            self.selected_base = len(self.world.selected)
+        elif job["do"] == "giveup":
+            item.update(status="pushed", why=job.get("why"), ok=True, result="ubaceno", by="mod")
+
+    def _advance(self):
+        while self.item() is not None and self.item()["status"] in TERMINAL:
+            self.current += 1
+        if self.item() is None and self.last_batch is None:
+            self.last_batch = {"batch": self.batch, "results": [
+                {"id": i["id"], "label": i["label"], "ok": bool(i.get("ok")), "result": i.get("result"), "by": i.get("by")}
+                for i in self.items]}
+            return True
+        return False
+
+    def feed(self):
+        self.fed_at = self.clock.now
+        self.seq += 1
+        state = {}
+        if self.last_batch is not None:
+            state["last_batch"] = self.last_batch     # kao u modu: ostaje u svim kasnijim stanjima
+        if not self.over:
+            # Poslednje stanje grupe nosi i hands_batch i dogadjaje (mod ga pravi pre nego sto zatvori grupu).
+            state["hands_batch"] = {"batch": self.batch, "current": min(self.current, len(self.items) - 1),
+                                    "items": [dict(i) for i in self.items]}
+            state["pie_events"] = [e for e in self.world.events.items if e["n"] > self.pie_seen]
+            camera = self.world.camera if self.report_camera else None
+            state["camera"] = {"camera": list(camera["camera"]), "target": list(camera["target"])} if camera else None
+            self.over = self.last_batch is not None
+        if self.window:
+            state["window"] = self.window
+        self.events.feed(state, (self.version, self.seq))

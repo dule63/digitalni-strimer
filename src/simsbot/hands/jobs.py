@@ -20,7 +20,8 @@ from config import LOG_DIR, REPO_ROOT
 from . import screen, windows
 from .idle import Idler
 from .input import PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend
-from .pie import ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, ClickMemory, Failure, PieHands, wait_still
+from .pie import (ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, TWO_TRIES_MIN_SECONDS, ClickMemory, Failure,
+                  PieHands, wait_still)
 from .windows import HandsWorker, Outcome, Task, WindowHands
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ class ModEvents:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._states = 0                       # stanja sa dogadjajima kuka (raste i posle restarta moda)
         self._reset()
 
     def _reset(self) -> None:
@@ -126,6 +128,8 @@ class ModEvents:
                 self._reset()
             if stamp is not None:
                 self._stamp = stamp
+            if "pie_events" in state:
+                self._states += 1
             for event in state.get("pie_events") or []:
                 number = event.get("n")
                 if not isinstance(number, int):
@@ -181,6 +185,11 @@ class ModEvents:
         with self._lock:
             return [event for n, event in sorted(self._events.items())
                     if n > number and (what is None or event.get("what") == what)]
+
+    def states(self) -> int:
+        """Koliko je stanja sa dogadjajima kuka stiglo do sada: novo stanje = mod je javio sve hovere do tada."""
+        with self._lock:
+            return self._states
 
     def camera(self) -> dict | None:
         """{"camera": [...], "target": [...]} iz poslednjeg stanja koje ga je nosilo, ili None."""
@@ -252,6 +261,12 @@ class ClickJob:
     give_up_at: float               # posle ovoga ruke ne pocinju novi pokusaj
     outcome: Outcome | None = None  # puni ga ko je pokrenuo posao (done), na kraju
     view_tried: bool = False        # prvi pokusaj je bio bez kamere iz moda (R2.2c)
+    one_try: bool = False           # kratak rok (hitno): jedan pokusaj sa celim vremenom, pa mod (run_click_job)
+
+    @property
+    def last_click_at(self) -> float:
+        """Posle ovoga nijedan klik misem (guard): mod preuzima MOD_MARGIN_SECONDS posle roka ruku."""
+        return self.give_up_at + MOD_MARGIN_SECONDS - CLICK_MIN_LEFT
 
 
 def _give_up(events: ModEvents, job: ClickJob, attempt: int, why: str, steps: list[str] | None = None,
@@ -288,7 +303,7 @@ def _make_guard(job: ClickJob, events: ModEvents, clock, attempt: int):
             return "mod ne drzi radnju"
         if item.get("status") != "clicking" or item.get("attempt") != attempt:
             return "mod je preuzeo radnju" if item.get("status") in ITEM_TAKEN + (ITEM_DONE,) else "mod ne drzi radnju"
-        if clock() + CLICK_MIN_LEFT > job.give_up_at + MOD_MARGIN_SECONDS:
+        if clock() > job.last_click_at:
             return "nema vremena (rok moda)"
         return None
 
@@ -301,9 +316,13 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
     rect = pie.game_rect()
     record["rect"] = [rect.x, rect.y, rect.w, rect.h]
     view_ready = getattr(pie, "can_view", None)
+    clicking_sent = False
     if attempt == 1 and view_ready is not None and view_ready(job):
-        # R2.2c: ruke same nadju metu (izracunato mesto, strelice ako treba), bez kamere iz moda.
+        # R2.2c: ruke same nadju metu (izracunato mesto, strelice ako treba), bez kamere iz moda. Nalog 'clicking'
+        # ide odmah (kamera iz moda ne treba): mod ga potvrdi dok ruke traze, pa klik ne ceka na potvrdu.
         job.view_tried = True
+        events.command(job.batch, job.index, attempt, "clicking")
+        clicking_sent = True
         found = pie.view_aim(job, rect)
         if getattr(pie, "search", None):
             record["search"] = pie.search      # poza, meta, izracunat piksel, svaki hover (za JSON neuspeha)
@@ -327,10 +346,15 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
             record["settle"] = round(seconds, 2)
         if clock() >= job.give_up_at:
             return Failure("nema vremena", retry=False)
-        x, y, dy, how = pie.aim(job, rect, focus_try)
+        aimed = pie.aim(job, rect, focus_try)
+        if isinstance(aimed, Failure):
+            record["aim"] = {"why": aimed.why}
+            return aimed                       # hover nije potvrdio metu: nema klika naslepo
+        x, y, dy, how = aimed
     marks.append((x, y))
     record["aim"] = {"x": x, "y": y, "dy": dy, "how": how}
-    events.command(job.batch, job.index, attempt, "clicking")
+    if not clicking_sent:
+        events.command(job.batch, job.index, attempt, "clicking")
     item = _wait_item(events, job, pie, clock,
                       lambda i: i.get("status") == "clicking" and i.get("attempt") == attempt, CLICK_ACK_SECONDS)
     if _taken(item):
@@ -432,6 +456,8 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
             return _give_up(events, job, 1, reason, stopped=True)
         why = "nema vremena"
         failure = None
+        # Kratak rok (hitna radnja): drugi pokusaj ne bi stao, pa prvi dobija celo vreme, a posle njega radi mod.
+        job.one_try = job.last_click_at - clock() < TWO_TRIES_MIN_SECONDS
         for attempt in range(1, ATTEMPTS + 1):
             if clock() >= job.give_up_at:
                 why = "nema vremena"
@@ -445,7 +471,7 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
                 return Outcome(True, why_ok, ["pokusaj %d" % attempt])
             record["why"] = why = failure.why
             log.info("Ruke: %s - pokusaj %d: %s", job.label or job.option_id, attempt, failure.why)
-            if not failure.retry:
+            if not failure.retry or job.one_try:
                 break
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "?")) for t in tries]
         if tries and failure is not None and failure.no_giveup:

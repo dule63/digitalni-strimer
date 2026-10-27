@@ -24,8 +24,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from simsbot.hands import screen, windows  # noqa: E402
 from simsbot.hands.idle import EDGE_MARGIN_PX, Idler  # noqa: E402
-from simsbot.hands.input import (KEYS, OVERSHOOT_MIN_DISTANCE, PLAYER_QUIET_SECONDS, SWING_MIN_DISTANCE, Hands,  # noqa: E402
-                                 HandsStopped, mouse_path, travel_seconds)
+from simsbot.hands.input import (CORRECTION_SLOWNESS, HURRY_MIN_PACE, KEYS, OVERSHOOT_MIN_DISTANCE,  # noqa: E402
+                                 PLAYER_QUIET_SECONDS, SWING_MIN_DISTANCE, TEMPO, Hands, HandsStopped, base_seconds,
+                                 mouse_path, travel_seconds)
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
 from hands_fakes import (CHAR, GAME, RECIPES, SIZES, Clock, FakeBackend, FakeEyes, FakePicker,  # noqa: E402
                          FakeTextWindow, line, setup, text_window_image)
@@ -418,16 +419,16 @@ class Timed(Recorder):
 
 
 def gesture(seed, target=(1500, 900), start=(300, 300), click=True, **kwargs):
-    """Jedan pokret (klik ili move_to) uz spisak poteza: (kraj, slowness, curve, pause, pocetak) svakog _travel."""
+    """Jedan pokret (klik ili move_to) uz spisak poteza: (kraj, sekundi, curve, pause, pocetak) svakog _travel."""
     backend = Timed(Clock())
     backend.pos = start
     hands = Hands(backend, random.Random(seed))
     legs = []
     original = hands._travel
 
-    def travel(end, slowness, curve=1.0, pause=0.0):
-        legs.append((end, slowness, curve, pause, backend.clock.now))
-        original(end, slowness, curve=curve, pause=pause)
+    def travel(end, seconds, curve=1.0, pause=0.0):
+        legs.append((end, seconds, curve, pause, backend.clock.now))
+        original(end, seconds, curve=curve, pause=pause)
 
     hands._travel = travel
     hands.trace = []
@@ -511,6 +512,46 @@ for seed in range(40):
     hands.click(1395, 104)
     edge_ok = edge_ok and all(box_edge.contains(x, y) for x, y in backend.trail) and backend.clicks() == [(1395, 104)]
 check("cilj u uglu prozora: sve tacke unutra, klik na cilju", edge_ok, True)
+
+print("\n== pokret sa rokom (move_to budget) ==")
+# Korak trazenja ne sme da pocne ako ne staje u svoj rok: pokret sa budget-om ili stane u njega (brze: zamah i
+# jedna ispravka, bez zastoja), ili se ne pocinje (False, kursor se ne pomera).
+roomy = [gesture(seed, click=False) for seed in range(30)]
+roomy_budget = [gesture(seed, click=False, budget=100.0) for seed in range(30)]
+check("dovoljan rok: isti pokret kao bez roka (isti potezi i vreme)",
+      all(a.trail == b.trail and a.times == b.times for (a, _, _), (b, _, _) in zip(roomy, roomy_budget)), True)
+FASTEST = TEMPO[0] * CORRECTION_SLOWNESS[0] * 0.85      # najbrza obicna ispravka, puta osnovno vreme
+budget_ok, squeezed, refused, slow_enough = True, 0, 0, True
+for seed in range(120):
+    budget = 0.25 + (seed % 12) * 0.08                  # 0.25-1.13 s; obican pokret od ~1300 px traje ~0.6-1.6 s
+    backend = Timed(Clock())
+    backend.pos = long_start
+    hands = Hands(backend, random.Random(seed))
+    hands.trace = []
+    legs = []
+    original = hands._travel
+
+    def travel(end, seconds, curve=1.0, pause=0.0, legs=legs, original=original, backend=backend):
+        legs.append((end, seconds, pause, backend.cursor()))
+        original(end, seconds, curve=curve, pause=pause)
+
+    hands._travel = travel
+    moved = hands.move_to(*long_target, budget=budget)
+    if not moved:
+        refused += 1
+        budget_ok = budget_ok and backend.trail == [] and backend.pos == long_start and backend.clock.now == 0.0
+        continue
+    budget_ok = budget_ok and backend.clock.now <= budget + 1e-9 and backend.pos == long_target and hands.trace == backend.trail
+    if len(legs) == 2 and all(leg[2] == 0.0 for leg in legs):
+        squeezed += 1
+    slow_enough = slow_enough and all(
+        leg[1] >= min(HURRY_MIN_PACE, FASTEST) * base_seconds(math.hypot(leg[0][0] - leg[3][0], leg[0][1] - leg[3][1])) - 1e-9
+        for leg in legs)
+check("sa rokom: pokret se zavrsi do roka, tacno na cilju, trace ima svaku tacku (ili se ne pocinje: ni jedan pomeraj)",
+      budget_ok, True)
+check("kratak rok: zamah i jedna ispravka bez zastoja (desava se), a premali rok odbija pokret (desava se)",
+      (squeezed >= 10, refused >= 5), (True, True))
+check("ni u zurbi potez nije brzi od najbrze obicne ispravke (HURRY_MIN_PACE osnovnog vremena)", slow_enough, True)
 
 print("\n== nalazenje teksta ==")
 lines = [line("COOK...", 907, 296), line("Garden Salad Tomato (0/1) 1 S3", 667, 472), line("Mac and Cheese", 668, 555),

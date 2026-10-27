@@ -48,6 +48,10 @@ MID_PAUSE_SECONDS = (0.1, 0.3)
 MID_PAUSE_MIN_DISTANCE = 200        # (procena) kraci pokret ne zastaje usput
 MID_PAUSE_AT = (0.4, 0.6)           # deo pokreta gde kursor zastane
 CLICK_HESITATE_SECONDS = (0.05, 0.4)  # oklevanje pred klikom (kursor vec stoji na meti)
+# Pokret sa rokom (move_to budget): kad obican pokret ne stane u rok, ide zamah i jedna ispravka bez zastoja,
+# brze - ali nijedan potez brze od ovoga puta osnovno vreme (najbrzi obican zamah je ~0.48x). Ni tako ne staje:
+# pokret se ne pocinje.
+HURRY_MIN_PACE = 0.5
 # Oblik putanje: ubrzanje/usporenje i kriva se razlikuju od pokreta do pokreta, bez drhtanja
 # (nema visokofrekventnog suma: samo jedan blag talas preko celog pokreta).
 PEAK_SKEW = (0.8, 1.25)             # (procena) vreme^k: k < 1 krene brze, k > 1 duze ubrzava
@@ -110,13 +114,19 @@ def _profile(t: float, skew: float, blend: float) -> float:
     return blend * _ease(s) + (1.0 - blend) * s * s * (3.0 - 2.0 * s)
 
 
+def base_seconds(distance: float) -> float:
+    """Osnovno vreme pokreta: dalji cilj trazi vise vremena, ali ne srazmerno (kao kod coveka)."""
+    return 0.18 + 0.09 * math.log2(1.0 + distance / 12.0)
+
+
 def travel_seconds(distance: float, rng: random.Random) -> float:
-    """Dalji cilj trazi vise vremena, ali ne srazmerno (kao kod coveka)."""
-    return (0.18 + 0.09 * math.log2(1.0 + distance / 12.0)) * rng.uniform(0.85, 1.25)
+    """Osnovno vreme uz malo nasumicnosti (svaki pokret malo drugaciji)."""
+    return base_seconds(distance) * rng.uniform(0.85, 1.25)
 
 
 def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random,
-               slowness: float = 1.0, curve: float = 1.0, pause: float = 0.0) -> list[tuple[int, int, float]]:
+               slowness: float = 1.0, curve: float = 1.0, pause: float = 0.0,
+               duration: float | None = None) -> list[tuple[int, int, float]]:
     """Tacke (x, y, pauza pre te tacke) od start do end: blaga kriva, nejednaka brzina.
 
     Putanja je glatka, bez drhtanja (izmena 2026-10-22 posle probe u igri): kriva sa dve kontrolne
@@ -125,13 +135,15 @@ def mouse_path(start: tuple[int, int], end: tuple[int, int], rng: random.Random,
     slowness: koliko puta sporije od obicnog pokreta (2.0 = dvaput duze).
     curve: deo obicne krivine (0 = prava linija; ispravke su skoro prave).
     pause: sekundi zastoja usput - kursor uspori do stajanja, zastane, pa nastavi istom krivom.
+    duration: tacno trajanje pokreta bez zastoja (inace travel_seconds * slowness).
     """
     sx, sy = start
     ex, ey = end
     distance = math.hypot(ex - sx, ey - sy)
     if distance < 2:
         return [(ex, ey, 0.0)]
-    duration = travel_seconds(distance, rng) * slowness
+    if duration is None:
+        duration = travel_seconds(distance, rng) * slowness
     steps = max(6, int(duration / PATH_STEP_SECONDS))
     # Dve kontrolne tacke malo sa strane - putanja nije prava linija.
     nx, ny = -(ey - sy) / distance, (ex - sx) / distance
@@ -395,9 +407,8 @@ class Hands:
         aside = self.rng.uniform(*SWING_ASIDE_PX) * self.rng.choice((-1, 1))
         return self._clamp(start[0] + dx * reach - uy * aside, start[1] + dy * reach + ux * aside, OVERSHOOT_EDGE_PX)
 
-    def _partway(self, target: tuple[int, int]) -> tuple[int, int]:
-        """Prva od dve ispravke: deo ostatka puta do cilja, malo u stranu."""
-        here = self.backend.cursor()
+    def _partway(self, here: tuple[int, int], target: tuple[int, int]) -> tuple[int, int]:
+        """Prva od dve ispravke: deo ostatka puta od here do cilja, malo u stranu."""
         dx, dy = target[0] - here[0], target[1] - here[1]
         dist = math.hypot(dx, dy)
         reach = self.rng.uniform(*CORRECTION_REACH)
@@ -405,10 +416,10 @@ class Hands:
         return self._clamp(here[0] + dx * reach - dy / dist * aside, here[1] + dy * reach + dx / dist * aside,
                            OVERSHOOT_EDGE_PX)
 
-    def _travel(self, end: tuple[int, int], slowness: float, curve: float = 1.0, pause: float = 0.0) -> None:
-        """Jedna putanja od trenutnog mesta kursora do end; sve tacke ostaju u bounds (ako je polazak u njima)."""
+    def _travel(self, end: tuple[int, int], seconds: float, curve: float = 1.0, pause: float = 0.0) -> None:
+        """Jedna putanja od trenutnog mesta kursora do end (seconds bez zastoja); sve tacke ostaju u bounds."""
         start = self.backend.cursor()
-        path = mouse_path(start, end, self.rng, slowness=slowness, curve=curve, pause=pause)
+        path = mouse_path(start, end, self.rng, curve=curve, pause=pause, duration=seconds)
         # Ako kursor krece spolja (van bounds), ne hvata se na ivicu u jednom koraku.
         clamp = self.bounds is None or self.bounds.contains(*start)
         for step, (px, py, wait) in enumerate(path):
@@ -425,12 +436,67 @@ class Hands:
             if self.trace is not None:
                 self.trace.append((px, py))
 
-    def move_to(self, x: int, y: int, slowness: float = 1.0, overshoot: bool = True, precise: bool = True) -> None:
+    def _stroke(self, start: tuple[int, int], end: tuple[int, int], pace: float, curve: float = 1.0,
+                pause: float = 0.0) -> list:
+        """Potez plana: ["go", kraj, sekundi, krivina, zastoj, osnovno vreme]."""
+        distance = math.hypot(end[0] - start[0], end[1] - start[1])
+        return ["go", end, travel_seconds(distance, self.rng) * pace, curve, pause, base_seconds(distance)]
+
+    def _plan(self, start: tuple[int, int], target: tuple[int, int], pace: float, pause: float,
+              overshoot: bool, precise: bool, extras: bool = True) -> list[list]:
+        """Potezi i zastoji jednog pokreta, pre nego sto krene (da se zna koliko traje).
+
+        extras=False (malo vremena): bez preleta i bez druge ispravke - zamah i jedna ispravka.
+        """
+        distance = math.hypot(target[0] - start[0], target[1] - start[1])
+        if (extras and overshoot and distance > OVERSHOOT_MIN_DISTANCE
+                and self.rng.random() < OVERSHOOT_CHANCE):
+            beyond = self._overshoot_point(start, target)
+            return [self._stroke(start, beyond, pace, pause=pause),
+                    ["rest", self.rng.uniform(0.08, 0.20)],          # ruka shvati da je prosla cilj
+                    self._stroke(beyond, target, pace * self.rng.uniform(*CORRECTION_SLOWNESS), CORRECTION_CURVE)]
+        if precise and distance >= SWING_MIN_DISTANCE:
+            swing = self._swing_point(start, target)
+            plan = [self._stroke(start, swing, pace * SWING_SHARE, pause=pause)]
+            here = swing
+            if (extras and math.hypot(target[0] - here[0], target[1] - here[1]) >= SECOND_CORRECTION_MIN_PX
+                    and self.rng.random() < SECOND_CORRECTION_CHANCE):
+                part = self._partway(here, target)
+                plan += [["rest", self.rng.uniform(*SWING_SETTLE_SECONDS)],
+                         self._stroke(here, part, pace * self.rng.uniform(*CORRECTION_SLOWNESS), CORRECTION_CURVE)]
+                here = part
+            return plan + [["rest", self.rng.uniform(*SWING_SETTLE_SECONDS)],
+                           self._stroke(here, target, pace * self.rng.uniform(*CORRECTION_SLOWNESS), CORRECTION_CURVE)]
+        return [self._stroke(start, target, pace, pause=pause)]
+
+    @staticmethod
+    def _plan_seconds(plan: list[list]) -> float:
+        return sum(step[1] if step[0] == "rest" else step[2] + step[4] for step in plan)
+
+    @staticmethod
+    def _squeeze(plan: list[list], budget: float) -> list[list] | None:
+        """Potezi brze, da ceo plan stane u budget (nijedan brze od HURRY_MIN_PACE osnovnog vremena); None = ne staje."""
+        fixed = sum(step[1] if step[0] == "rest" else step[4] for step in plan)
+        goes = [step for step in plan if step[0] == "go"]
+        floors = [min(step[2], HURRY_MIN_PACE * step[5]) for step in goes]
+        normal = sum(step[2] for step in goes)
+        room = budget - fixed
+        if room < sum(floors) - 1e-9:
+            return None
+        share = 1.0 if normal - sum(floors) <= 1e-9 else min(1.0, (room - sum(floors)) / (normal - sum(floors)))
+        for step, floor in zip(goes, floors):
+            step[2] = floor + (step[2] - floor) * share
+        return plan
+
+    def move_to(self, x: int, y: int, slowness: float = 1.0, overshoot: bool = True, precise: bool = True,
+                budget: float | None = None) -> bool:
         """Kursor tacno na (x, y), kao ruka (R2.2d): svaki pokret svojim tempom, ponekad zastoj na pola puta.
 
         precise: (x, y) je tacka klika - brz zamah stane malo pored cilja, pa 1-2 kratke, spore ispravke.
         False (lutanje, pogled na natpis): jedan potez. overshoot: dug pokret ponekad prodje iza cilja
         pa se vrati (redji slucaj od zamaha). Svaka tacka putanje ide kroz _travel (i u trace).
+        budget: najvise ovoliko sekundi. Obican pokret koji ne staje postaje zamah i jedna ispravka, brze
+        (_squeeze); ako ni to ne staje, kursor se ne pomera i vraca se False. Inace True.
         """
         if self.bounds is not None and not self.bounds.contains(x, y):
             raise HandsStopped("cilj (%d, %d) je van prozora igre" % (x, y))
@@ -443,21 +509,17 @@ class Hands:
         pause = 0.0
         if distance >= MID_PAUSE_MIN_DISTANCE and self.rng.random() < MID_PAUSE_CHANCE:
             pause = self.rng.uniform(*MID_PAUSE_SECONDS)
-        if overshoot and distance > OVERSHOOT_MIN_DISTANCE and self.rng.random() < OVERSHOOT_CHANCE:
-            self._travel(self._overshoot_point(start, target), pace, pause=pause)
-            self._pause(0.08, 0.20)  # ruka shvati da je prosla cilj
-            self._travel(target, pace * self.rng.uniform(*CORRECTION_SLOWNESS), curve=CORRECTION_CURVE)
-        elif precise and distance >= SWING_MIN_DISTANCE:
-            self._travel(self._swing_point(start, target), pace * SWING_SHARE, pause=pause)
-            here = self.backend.cursor()
-            if (math.hypot(target[0] - here[0], target[1] - here[1]) >= SECOND_CORRECTION_MIN_PX
-                    and self.rng.random() < SECOND_CORRECTION_CHANCE):
-                self._pause(*SWING_SETTLE_SECONDS)
-                self._travel(self._partway(target), pace * self.rng.uniform(*CORRECTION_SLOWNESS), curve=CORRECTION_CURVE)
-            self._pause(*SWING_SETTLE_SECONDS)
-            self._travel(target, pace * self.rng.uniform(*CORRECTION_SLOWNESS), curve=CORRECTION_CURVE)
-        else:
-            self._travel(target, pace, pause=pause)
+        plan = self._plan(start, target, pace, pause, overshoot, precise)
+        if budget is not None and self._plan_seconds(plan) > budget:
+            plan = self._squeeze(self._plan(start, target, pace, 0.0, overshoot, precise, extras=False), budget)
+            if plan is None:
+                return False
+        for step in plan:
+            if step[0] == "rest":
+                self.backend.sleep(step[1])
+            else:
+                self._travel(step[1], step[2], curve=step[3], pause=step[4])
+        return True
 
     def click(self, x: int, y: int) -> None:
         self.move_to(x, y)
