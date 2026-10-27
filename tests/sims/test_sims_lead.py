@@ -225,7 +225,7 @@ PUDDLE = {"id": "31:1", "action": "Puddle Mop Small", "object": "Puddle Small", 
 DISHES = [{"id": "32:%d" % n, "action": "cleanup Dishes Aggregate", "object": "Food Cereal (empty plate)", "distance": 2.0 + n}
           for n in range(4)]
 MESSY = HOME + [FIX_SINK, HIRE_SINK, REPLACE_SINK, PUDDLE] + DISHES
-SUFFIX = " A real person deals with this today — chat notices."
+SUFFIX = " Sort it out today once your Sim's needs are fine — chat notices."
 g = lead.guard(state(), MESSY)
 check("sve troje: pokvareno, bara, tacan broj tanjira (hire/replace se ne broje)", g.notes,
       ["The house is a mess: the sink is broken, there is a puddle on the floor and 4 dirty dishes are lying around." + SUFFIX])
@@ -272,7 +272,7 @@ check("decide() sa baro pokrece brojac", brain.mess_since, rules.game_minutes(st
 
 print("\n== nered: bez duplikata sa 'is broken' ==")
 mixed = [o for o in HOME if o is not SHOWER] + [FIX_SHOWER, FIX_SINK] + DISHES[:2]
-g = lead.guard(state(needs={"hygiene": 5}), mixed)
+g = lead.guard(state(), mixed)
 check("tus ima svoju napomenu", [n for n in g.notes if "shower" in n.lower()],
       ["The shower or bath is broken. 'Repair' fixes it; until then it cannot be used."])
 check("a nered ne pominje tus", [n for n in g.notes if n.startswith("The house is a mess")],
@@ -284,6 +284,32 @@ check("samo tus pokvaren: samo stara napomena", g.notes,
 brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
 brain._track_mess(only_shower, since)
 check("samo tus pokvaren: brojac nereda se ne pokrece", brain.mess_since, None)
+
+print("\n== nered: potrebe idu pre nereda ==")
+hungry = lead.guard(state(needs={"hunger": 20}), MESSY)
+check("gladan: nema napomene o neredu", [n for n in hungry.notes if "house is a mess" in n], [])
+check("ali tanjiri ostaju na spisku", "32:0" in ids(hungry.shown), True)
+
+print("\n== propalo ciscenje posudja ==")
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+start = rules.game_minutes(state(time=["20:00", 2]))
+brain.dish_watch = {"32": start}
+messages = []
+brain._check_dishes(state(time=["20:20", 2], options=HOME + DISHES), messages)
+check("20 min: jos se ceka", (brain.dish_blocked_until, messages), (None, []))
+brain._check_dishes(state(time=["20:30", 2], options=HOME + DISHES), messages)
+check("30 min i tanjir je tu: propalo, blok 4 sata", (brain.dish_blocked_until, brain.dish_watch, len(messages)),
+      (start + 30 + lead.DISH_BLOCK_GAME_MINUTES, {}, 1))
+check("LUMI saznaje", "Clearing the dishes did not work" in brain.happened[-1], True)
+moment = brain._moment(state(time=["21:00", 2], options=HOME + DISHES), ["sim-stand"], [], False, 1000.0)
+check("tanjiri van spiska, napomena na vrhu, nered ih ne broji",
+      ("32:0" in ids(moment.shown), moment.notes[0].startswith("The dirty dishes are off the list"),
+       [n for n in moment.notes if "dirty dish" in n and "mess" in n]), (False, True, []))
+moment = brain._moment(state(time=["00:31", 3], options=HOME + DISHES), ["sim-stand"], [], False, 1000.0)
+check("posle bloka: tanjiri opet na spisku", "32:0" in ids(moment.shown), True)
+brain.dish_watch, brain.dish_blocked_until = {"32": start}, None
+brain._check_dishes(state(time=["21:00", 2], options=HOME), messages)
+check("tanjir je otisao: uspelo, bez bloka", (brain.dish_watch, brain.dish_blocked_until), ({}, None))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

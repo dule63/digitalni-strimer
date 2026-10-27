@@ -445,6 +445,15 @@ outcome = run(env)
 check("strelice ne pomeraju kameru: odustane od njih, drugi pokusaj preko moda", (outcome.ok, env.mod.focus_calls), (True, [2]))
 check("posle dva mrtva pritiska strelice se pamte kao neispravne", pie.ClickMemory(TMP / "view6.json").pan_works(), False)
 
+env = view_env("view7", true_focal=view.DEFAULT_FOCAL * 1200)
+env.world.objects[0].update(size=(20, 20), lift=pie.DEFAULT_LIFT)   # sitan predmet (tanjir), model ga tacno racuna
+env.pie._jitter = lambda x, y: (x + 14, y)                          # pomak prve tacke ga promasi
+outcome = run(env)
+steps = env.pie.search["steps"]
+check("sitan predmet: pomak promasi, pa bas izracunata tacka - rukama, bez kamere iz moda",
+      (outcome.ok, outcome.why, env.mod.focus_calls, steps[1]["at"] == list(env.pie.search["spot"])),
+      (True, "rukama", [], True))
+
 # ---------------------------------------------------------------- R2.2c ispravka: ucenje iz svakog hovera
 print("\n== R2.2c ispravka: kamera uci iz svakog hovera, ispravke ka meti ==")
 TRUE_F = 1.15 * 1200          # prava zizna laznog sveta (FakeWorld.true_focal)

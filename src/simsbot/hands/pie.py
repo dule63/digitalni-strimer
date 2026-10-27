@@ -671,6 +671,12 @@ class PieHands:
                 pairs.append(((x, y), picked, None, None, step))
             if step == VIEW_CORRECTIONS:
                 break
+            if step == 0 and pose is not None and picked is not None and (x, y) != computed:
+                # Pomak prve tacke (R2.2d) skida kursor sa sitnog predmeta (proba 2026-10-27: tanjir ~24 px na stolu,
+                # pomak 8-11 px, hover javi sto ili stolicu): prvo bas izracunata tacka, pa tek onda ispravke iz hovera.
+                self._note("ispravka 1: (%d, %d) -> izracunata tacka (%d, %d)" % (x, y, computed[0], computed[1]))
+                x, y = computed
+                continue
             fresh = bool(pairs) and pairs[-1][4] == step
             nxt = self._correct(rect, pose, pairs, (floor, aim), (x, y), fresh)
             if nxt is None:

@@ -66,6 +66,10 @@ FIXTURE_TEXT = {"hygiene": "shower or bath", "bladder": "toilet"}
 NOTED_NEEDS = PHYSICAL_NEEDS + ("fun",)
 # Nered u kuci (pokvareno, bare, prljavo posudje) koji traje ovoliko minuta igre dobija "N hours".
 MESS_LONG_MINUTES = 180
+# Ciscenje tanjira koje LUMI zada, a tanjir je posle ovoliko minuta igre i dalje tu, propalo je (proba 2026-10-27:
+# Sim podigne tanjir pa ga spusti, pet puta zaredom); tada se posudje ne nudi DISH_BLOCK_GAME_MINUTES.
+DISH_CHECK_GAME_MINUTES = 30
+DISH_BLOCK_GAME_MINUTES = 240
 
 
 @dataclass
@@ -164,10 +168,19 @@ def house_mess(options: list[dict]) -> dict:
                     broken.append(name)
         elif {"puddle", "mop"} <= found:
             puddles += 1
-        elif {"cleanup", "dishes"} <= found:
+        elif is_dishes(option):
             dishes += 1
     mess = {"broken": broken, "puddles": puddles, "dishes": dishes}
     return mess if broken or puddles or dishes else {}
+
+
+def is_dishes(option: dict) -> bool:
+    return {"cleanup", "dishes"} <= words(option.get("action", ""))
+
+
+def _thing_id(option: dict) -> str:
+    """Predmet radnje: prvi deo id-ja ('predmet:radnja:...')."""
+    return str(option.get("id", "")).split(":")[0]
 
 
 def _list_text(parts: list[str]) -> str:
@@ -188,7 +201,7 @@ def mess_note(mess: dict, minutes: int = 0) -> str | None:
     if mess["dishes"]:
         parts.append("a dirty dish is lying around" if mess["dishes"] == 1
                      else f"{mess['dishes']} dirty dishes are lying around")
-    note = f"The house is a mess: {_list_text(parts)}. A real person deals with this today — chat notices."
+    note = f"The house is a mess: {_list_text(parts)}. Sort it out today once your Sim's needs are fine — chat notices."
     if minutes >= MESS_LONG_MINUTES:
         note += f" It has been like this for {minutes // 60} hours."
     return note
@@ -219,7 +232,8 @@ def guard(state: dict, options: list[dict], mess_since: int | None = None) -> Gu
     now = game_minutes(state)
     lasted = max(0, now - mess_since) if now is not None and mess_since is not None else 0
     house = mess_note(house_mess(options), lasted)
-    if house:
+    # Potrebe idu pre nereda (proba 2026-10-27: "starving" a ipak cisti tanjire).
+    if house and all(needs.get(need, 100) >= LOW_BELOW for need in PHYSICAL_NEEDS):
         notes.append(house)
     notes += _need_notes(needs, game_hour(state))
     notes += _schedule_notes(state)
@@ -456,6 +470,8 @@ class LumiLead:
         self.cook_blocked_until = 0.0
         self.mess_since: int | None = None    # minut igre od kada traje nered u kuci (None = nema nereda)
         self.tv_at: int | None = None         # minut igre kad je LUMI poslednji put izabrala TV
+        self.dish_watch: dict[str, int] = {}  # predmet -> minut igre kad je LUMI zadala da se ocisti
+        self.dish_blocked_until: int | None = None   # minut igre do kog se posudje ne nudi
         self.down_since: float | None = None  # od kada LUMI ne odgovara
         self.holding = False                  # igra je zbog toga na pauzi
         self._baseline = False               # prvo stanje samo postavlja polazno (bez dogadjaja)
@@ -491,6 +507,7 @@ class LumiLead:
         if state.get("options") is not None:
             self.options = state["options"]
             self._track_mess(state["options"], game_minutes(state))
+            self._check_dishes(state, messages)
         at_work = any(job.get("at_work") for job in state.get("jobs") or [])
         asleep = sleeping(doing) is not None
         want_options = not (at_work or asleep)
@@ -531,6 +548,22 @@ class LumiLead:
         elif minutes is not None and (self.mess_since is None or minutes < self.mess_since):
             self.mess_since = minutes
 
+    def _check_dishes(self, state: dict, messages: list[str]) -> None:
+        """Tanjir koji je LUMI zadala da se ocisti, a i posle DISH_CHECK_GAME_MINUTES je na spisku: ciscenje je propalo."""
+        minutes = game_minutes(state)
+        if minutes is None or not self.dish_watch:
+            return
+        present = {_thing_id(o) for o in state["options"] if is_dishes(o)}
+        self.dish_watch = {thing: at for thing, at in self.dish_watch.items() if thing in present}
+        if not any(minutes - at >= DISH_CHECK_GAME_MINUTES for at in self.dish_watch.values()):
+            return
+        self.dish_watch = {}
+        self.dish_blocked_until = minutes + DISH_BLOCK_GAME_MINUTES
+        name = (state.get("name") or "Your Sim").split()[0]
+        self.happened.append(f"Clearing the dishes did not work: {name} picked a plate up and put it back down, "
+                             "and the plates are still there.")
+        messages.append("  -> ciscenje posudja nije uspelo (tanjiri su i dalje tu) - neko vreme se ne nudi")
+
     def speed(self, state: dict) -> str | None:
         """Brzina koju mod treba da drzi (pauziranu igru ne dira)."""
         if not state.get("game_running"):
@@ -554,6 +587,9 @@ class LumiLead:
         cooking_failed = now < self.cook_blocked_until
         if cooking_failed:
             options = [o for o in options if not is_cooking(o)]
+        dishes_failed = self.dish_blocked_until is not None and (minutes or 0) < self.dish_blocked_until
+        if dishes_failed:
+            options = [o for o in options if not is_dishes(o)]   # i napomena o neredu ih tada ne broji
         guarded = guard(state, options, self.mess_since)
         # Ako je izbor suzen (opasnost), cistka ne sme da isprazni spisak: tada ostaje onaj iz igre.
         shown = tidy_options(guarded.shown, self.player.strings, name)
@@ -568,6 +604,8 @@ class LumiLead:
         if cooking_failed:
             notes.insert(0, "Cooking just failed (the ingredients came out and nothing got made), "
                             "so it is off the list for a while.")
+        if dishes_failed:
+            notes.insert(0, "The dirty dishes are off the list for now: clearing them keeps failing.")
         idle = is_idle(doing, queue)
         can_switch = is_interruptible(doing, queue)
 
@@ -702,6 +740,9 @@ class LumiLead:
         self.pending = {"batch": self.batch, "texts": texts, "at": now}
         if any(is_tv(option) for option in chosen):
             self.tv_at = game_minutes(state)
+        for option in chosen:
+            if is_dishes(option) and game_minutes(state) is not None:
+                self.dish_watch.setdefault(_thing_id(option), game_minutes(state))
         self.last_mark = (moment.kind == "edge", bool(state.get("fire")))
         if any(is_cooking(option) for option in chosen):
             self.cook_watch = new_cook_watch(now)

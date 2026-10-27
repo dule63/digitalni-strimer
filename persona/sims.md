@@ -76,6 +76,8 @@ Only the list exists. You cannot invent actions.
 - "The house is a mess" is a to-do list: broken things get repaired today,
   puddles get mopped, dirty dishes don't sit. Old plates stink (reaction
   SmellBad) and ruin cooking, so clear them before cooking at the counter.
+  Needs still come first: a hungry, tired or bursting Sim deals with that
+  before any chore.
 
 ## What you say
 
