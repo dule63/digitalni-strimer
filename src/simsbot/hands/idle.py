@@ -8,11 +8,21 @@ pomeranje: nikad klik, tockic, taster ni kucanje. Cim igrac uzme mis ili igra
 izgubi prvi plan, ruke stoje (Hands.ready), a nastavljaju kad mis 10 s miruje.
 """
 
+import logging
 import math
 from collections.abc import Callable
+from types import SimpleNamespace
 
+from . import view
 from .input import Hands, HandsStopped
 from .screen import Rect
+
+log = logging.getLogger(__name__)
+
+# Kamera prati Sima (proba 2026-10-28: iznosio djubre, a kamera ostala na kuci). Samo strelicama, bez klika:
+# promasen klik na portret pao bi na pod i poslao Sima da hoda.
+FOLLOW_AFTER_SECONDS = 2.0     # Sim van kadra ovoliko -> kamera ide za njim
+FOLLOW_PAN_SECONDS = 8.0       # najvise ovoliko jedno pracenje (PAN_PULSES pritisaka)
 
 EDGE_MARGIN_PX = 60            # lutanje ostaje ovoliko uvuceno od ivica prozora igre
 MOVE_EVERY_SECONDS = (20.0, 60.0)
@@ -41,10 +51,53 @@ def _into(rect: Rect, x: float, y: float) -> tuple[int, int]:
             min(max(int(round(y)), rect.y), rect.y + rect.h - 1))
 
 
+class SimFollow:
+    """Dok ruke nemaju posla: kad je Sim van kadra FOLLOW_AFTER_SECONDS, strelice ga vrate na sredinu ekrana.
+
+    pie (PieHands) daje dogadjaje moda (polozaj kamere i Sima), naucenu kameru i strelice (pan_to).
+    """
+
+    def __init__(self, pie, area: Callable[[], Rect | None]) -> None:
+        self.pie = pie
+        self.area = area
+        self._off_since: float | None = None
+
+    def step(self) -> bool:
+        """True ako je kamera pomerena (ili pokusano)."""
+        events, rect = self.pie.events, self.area()
+        if events is None or rect is None or events.window_open() is not None:
+            self._off_since = None
+            return False
+        pos, pose = events.sim_pos(), view.Pose.from_state(events.camera())
+        if pos is None or pose is None:
+            self._off_since = None
+            return False
+        memory = self.pie.memory
+        spot = view.project(pose, view.lifted(pos, memory.lift("sim")), rect, memory.focal(rect.h), memory.mirror() or 1)
+        if spot is not None and view.in_safe(rect, *spot):
+            self._off_since = None
+            return False
+        now = self.pie.now()
+        if self._off_since is None:
+            self._off_since = now
+            return False
+        if now - self._off_since < FOLLOW_AFTER_SECONDS:
+            return False
+        self._off_since = None
+        log.info("Kamera: Sim je van kadra - strelice ka njemu")
+        job = SimpleNamespace(batch=None, index=None, target={"type": "sim", "pos": list(pos)},
+                              give_up_at=now + FOLLOW_PAN_SECONDS)
+        moved = self.pie.pan_to(job, rect)
+        if moved is not True:
+            log.info("Kamera: Sim nije vracen u kadar (%s)", getattr(moved, "why", moved))
+        return True
+
+
 class Idler:
-    def __init__(self, hands: Hands, area: Callable[[], Rect | None]) -> None:
+    def __init__(self, hands: Hands, area: Callable[[], Rect | None], follow: Callable[[], bool] | None = None) -> None:
         self.hands = hands
         self.area = area
+        self.follow = follow   # SimFollow.step: kamera prati Sima dok nema posla
         self.rng = hands.rng
         self._next_move = 0.0
         self._scheduled = False  # rok vazi samo dok ruke rade; posle zastoja se ispocetka
@@ -64,6 +117,14 @@ class Idler:
         if not area.contains(*cursor):  # kursor je ostao na drugom monitoru: ruke ga ne hvataju
             self._scheduled = False
             return NOT_READY_SECONDS
+        if self.follow is not None:
+            try:
+                if self.follow():
+                    self.hands.release()      # posle strelica se kursor poredi odavde
+                    return NOT_READY_SECONDS
+            except HandsStopped:
+                self._scheduled = False
+                return NOT_READY_SECONDS
         now = backend.now()
         if not self._scheduled:
             self._schedule(now)

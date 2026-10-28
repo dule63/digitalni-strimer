@@ -35,6 +35,9 @@ class ActionLead:
         self.memory = memory
         self.clock = clock
         self.events = ModEvents()
+        pie = getattr(hands, "pie", None)
+        if pie is not None:
+            pie.events = self.events      # i pre prvog klika: kamera prati Sima (SimFollow)
         self.by_hands = 0
         self.by_mod = 0
         self._group: dict | None = None

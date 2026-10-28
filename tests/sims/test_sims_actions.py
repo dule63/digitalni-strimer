@@ -259,7 +259,10 @@ env = make_env("player")
 env.backend.drift_at = 40
 outcome = run(env)
 check("igrac pomerio mis: giveup 'igrac...', stale", (outcome.ok, outcome.stopped, outcome.why.startswith("igrac")), (False, True, True))
-check("nema slike", env.out.exists(), False)
+saved = sorted(p.suffix for p in env.out.glob("*")) if env.out.exists() else []
+check("slika i trag: sta je pomerilo kursor (gde smo ga ostavili, gde je bio)",
+      (saved, json.loads(next(env.out.glob("*.json")).read_text(encoding="utf-8"))["tries"][-1]["jump"] is not None
+       if saved else None), ([".json", ".png"], True))
 check("nalog giveup ostaje modu", env.events.reply_fields()["hands_job"]["do"], "giveup")
 
 env = make_env("late", wrong_object_world(), hover=False)
@@ -791,7 +794,7 @@ print("\n== LumiLead: potvrda i ruke ==")
 NOW_L = [1000.0]
 OPTIONS = [{"id": "2:20:0", "action": "fridge GrabSnack PieMenu: Food Snack Cereal", "object": "fridgeLOW 01", "distance": 4.8},
            {"id": "3:30", "action": "shower TakeShower", "object": "ShowerSC1x1 01", "distance": 1.7}]
-NEEDS = {"hunger": 60, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
+NEEDS = {"hunger": 45, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
 
 
 class FakeMessages:

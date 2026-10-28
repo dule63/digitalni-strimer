@@ -8,6 +8,7 @@ WinBackend je jedino mesto koje stvarno salje ulaze; testovi daju lazni.
 """
 
 import ctypes
+import logging
 import math
 import random
 import time
@@ -16,9 +17,14 @@ from ctypes import wintypes
 
 from . import win
 
+log = logging.getLogger(__name__)
 # Koliko piksela kursor sme da odstupi od mesta gde smo ga ostavili. Vise od
 # toga znaci da je mis pomerio igrac.
 CURSOR_TOLERANCE = 6
+# Toliko sekundi posle klika ruku pomeren kursor nije igrac nego igra (proba 2026-10-28: dva puta posle klika u
+# meniju za kuvanje, a igrac nije dirao mis): ruke prihvate novo mesto i nastave.
+# shortcut: pravi igrac koji zgrabi mis bas u toj sekundi primeti se tek na sledecem pomeranju.
+AFTER_CLICK_JUMP_SECONDS = 1.5
 # Prvi plan se proverava na svakih ovoliko koraka putanje (i pre svakog klika i tastera).
 FOCUS_CHECK_EVERY_STEPS = 12
 PATH_STEP_SECONDS = 0.008  # ~125 pomeraja u sekundi, kao obican mis
@@ -300,6 +306,9 @@ class Hands:
         self.on_player: Callable[[bool], None] | None = None
         # Kad nije None, svaka tacka kroz koju kursor prodje dodaje se ovde (ruke traze gde je igra javila hover).
         self.trace: list[tuple[int, int]] | None = None
+        self._clicked_at = float("-inf")   # kad su ruke poslednji put pustile taster
+        # Kad ruke stanu zbog igraca: (gde smo ostavili kursor, gde je bio) - za JSON neuspeha.
+        self.last_jump: tuple[tuple[int, int], tuple[int, int]] | None = None
 
     def ready(self) -> str | None:
         """None = ruke smeju da rade; inace razlog zasto ne."""
@@ -320,6 +329,11 @@ class Hands:
             return
         x, y = self.backend.cursor()
         if abs(x - self._at[0]) > CURSOR_TOLERANCE or abs(y - self._at[1]) > CURSOR_TOLERANCE:
+            if self.backend.now() - self._clicked_at < AFTER_CLICK_JUMP_SECONDS:
+                log.info("    kursor pomeren posle klika %s -> %s (igra) - ruke nastavljaju", self._at, (x, y))
+                self._at = (x, y)
+                return
+            self.last_jump = (self._at, (x, y))
             self._start_player_pause((x, y))
             raise HandsStopped("igrac je pomerio mis")
 
@@ -377,6 +391,7 @@ class Hands:
         Ne prekida pauzu igraca - nju zavrsava samo mir (watch).
         """
         self._at = None
+        self._clicked_at = float("-inf")   # skok posle klika vazi samo dok posao traje
 
     def _clamp(self, x: float, y: float, margin: int = 0) -> tuple[int, int]:
         """Tacka uvucena u bounds (sa razmakom od ivice); bez bounds ostaje kakva jeste."""
@@ -537,6 +552,7 @@ class Hands:
         self.backend.button(True)
         self._pause(0.045, 0.105)
         self.backend.button(False)
+        self._clicked_at = self.backend.now()
 
     def scroll(self, notches: int) -> None:
         """Tockic: pozitivno = nagore, negativno = nadole."""

@@ -18,7 +18,7 @@ from typing import Callable
 from config import LOG_DIR, REPO_ROOT
 
 from . import screen, windows
-from .idle import Idler
+from .idle import Idler, SimFollow
 from .input import PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend
 from .pie import (ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, TWO_TRIES_MIN_SECONDS, ClickMemory, Failure,
                   PieHands, wait_still)
@@ -115,7 +115,8 @@ class ModEvents:
         self._last: dict | None = None        # last_batch kakav je stigao
         self._job: dict | None = None
         self._window: dict | None = None      # otvoren prozor igre iz poslednjeg stanja
-        self._camera: dict | None = None      # polozaj kamere dok ruke rade (R2.2b)
+        self._camera: dict | None = None      # polozaj kamere (R2.2b)
+        self._sim_pos: list | None = None     # gde je aktivni Sim (kamera ga prati)
         self._stamp: tuple | None = None
         self._seen: dict[tuple, dict] = {}    # poslednja vidjena stavka po (grupa, indeks): razlog posle kraja grupe
 
@@ -147,6 +148,8 @@ class ModEvents:
             self._window = state.get("window") or None
             if "camera" in state:
                 self._camera = state.get("camera") or None
+            if "sim_pos" in state:
+                self._sim_pos = state.get("sim_pos") or None
             batch = state.get("hands_batch")
             if isinstance(batch, dict) and batch:
                 # Samo stavke koje su recnici (mod nikad ne salje drugacije, ali losa poruka ne sme da obori obradu).
@@ -195,6 +198,11 @@ class ModEvents:
         """{"camera": [...], "target": [...]} iz poslednjeg stanja koje ga je nosilo, ili None."""
         with self._lock:
             return self._camera
+
+    def sim_pos(self) -> list | None:
+        """[x, y, z] aktivnog Sima iz poslednjeg stanja, ili None (nije na placu, stariji mod)."""
+        with self._lock:
+            return self._sim_pos
 
     def window_open(self):
         """Id otvorenog prozora igre (iz poslednjeg stanja) ili None. Dok je otvoren, ruke ne klikcu u svet."""
@@ -483,7 +491,12 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
         return outcome
     except HandsStopped as exc:
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "stale ruke")) for t in tries]
-        return _give_up(events, job, max(len(tries), 1), str(exc), steps, stopped=True)
+        outcome = _give_up(events, job, max(len(tries), 1), str(exc), steps, stopped=True)
+        if tries:
+            # Da se vidi sta je pomerilo kursor (proba 2026-10-28: "igrac" usred menija za kuvanje).
+            tries[-1]["jump"] = getattr(hands, "last_jump", None)
+            _save_failure(job, pie, Path(out_dir), str(exc), tries, marks)
+        return outcome
     finally:
         pie.guard = None
         hands.release()
@@ -516,11 +529,12 @@ class BotHands:
         self.hands.on_player = self._on_player
         self.eyes = _LastLook(windows.Eyes())
         self._area_cache: tuple[float, screen.Rect | None] = (float("-inf"), None)
-        self.worker = HandsWorker(idle=Idler(self.hands, self._area).step if idle else None)
         self.memory = ClickMemory(REPO_ROOT / "cache" / "hands_world.json")
-        # events (ModEvents) stize sa svakim poslom; PieHands radi samo u niti ruku, jedan posao odjednom.
+        # events (ModEvents) postavlja ActionLead (i stize sa svakim poslom); PieHands radi samo u niti ruku.
         self.pie = PieHands(self.hands, self.eyes, self._grab, screen.Reader().read, None, self.memory,
                             self.hands.backend.sleep, self.hands.backend.now, strings=strings, area=self._area)
+        follow = SimFollow(self.pie, self._area).step
+        self.worker = HandsWorker(idle=Idler(self.hands, self._area, follow).step if idle else None)
 
     def _grab(self, region: screen.Rect | None = None):
         """Slika regiona ekrana (None = prozor igre), bez citanja teksta."""

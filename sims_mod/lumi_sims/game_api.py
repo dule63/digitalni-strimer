@@ -828,6 +828,15 @@ def object_position(obj_id):
         return None
 
 
+def sim_position(sim_info):
+    """[x, y, z] aktivnog Sima (kamera ga prati), ili None kad nije na placu (posao, skola)."""
+    try:
+        sim = sim_info.get_sim_instance() if sim_info is not None else None
+        return _xyz(sim.position) if sim is not None else None
+    except Exception:
+        return None
+
+
 def camera_pose():
     """Kamera kako je igra poslednji put javila: {"camera": [x, y, z], "target": [x, y, z]} ili None.
 

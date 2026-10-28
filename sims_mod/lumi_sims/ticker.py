@@ -207,9 +207,14 @@ class Ticker:
                                   open_seconds=round(time.monotonic() - window["opened"], 1))
         if self._world is not None:
             snap["world"] = self._world_state()
+        # Kamera i Sim u svakom stanju: ruke vracaju Sima u kadar kad ode (proba 2026-10-28: iznosio djubre van kadra).
+        snap["camera"] = game_api.camera_pose()
+        try:
+            snap["sim_pos"] = game_api.sim_position(game_api.active_sim_info())
+        except Exception:   # glavni meni / ucitavanje: nema klijenta
+            snap["sim_pos"] = None
         if self._hands is not None:
             snap["hands_batch"] = self._hands_state()
-            snap["camera"] = game_api.camera_pose()
             snap["pie_events"] = [e for e in self.world_events if e["n"] > self._pie_seen
                                   and e.get("what") in HANDS_EVENTS][:WORLD_EVENTS_PER_STATE]
         return snap

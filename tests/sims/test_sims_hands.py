@@ -227,6 +227,34 @@ backend.clock.now += PLAYER_QUIET_SECONDS
 hands.click(700, 700)
 check("posle 10 s mira radi opet", backend.clicks(), [(700, 700)])
 
+print("\n== kursor skoci odmah posle klika ruku (igra otvori meni): nije igrac ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.click(800, 600)
+backend.pos = (960, 600)            # igra pomeri kursor kad otvori podmeni
+hands.click(1000, 650)
+check("ruke nastavljaju i kliknu", (backend.clicks()[-1], hands.player_paused), ((1000, 650), False))
+backend.clock.now += 2.0
+backend.pos = (500, 500)            # posle 2 s: to je igrac
+try:
+    hands.click(900, 700)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("kasniji skok je igrac", (stopped, hands.last_jump), ("igrac je pomerio mis", ((1000, 650), (500, 500))))
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.click(800, 600)
+hands.release()
+hands.keep_watch()
+backend.pos = (100, 100)
+try:
+    hands.click(900, 700)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("posle zavrsenog posla skok odmah posle klika ne vazi", stopped, "igrac je pomerio mis")
+
 print("\n== pauza igraca: staje, nastavlja posle 10 s mira ==")
 clock = Clock()
 backend = FakeBackend(clock)
@@ -999,6 +1027,46 @@ check("greska u lutanju ne gasi nit", (len(calls_failing) >= 1, got[-1]), (True,
 check("ista greska u lutanju se javlja jednom", (len(calls_failing) >= 3, len(collected.records)), (True, 1))
 windows.log.removeHandler(collected)
 windows.IDLE_FIRST_WAIT = 1.0
+
+print("\n== kamera prati Sima (SimFollow) ==")
+from types import SimpleNamespace  # noqa: E402
+
+from simsbot.hands.idle import FOLLOW_AFTER_SECONDS, SimFollow  # noqa: E402
+
+
+class FollowEvents:
+    def __init__(self):
+        self.pos, self.window = [0.0, 0.0, 0.0], None
+
+    def sim_pos(self):
+        return self.pos
+
+    def camera(self):
+        return {"camera": [0.0, 10.0, -10.0], "target": [0.0, 0.0, 0.0]}
+
+    def window_open(self):
+        return self.window
+
+
+clock = Clock()
+follow_events = FollowEvents()
+pans = []
+fake_pie = SimpleNamespace(events=follow_events, now=lambda: clock.now,
+                           memory=SimpleNamespace(lift=lambda kind: 0.9, focal=lambda h: 1.6 * h, mirror=lambda: 1),
+                           pan_to=lambda job, rect: pans.append(job.target["pos"]) or True)
+follow = SimFollow(fake_pie, lambda: screen.Rect(0, 0, 1920, 1200))
+check("Sim u kadru: kamera miruje", (follow.step(), pans), (False, []))
+follow_events.pos = [60.0, 0.0, 0.0]
+first = follow.step()
+clock.now += FOLLOW_AFTER_SECONDS - 0.5
+check("van kadra kratko (prolazi kraj ivice): jos ceka", (first, follow.step(), pans), (False, False, []))
+clock.now += 1.0
+check("van kadra 2 s: strelice ka Simu", (follow.step(), pans), (True, [[60.0, 0.0, 0.0]]))
+follow_events.window = 7
+clock.now += 5.0
+check("otvoren prozor igre: kamera se ne dira", (follow.step(), follow.step(), len(pans)), (False, False, 1))
+follow_events.window, follow_events.pos = None, None
+check("Sim nije na placu (skola): nista", follow.step(), False)
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
