@@ -91,7 +91,8 @@ COOK = {"id": "2:21:0", "action": "fridge Cook PieMenu Lunch 1Serving Ingredient
 EXT = {"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}
 CALL = {"id": "12:1", "action": "fire CallFirefighter", "object": "fire", "distance": 2.0}
 OPTIONS = [TV, SNACK, SHOWER, BOOK, TOILET]
-NEEDS = {"hunger": 60, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
+# Glad 45: hrana je na spisku (nudi se samo gladnom, lead.FOOD_HUNGER_BELOW).
+NEEDS = {"hunger": 45, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
 WATCHING = ["seating Sit", "tv-watch-comedy"]
 
 
