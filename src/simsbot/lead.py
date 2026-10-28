@@ -201,8 +201,8 @@ def house_mess(options: list[dict]) -> dict:
     puddles = dishes = 0
     for option in options:
         found = words(option.get("action", ""))
-        if found & {"repair", "unclog"} and not found & {"hire", "replace"}:
-            if not is_risky(option) and option.get("object") not in covered:
+        if is_fixing(option):        # i elektronika (majstor) i izgorelo posle pozara (samo zamena)
+            if option.get("object") not in covered:
                 name = _thing_name(option.get("object"))
                 if name not in broken:
                     broken.append(name)
@@ -245,6 +245,12 @@ def is_housework(option: dict) -> bool:
 def is_bed_sleep(option: dict) -> bool:
     """Pravo spavanje u krevetu ('bed sleep'), ne dremka ni lezanje."""
     return {"bed", "sleep"} <= words(option.get("action", ""))
+
+
+def is_fixing(option: dict) -> bool:
+    """Resava pokvareno: Sim popravi, majstor, ili zamena novim (i izgorelog posle pozara) - LUMI bira."""
+    found = words(option.get("action", ""))
+    return bool(found & {"repair", "unclog"}) or {"replace", "broken"} <= found or {"replace", "burnt"} <= found
 
 
 def is_hire(option: dict) -> bool:
@@ -782,8 +788,9 @@ class LumiLead:
               state: dict | None = None) -> tuple[str, list[dict], str, str] | None:
         """Posao koji ide pre slobodnog izbora: (zasto, spisak, napomena, kljuc) ili None.
 
-        Redom: skuvano jelo se pojede, pa tanjir skloni (i posle svakog drugog jela); zapocet kucni posao se
-        zavrsi; kasno nocu krevet; pokvareno se popravi; prljavi tanjiri; prljavo (WC, tus, police, kanta); bare.
+        Redom (odluka korisnika 2026-10-28: pokvareno pa prljavo, pre svega osim potreba): skuvano jelo se pojede;
+        zapoceta popravka se zavrsi; pokvareno se popravi; zapoceto ciscenje se zavrsi; tanjir od jela; prljavi
+        tanjiri; prljavo (WC, tus, police, kanta); bare; tek onda, kasno nocu, krevet.
         """
         if self.meal_step == "eat":
             meal = [o for o in shown if {"consume", "food"} <= words(o.get("action", ""))]
@@ -792,33 +799,31 @@ class LumiLead:
                         "The meal you cooked is ready: eat it now, all of it, and nothing else in between.", "meal-eat")
             self.meal_step = "clean"    # pojeo je (ili sam krenuo da jede): sledi tanjir
         plates = sorted((o for o in shown if is_dishes(o)), key=lambda o: o.get("distance", 99.0))
+        again: list[dict] = []
+        if self.task is not None:
+            again = [o for o in shown if (o.get("action"), o.get("object")) == (self.task.get("action"), self.task.get("object"))]
+            if not again:
+                self.task = None        # nema ga vise na spisku: gotovo
+        # Spisak vec nema opasnu popravku elektronike ni majstora za vodovod (is_risky), ni majstora koji je vec pozvan.
+        repairs = [o for o in shown if is_fixing(o)]
+        if again and repairs and any(o in repairs for o in again):
+            return (f"{name} is free again and did not finish a repair.", again,
+                    "Back to the repair you started: finish it now.", "task")
+        if repairs:
+            return (f"{name} is free and something in the house is broken.", repairs,
+                    "Something in the house is broken and fixing it comes before everything else. You choose how: "
+                    "Repair (free, takes a while; plumbing only, your Sim does it alone), the repair service "
+                    "(electronics, costs money, comes later) or Replace (a new one right away, costs its price; a thing "
+                    "burnt in a fire can only be replaced). Mind the money. One at a time, then the next, then the cleaning.",
+                    "repair")
+        if again:
+            return (f"{name} is free again and did not finish a chore.", again,
+                    "Back to what you started: finish it now.", "task")
         if self.meal_step == "clean":
             if plates:
                 return (f"{name} finished eating.", plates,
                         "The meal is done: the plate goes to the sink right now, before anything else.", "meal-clean")
             self.meal_step = None
-        if self.task is not None:
-            again = [o for o in shown if (o.get("action"), o.get("object")) == (self.task.get("action"), self.task.get("object"))]
-            if again:
-                return (f"{name} is free again and did not finish a chore.", again,
-                        "Back to what you started: finish it now.", "task")
-            self.task = None            # nema ga vise na spisku: gotovo
-        if state is not None and self._bedtime(state):
-            beds = [o for o in shown if is_bed_sleep(o)]
-            if beds:
-                needs = state.get("needs") or {}
-                prep = [o for need, below in BED_PREP_BELOW.items() if needs.get(need, 100) < below
-                        for o in options_for_need(shown, need)]
-                clock = (state.get("time") or ["late"])[0]
-                return (f"It is {clock} at night and {name} is still up.", prep + beds,
-                        "It is bedtime: your Sim sleeps in the bed now. Toilet or a shower first only if they need it, "
-                        "then Sleep in the bed. No nap, nothing else.", "bed")
-        # Spisak vec nema opasnu popravku elektronike ni majstora za vodovod (is_risky), ni majstora koji je vec pozvan.
-        repairs = [o for o in shown if words(o.get("action", "")) & {"repair", "unclog"}]
-        if repairs:
-            return (f"{name} is free and something in the house is broken.", repairs,
-                    "Something in the house is broken and fixing it comes first. Plumbing your Sim repairs alone; "
-                    "electronics get the repair service. One at a time, then the next.", "repair")
         if plates:
             return (f"{name} is free and there are dirty dishes around.", plates,
                     "Keeping the home clean comes next: dirty dishes go to the sink, one plate at a time, "
@@ -831,6 +836,16 @@ class LumiLead:
         if puddles:
             return (f"{name} is free and there is a puddle on the floor.", puddles,
                     "The floor is wet: mop it up.", "puddles")
+        if state is not None and self._bedtime(state):
+            beds = [o for o in shown if is_bed_sleep(o)]
+            if beds:
+                needs = state.get("needs") or {}
+                prep = [o for need, below in BED_PREP_BELOW.items() if needs.get(need, 100) < below
+                        for o in options_for_need(shown, need)]
+                clock = (state.get("time") or ["late"])[0]
+                return (f"It is {clock} at night and {name} is still up.", prep + beds,
+                        "It is bedtime: your Sim sleeps in the bed now. Toilet or a shower first only if they need it, "
+                        "then Sleep in the bed. No nap, nothing else.", "bed")
         return None
 
     def _without_tv(self, shown: list[dict], state: dict) -> tuple[list[dict], str | None]:

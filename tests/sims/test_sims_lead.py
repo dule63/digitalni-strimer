@@ -238,10 +238,13 @@ g = lead.guard(state(), HOME + [PUDDLE, dict(PUDDLE, id="31:2")] + DISHES[:2])
 check("dve bare, dva tanjira", g.notes,
       ["The house is a mess: there are 2 puddles on the floor and 2 dirty dishes are lying around." + SUFFIX])
 g = lead.guard(state(), HOME + [FIX_SINK, dict(FIX_TV, id="1:12"), dict(TOILET, id="5:51", action="object Unclog Toilet")])
-check("vise pokvarenih: imena, bez opasne popravke TV-a", g.notes,
-      ["The house is a mess: the sink and the toilet are broken." + SUFFIX])
+check("vise pokvarenih: imena, i TV (za njega ima majstora i zamene)", g.notes,
+      ["The house is a mess: the sink, the tv and the toilet are broken." + SUFFIX])
 check("nema nereda: nema napomene", (lead.house_mess(HOME), lead.guard(state(), HOME).notes), ({}, []))
-check("hire i replace sami nisu nered", lead.house_mess([HIRE_SINK, REPLACE_SINK]), {})
+# Igra nudi Hire/Replace samo uz pokvaren predmet (svi logovi 26-28.10), pa su i sami znak kvara.
+check("hire i replace: pokvaren lavabo, jednom", lead.house_mess([HIRE_SINK, REPLACE_SINK])["broken"], ["sink"])
+BURNT = {"id": "90:1", "action": "fire ReplaceBurntObject", "object": "Counter 01", "distance": 2.0}
+check("izgorelo posle pozara je pokvareno", lead.house_mess([BURNT])["broken"], ["counter"])
 
 print("\n== nered: koliko dugo ==")
 since = rules.game_minutes(state())          # 14:05, dan 2
@@ -444,10 +447,43 @@ check("22h: jos nije vreme za krevet, dremke nema (noc je)", (moment.kind, "60:1
 moment = brain._moment(state(time=["14:00", 2], needs={"energy": 40}, options=night), ["sim-stand"], [], False, 1000.0)
 check("danju dremka ostaje", "60:1" in ids(moment.shown), True)
 moment = brain._moment(state(time=["01:46", 2], needs={"energy": 39}, options=night + PLATES), ["sim-stand"], [], False, 1000.0)
-check("nocu krevet pre tanjira", moment.key, "bed")
+check("nocu tanjiri pre kreveta (kuca pre svega, odluka 2026-10-28)", moment.key, "dishes")
 moment = brain._moment(state(time=["01:46", 2], needs={"energy": 39}, options=night),
                        ["seating Sit", "tv-watch-comedy"], ["watch-passive"], False, 1000.0)
 check("gleda TV u pola 2: prekida se zbog kreveta", moment.key, "bed")
+
+print("\n== pokvareno pre svega: pre tanjira od jela, pre zapocetog ciscenja, pre kreveta ==")
+FIX_FRIDGE = {"id": "80:1", "action": "object Repair Fridge", "object": "fridgeLOW 01", "distance": 2.0}
+HIRE_FRIDGE = {"id": "80:2", "action": "object Hire Repair Service", "object": "fridgeLOW 01", "distance": 2.0}
+broken_fridge = HOME + [FIX_FRIDGE, HIRE_FRIDGE] + PLATES[:1] + [CLEAN_WC]
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+brain.meal_step = "clean"
+moment = brain._moment(state(time=["23:43", 5], needs={"energy": 60}, options=broken_fridge), ["sim-stand"], [], False, 1000.0)
+check("frizider pokvaren posle vecere u 23:43 (proba): prvo majstor, ne tanjir ni krevet",
+      (moment.key, ids(moment.shown)), ("repair", ["80:2"]))
+brain.task = CLEAN_WC
+moment = brain._moment(state(options=broken_fridge), ["sim-stand"], [], False, 1000.0)
+check("pokvari se dok cisti WC: prvo popravka", moment.key, "repair")
+brain.hired["80"] = rules.game_minutes(state())
+moment = brain._moment(state(options=broken_fridge), ["sim-stand"], [], False, 1000.0)
+check("majstor pozvan: nazad na zapoceto ciscenje", (moment.key, ids(moment.shown)), ("task", ["70:1"]))
+brain.task = None
+moment = brain._moment(state(options=broken_fridge), ["sim-stand"], [], False, 1000.0)
+check("pa tanjir od jela", moment.key, "meal-clean")
+brain.task = FIX_SINK
+moment = brain._moment(state(options=HOME + [FIX_SINK, PUDDLE]), ["sim-stand"], [], False, 1000.0)
+check("zapoceta popravka se zavrsava pre druge", (moment.key, ids(moment.shown)), ("task", ["30:1"]))
+
+print("\n== pokvareno: LUMI bira popravku, majstora ili zamenu; izgorelo samo zamena ==")
+REPLACE_FRIDGE = {"id": "80:3", "action": "object ReplaceBrokenObject", "object": "fridgeLOW 01", "distance": 2.0}
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+moment = brain._moment(state(options=HOME + [FIX_FRIDGE, HIRE_FRIDGE, REPLACE_FRIDGE, FIX_SINK, REPLACE_SINK]),
+                       ["sim-stand"], [], False, 1000.0)
+check("frizider: majstor ili zamena (sam ne - struja); lavabo: popravka ili zamena",
+      (moment.key, sorted(ids(moment.shown))), ("repair", ["30:1", "30:3", "80:2", "80:3"]))
+moment = brain._moment(state(options=HOME + [BURNT] + PLATES[:1]), ["sim-stand"], [], False, 1000.0)
+check("izgoreo pult: zamena pre tanjira", (moment.key, ids(moment.shown)), ("repair", ["90:1"]))
+check("zamena se ne vodi kao zapocet posao (gotova je odmah)", lead.is_chore(REPLACE_FRIDGE), False)
 
 print("\n== hrana samo kad je gladan ==")
 food = HOME + [SALAD, MEAL]
