@@ -382,8 +382,15 @@ def needs_player_choice(affordance):
     return any("Picker" in base for base in _base_names(affordance))
 
 
+def _is_aggregate(affordance):
+    """Zbirna radnja ('Clean Up' tanjira): igra njen allow_user_directed racuna tek u testu radnje."""
+    return "AggregateSuperInteraction" in _base_names(affordance)
+
+
 def _allowed(affordance):
-    if not getattr(affordance, "allow_user_directed", True):
+    # Zbirnoj radnji se ovo pita posle testa (_scan_affordance), kao u meniju igre (ChoiceMenu.add_aop): pre testa
+    # stoji odgovor od poslednje provere igre (proba 2026-10-28: tanjiri na stolu ispali sa spiska).
+    if not _is_aggregate(affordance) and not getattr(affordance, "allow_user_directed", True):
         return False
     if getattr(affordance, "cheat", False) or getattr(affordance, "debug", False):
         return False
@@ -656,6 +663,8 @@ class OptionScan:
         try:
             if not sim.test_super_affordance(affordance, obj, context, picked_object=obj):
                 return
+            if not getattr(affordance, "allow_user_directed", True):
+                return      # zbirna radnja: tek sada vazi (vidi _allowed)
         except Exception:
             return
         pairs = _menu_pairs(affordance, obj, context)

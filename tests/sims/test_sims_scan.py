@@ -210,5 +210,35 @@ check("bez stanja (lazni stari tanjiri) i dalje radi", game_api.food_tags(fg.FRI
 for obj in plates:
     fg.OBJECTS.remove(obj)
 
+print("\n== zbirna radnja (Clean Up tanjira): dozvola za igraca tek posle testa, kao u meniju igre ==")
+
+
+class AggregateSuperInteraction:
+    pass
+
+
+# Igra pre testa drzi odgovor poslednje provere (proba 2026-10-28: False), a test ga postavi iznova.
+STALE = fg.aff("cleanup_Dishes_Aggregate", 7900, user=False, base=AggregateSuperInteraction)
+NEVER = fg.aff("maid_Cleanup_Aggregate", 7901, user=False, base=AggregateSuperInteraction)
+OLD_PLAIN = fg.aff("object_SecretThing", 7902, user=False)
+PLATE = fg.GameObject(1600, "object_food_cereal", fg.pos(0.2, 0.2), [STALE, NEVER, OLD_PLAIN], definition_name="Food_Cereal")
+real_test = fg.FakeSim.test_super_affordance
+
+
+def test_sets_user_directed(self, affordance, target, context, picked_object=None):
+    if affordance is STALE:
+        STALE.allow_user_directed = True      # test zbirne radnje postavi pravi odgovor
+    return real_test(self, affordance, target, context, picked_object)
+
+
+fg.FakeSim.test_super_affordance = test_sets_user_directed
+fg.OBJECTS.append(PLATE)
+full, _ = game_api.available_actions(fg.LUMI_SIM)
+offered = sorted(o["action"] for o in full if o["id"].startswith("1600:"))
+check("tanjir na spisku sa Clean Up; zbirna koja ni posle testa ne sme i obicna bez dozvole ne",
+      offered, ["cleanup Dishes Aggregate"])
+fg.OBJECTS.remove(PLATE)
+fg.FakeSim.test_super_affordance = real_test
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
