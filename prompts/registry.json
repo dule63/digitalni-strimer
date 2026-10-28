@@ -1,0 +1,7 @@
+{
+  "chat_reply": "chat_reply.v1.md",
+  "chat_idle": "chat_idle.v1.md",
+  "chat_event": "chat_event.v1.md",
+  "sims_turn": "sims_turn.v1.md",
+  "sims_window": "sims_window.v1.md"
+}

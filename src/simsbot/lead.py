@@ -5,33 +5,41 @@ Pravila ovde nista ne rade sama. Ona samo (a) kazu zasto je LUMI na potezu,
 na ono sto resava problem. Bira i komentarise uvek LUMI.
 """
 
+import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
 
+from prompts import render
 from simsbot.lumi import LumiPlayer, tidy_say
 from simsbot.rules import (
     AFTER_ACTION_SECONDS,
     CONFIRM_TIMEOUT_SECONDS,
-    COOK_FAIL_AFTER_SECONDS,
     COOK_FAIL_BLOCK_SECONDS,
-    COOK_WATCH_SECONDS,
+    COOK_PLACE_EN,
     IDLE_WORDS,
     PHYSICAL_NEEDS,
     QUEUE_IDLE_WORDS,
+    TV_COOLDOWN_GAME_MINUTES,
+    TV_FUN_CRITICAL,
     broken_fixture,
+    cook_fail_reason,
+    cook_watch_step,
     fire_action_kind,
     fire_risk_cooking,
     game_hour,
+    game_minutes,
     is_bills,
     is_cooking,
-    is_cooking_step,
     is_idle,
     is_interruptible,
     is_night,
     is_risky,
+    NIGHT_TO_HOUR,
+    is_tv,
     kitchen_blocked,
     label,
+    new_cook_watch,
     on_fire,
     options_for_need,
     queue_busy,
@@ -57,6 +65,51 @@ FIXTURE_TEXT = {"hygiene": "shower or bath", "bladder": "toilet"}
 # Potrebe koje dobijaju napomenu. Druzenje jos ne: do faze S3 (telefon, drugi Simovi)
 # LUMI nema cime da ga popravi, pa bi napomena samo smetala.
 NOTED_NEEDS = PHYSICAL_NEEDS + ("fun",)
+# Nered u kuci (pokvareno, bare, prljavo posudje) koji traje ovoliko minuta igre dobija "N hours".
+MESS_LONG_MINUTES = 180
+# Posudje (odluka korisnika 2026-10-28): posle svakog jela tanjir se skloni, a prljavi tanjiri su kucni posao.
+# Sim ponekad podigne tanjir pa ga spusti (reakcija na smrad, sledeca radnja u redu): isti tanjir se zadaje
+# najvise DISH_TRIES puta; ako je i DISH_CHECK_GAME_MINUTES posle poslednjeg pokusaja tu, preskace se
+# DISH_SKIP_GAME_MINUTES (od poslednjeg pokusaja). Ostali tanjiri se i dalje nude.
+DISH_TRIES = 3
+DISH_CHECK_GAME_MINUTES = 30
+DISH_SKIP_GAME_MINUTES = 60
+# Spavanje kao covek (odluka korisnika 2026-10-28): od BEDTIME_FROM_HOUR do NIGHT_TO_HOUR, kad je Sim slobodan
+# i energija ispod BEDTIME_ENERGY_BELOW, ide u krevet (pre toga WC/tus samo ako su potrebni). Nocu nema dremke.
+BEDTIME_FROM_HOUR = 23
+BEDTIME_ENERGY_BELOW = 80
+BED_PREP_BELOW = {"bladder": 60, "hygiene": 50}
+# Kucni posao (odluka korisnika 2026-10-27): dok su glad, WC, energija i higijena na TASK_NEED_FLOOR ili vise,
+# popravke idu pre svega, a zapoceto se zavrsava; ispod toga Sim resi potrebu, pa se vraca na posao.
+TASK_NEED_FLOOR = 20
+# Glad ima visi prag (proba 2026-10-28: glad 22-24 cetiri sata igre dok je cistio): gladan Sim prvo jede.
+TASK_FLOOR_BY_NEED = {"hunger": 35}
+# Hrana se nudi samo gladnom (proba 2026-10-28: druga vecera sa gladju 85, pa cips sa 79):
+# ispod FOOD_HUNGER_BELOW uvek, u vreme obroka (MEAL_HOURS) ispod MEAL_TIME_HUNGER_BELOW. Skuvano jelo se uvek jede.
+FOOD_HUNGER_BELOW = 50
+MEAL_TIME_HUNGER_BELOW = 70
+MEAL_HOURS = {7, 8, 12, 13, 18, 19, 20}
+# U vreme obroka i kad je glad ispod SNACK_ONLY_FROM - samo kuvanje (proba 2026-10-28: cereal sva tri puta, a igra
+# uzinu zove "Quick Meal"). Uzina ostaje kad kuvanje ne moze, i na ivici gladi (EDGE_BELOW).
+SNACK_ONLY_FROM = 35
+MEALS_REMEMBERED = 2      # jelo pojedeno poslednja dva puta se ne nudi (ako ima drugog)
+
+
+def meal_key(option: dict) -> str | None:
+    """'MacNCheese' iz '... Food Homestyle MacNCheese-Single', 'Cereal' iz '... Food Snack Cereal', ili None."""
+    found = re.search(r"(?:Food|Drink) (?:Homestyle |Snack )?([A-Za-z]+)", option.get("action", ""))
+    return found.group(1) if found else None
+
+
+def is_snack(option: dict) -> bool:
+    """Uzina ili pice iz frizidera: hrana, a nije kuvanje ni vec skuvano jelo."""
+    return is_food(option) and not is_cooking(option) and not {"consume", "food"} <= words(option.get("action", ""))
+HIRE_WAIT_GAME_MINUTES = 1440       # majstor je pozvan: za taj predmet se ne zove ponovo dan igre
+CHORE_WORDS = {"repair", "unclog", "clean", "cleanup", "mop", "dish", "dishes", "trash"}
+COOK_TASK_WORDS = {"cook", "make", "staging"}
+SKILL_TASK_WORDS = {"practice", "train", "workout", "homework"}   # vestina nema kraj: posle LONG_GAME_MINUTES sme da se promeni
+# Sim radi nesto zapoceto (ne prekida se zbog obicne potrebe): popravka, ciscenje, kuvanje, vestina.
+TASK_WORDS = CHORE_WORDS | COOK_TASK_WORDS | SKILL_TASK_WORDS
 
 
 @dataclass
@@ -131,8 +184,113 @@ def _schedule_notes(state: dict) -> list[str]:
     return notes
 
 
-def guard(state: dict, options: list[dict]) -> Guard:
-    """Lista i napomene za potez: opasno se ne nudi, bitno se napomene, ivica suzi izbor."""
+def _thing_name(object_name: str | None) -> str:
+    """'sinkPedC 01' -> 'sink': prva rec iz tipa predmeta."""
+    first = next(iter(re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", object_name or "")), "")
+    return first.lower() or "object"
+
+
+def house_mess(options: list[dict]) -> dict:
+    """Nered u kuci iz spiska radnji: {'broken': [imena], 'puddles': n, 'dishes': n}, ili {} ako nereda nema.
+
+    Pokvareno je ono sto se popravlja (repair/unclog; ne hire, ne replace, ne opasna popravka elektronike).
+    Tus i WC vec imaju svoju napomenu ('is broken'), pa ovde ne ulaze.
+    """
+    covered = {o.get("object") for need in FIXTURE_TEXT if (o := broken_fixture(options, need)) is not None}
+    broken: list[str] = []
+    puddles = dishes = 0
+    for option in options:
+        found = words(option.get("action", ""))
+        if is_fixing(option):        # i elektronika (majstor) i izgorelo posle pozara (samo zamena)
+            if option.get("object") not in covered:
+                name = _thing_name(option.get("object"))
+                if name not in broken:
+                    broken.append(name)
+        elif {"puddle", "mop"} <= found:
+            puddles += 1
+        elif is_dishes(option):
+            dishes += 1
+    mess = {"broken": broken, "puddles": puddles, "dishes": dishes}
+    return mess if broken or puddles or dishes else {}
+
+
+def is_dishes(option: dict) -> bool:
+    return {"cleanup", "dishes"} <= words(option.get("action", ""))
+
+
+def _thing_id(option: dict) -> str:
+    """Predmet radnje: prvi deo id-ja ('predmet:radnja:...')."""
+    return str(option.get("id", "")).split(":")[0]
+
+
+def is_food(option: dict) -> bool:
+    """Jelo ili kuvanje: posle toga nista ne ide u isti red (sledeca radnja u redu prekine jelo)."""
+    return is_cooking(option) or bool(options_for_need([option], "hunger"))
+
+
+def is_cleaning(option: dict) -> bool:
+    """Ciscenje prljavog predmeta (WC, tus, lavabo, police) ili praznjenje kante; ne tanjiri (is_dishes).
+
+    'Collect Clean Dish' je Sim koji vec nosi tanjir, a ne posao koji se zadaje.
+    """
+    found = words(option.get("action", ""))
+    return ("clean" in found or {"empty", "trash"} <= found) and not found & {"collect", "dish", "dishes"}
+
+
+def is_housework(option: dict) -> bool:
+    """Posao koji se zadaje najvise DISH_TRIES puta po predmetu (vidi LumiLead._check_dishes)."""
+    return is_dishes(option) or is_cleaning(option)
+
+
+def is_bed_sleep(option: dict) -> bool:
+    """Pravo spavanje u krevetu ('bed sleep'), ne dremka ni lezanje."""
+    return {"bed", "sleep"} <= words(option.get("action", ""))
+
+
+def is_fixing(option: dict) -> bool:
+    """Resava pokvareno: Sim popravi, majstor, ili zamena novim (i izgorelog posle pozara) - LUMI bira."""
+    found = words(option.get("action", ""))
+    return bool(found & {"repair", "unclog"}) or {"replace", "broken"} <= found or {"replace", "burnt"} <= found
+
+
+def is_hire(option: dict) -> bool:
+    return {"hire", "repair"} <= words(option.get("action", ""))
+
+
+def is_chore(option: dict) -> bool:
+    """Kucni posao koji nestane sa spiska kad je gotov (popravka, ciscenje): na njega se Sim vraca."""
+    return bool(words(option.get("action", "")) & CHORE_WORDS) and not is_hire(option)
+
+
+def _list_text(parts: list[str]) -> str:
+    return parts[0] if len(parts) == 1 else ", ".join(parts[:-1]) + " and " + parts[-1]
+
+
+def mess_note(mess: dict, minutes: int = 0) -> str | None:
+    """Napomena o stanju kuce (None ako je sve cisto). minutes: koliko traje nered, u minutima igre."""
+    if not mess:
+        return None
+    parts = []
+    if mess["broken"]:
+        things = _list_text([f"the {name}" for name in mess["broken"]])
+        parts.append(f"{things} {'is' if len(mess['broken']) == 1 else 'are'} broken")
+    if mess["puddles"]:
+        parts.append("there is a puddle on the floor" if mess["puddles"] == 1
+                     else f"there are {mess['puddles']} puddles on the floor")
+    if mess["dishes"]:
+        parts.append("a dirty dish is lying around" if mess["dishes"] == 1
+                     else f"{mess['dishes']} dirty dishes are lying around")
+    note = f"The house is a mess: {_list_text(parts)}. Sort it out today once your Sim's needs are fine — chat notices."
+    if minutes >= MESS_LONG_MINUTES:
+        note += f" It has been like this for {minutes // 60} hours."
+    return note
+
+
+def guard(state: dict, options: list[dict], mess_since: int | None = None) -> Guard:
+    """Lista i napomene za potez: opasno se ne nudi, bitno se napomene, ivica suzi izbor.
+
+    mess_since: minut igre od kada traje nered u kuci (vodi ga LumiLead), ili None.
+    """
     needs = state.get("needs") or {}
     shown = [o for o in options if not is_risky(o)]
     notes = []
@@ -150,6 +308,12 @@ def guard(state: dict, options: list[dict]) -> Guard:
             notes.append(f"The {fixture} is broken. 'Repair' fixes it; until then it cannot be used.")
     if any(is_bills(o) for o in shown):
         notes.append("Bills are due at the mailbox. Unpaid bills get the power and the water cut.")
+    now = game_minutes(state)
+    lasted = max(0, now - mess_since) if now is not None and mess_since is not None else 0
+    house = mess_note(house_mess(options), lasted)
+    # Potrebe idu pre nereda (proba 2026-10-27: "starving" a ipak cisti tanjire).
+    if house and all(needs.get(need, 100) >= LOW_BELOW for need in PHYSICAL_NEEDS):
+        notes.append(house)
     notes += _need_notes(needs, game_hour(state))
     notes += _schedule_notes(state)
 
@@ -255,37 +419,30 @@ def build_turn_prompt(state: dict, shown: list[dict], history: list[dict], strin
     waiting = [item for item in state.get("queue") or [] if item.lower() not in running and queue_busy([item])]
     if waiting:
         lines.append("Still queued: " + ", ".join(waiting) + ".")
-    lines.append("")
 
+    happened_block = ""
     if happened:
-        lines.append("What just happened:")
-        lines += [f"- {item}" for item in happened]
-        lines.append("")
+        happened_block = "\nWhat just happened:\n" + "".join(f"- {item}\n" for item in happened)
+    history_block = ""
     if history:
-        lines.append("Your recent turns, oldest first:")
+        history_block = "\nYour recent turns, oldest first:\n"
         for item in history:
             said = f'"{item["say"]}"' if item.get("say") else "(said nothing)"
-            lines.append(f"- {item['time']} {said} -> {item.get('did') or 'left them to it'}")
-        lines.append("")
-
-    lines.append(f"Why you are up: {why}")
-    if notes:
-        lines.append("Keep in mind:")
-        lines += [f"- {note}" for note in notes]
-    lines.append("")
+            history_block += f"- {item['time']} {said} -> {item.get('did') or 'left them to it'}\n"
+    notes_block = "".join(["\nKeep in mind:"] + [f"\n- {note}" for note in notes]) if notes else ""
 
     if shown:
-        lines.append(f"What {first_name or name} can do right now (nearest first):")
+        options = [f"What {first_name or name} can do right now (nearest first):"]
         for number, option in enumerate(shown, 1):
             text = option.get("text") or option_text(option, strings, first_name)  # "Radnja (predmet)"
             if option.get("distance") is not None:
                 text = f"{text[:-1]}, {option['distance']} m)"
-            lines.append(f"{number}. {text}")
+            options.append(f"{number}. {text}")
+        options_block = "\n".join(options)
     else:
-        lines.append("There is no list this time: you can only react (no steps).")
-    lines.append("")
-    lines.append("Say your line, then give the steps.")
-    return "\n".join(lines)
+        options_block = "There is no list this time: you can only react (no steps)."
+    return render("sims_turn", state="\n".join(lines), happened=happened_block, history=history_block,
+                  why=why, notes=notes_block, options=options_block)
 
 
 # ---------------------------------------------------------------- LUMI vodi
@@ -322,6 +479,7 @@ class Moment:
     notes: list[str]
     must: bool = False         # izbor je suzen - nesto mora da se izabere
     key: object = None         # po cemu se pamti da je za ovo vec pitana
+    interrupt: bool = False    # prva radnja prekida i ono sto se inace ne prekida (posao, kad potreba padne ispod 20%)
 
 
 def is_trivial(activity: str) -> bool:
@@ -334,16 +492,6 @@ def main_activity(doing: list[str]) -> str | None:
     return next((a for a in doing if not words(a) <= IDLE_WORDS), None)
 
 
-def game_minutes(state: dict) -> int | None:
-    """Vreme u igri kao broj minuta od pocetka (dan * 1440 + minuti u danu)."""
-    try:
-        clock, day = state["time"]
-        hours, minutes = str(clock).split(":")
-        return int(day) * 1440 + int(hours) * 60 + int(minutes)
-    except (KeyError, TypeError, ValueError):
-        return None
-
-
 def current(option: dict, options: list[dict]) -> dict:
     """Ista radnja iz najnovije liste (id moze da se promeni), ako je tu."""
     if any(o.get("id") == option.get("id") for o in options):
@@ -352,6 +500,26 @@ def current(option: dict, options: list[dict]) -> dict:
         if other.get("action") == option.get("action") and other.get("object") == option.get("object"):
             return other
     return option  # mod ce je odbiti ako vise nije ponudjena
+
+
+def tidy_options(options: list[dict], strings: GameStrings | None, sim_name: str | None) -> list[dict]:
+    """Spisak bez smeca: nepopunjen tekst igre, 'placeholder', Object Spawner i duplikati.
+
+    Tekst je isti kao u pitanju za LUMI. Od ponovljenog teksta ostaje prva (najbliza);
+    redosled ostalih se ne menja.
+    """
+    kept, seen = [], set()
+    for option in options:
+        text = option.get("text") or option_text(option, strings, sim_name)
+        if "{" in text or "}" in text or "placeholder" in text.lower():
+            continue
+        if "Object Spawner" in text or "Object Spawner" in str(option.get("object", "")):
+            continue
+        if text in seen:
+            continue
+        seen.add(text)
+        kept.append(option)
+    return kept
 
 
 class LumiLead:
@@ -378,14 +546,24 @@ class LumiLead:
         self.wake_asked: dict[tuple, str] = {}
         self.activity: str | None = None
         self.activity_since: int | None = None
-        self.cook_watch: float | None = None
+        self.cook_watch: dict | None = None  # rules.new_cook_watch
         self.cook_blocked_until = 0.0
+        self.mess_since: int | None = None    # minut igre od kada traje nered u kuci (None = nema nereda)
+        self.tv_at: int | None = None         # minut igre kad je LUMI poslednji put izabrala TV
+        self.dish_tries: dict[str, list[int]] = {}   # tanjir -> [koliko puta zadat, minut igre poslednjeg pokusaja]
+        self.dish_skip: dict[str, int] = {}          # tanjir -> minut igre do kog se ne nudi
+        self.hired: dict[str, int] = {}       # predmet -> minut igre kad je pozvan majstor
+        self.task: dict | None = None         # zapocet kucni posao (popravka, ciscenje) na koji se Sim vraca
+        self.meal_step: str | None = None     # posle skuvanog jela "eat", pa "clean"; posle svakog drugog jela "clean"
+        self.meals: deque[str] = deque(maxlen=MEALS_REMEMBERED)   # sta je jeo poslednje (meal_key)
         self.down_since: float | None = None  # od kada LUMI ne odgovara
         self.holding = False                  # igra je zbog toga na pauzi
         self._baseline = False               # prvo stanje samo postavlja polazno (bez dogadjaja)
+        self.window_ids: set = set()          # prozori koje resava WindowLead (LUMI je vec rekla svoje)
         self._dialog_at = None
         self._was_at_work = False
         self._fire_was = False
+        self.last_mark: tuple[bool, bool] = (False, False)   # (opasnost, pozar) poslednjeg odgovora, za ActionLead.mark
 
     # ------------------------------------------------------------ glavni tok
 
@@ -412,6 +590,8 @@ class LumiLead:
         doing, queue = state.get("doing") or [], state.get("queue") or []
         if state.get("options") is not None:
             self.options = state["options"]
+            self._track_mess(state["options"], game_minutes(state))
+            self._check_dishes(state, messages)
         at_work = any(job.get("at_work") for job in state.get("jobs") or [])
         asleep = sleeping(doing) is not None
         want_options = not (at_work or asleep)
@@ -431,7 +611,9 @@ class LumiLead:
             self.down_since = None
             return self._apply(asked, result, state, doing, queue, now, messages), want_options
 
-        if self.pending is not None or now < self.quiet_until or at_work or on_fire(doing, queue):
+        # Dok je prozor igre otvoren, potez ceka: prozor resava WindowLead (nov poziv bi samo zakasnio).
+        if (self.pending is not None or now < self.quiet_until or at_work or on_fire(doing, queue)
+                or state.get("window")):
             return None, want_options
         moment = self._moment(state, doing, queue, asleep, now)
         if moment is None or not self.player.can_ask(now):
@@ -442,6 +624,43 @@ class LumiLead:
         self.player.ask(prompt, moment.shown, state.get("time"), now)
         self.asked = {"moment": moment, "happened": happened}
         return None, want_options
+
+    def _track_mess(self, options: list[dict], minutes: int | None) -> None:
+        """Pamti od kada traje nered u kuci; kad ga nema, brojac se brise."""
+        if not house_mess(options):
+            self.mess_since = None
+        elif minutes is not None and (self.mess_since is None or minutes < self.mess_since):
+            self.mess_since = minutes
+
+    def _check_dishes(self, state: dict, messages: list[str]) -> None:
+        """Tanjir koji je zadat DISH_TRIES puta, a i DISH_CHECK_GAME_MINUTES posle poslednjeg pokusaja je tu: preskace se."""
+        minutes = game_minutes(state)
+        if minutes is None:
+            return
+        self.dish_skip = {thing: until for thing, until in self.dish_skip.items() if minutes < until}
+        present = {_thing_id(o) for o in state["options"] if is_housework(o)}
+        self.dish_tries = {thing: tried for thing, tried in self.dish_tries.items() if thing in present}  # nema ga: gotovo
+        for thing, (count, at) in list(self.dish_tries.items()):
+            if count >= DISH_TRIES and minutes - at >= DISH_CHECK_GAME_MINUTES:
+                del self.dish_tries[thing]
+                self.dish_skip[thing] = at + DISH_SKIP_GAME_MINUTES
+                name = (state.get("name") or "Your Sim").split()[0]
+                self.happened.append(f"{name} keeps dropping one chore half-done (a plate or a cleaning job), "
+                                     "so that one is left for later. The rest of the housework still gets done.")
+                messages.append(f"  -> posao {DISH_TRIES} puta nije zavrsen - preskace se do sata igre, ostali se rade")
+
+    def _dish_resting(self, option: dict, minutes: int | None) -> bool:
+        """Tanjir koji se trenutno ne nudi: zadat DISH_TRIES puta (ceka se ishod) ili preskocen."""
+        thing = _thing_id(option)
+        if self.dish_tries.get(thing, [0])[0] >= DISH_TRIES:
+            return True
+        return thing in self.dish_skip and (minutes is None or minutes < self.dish_skip[thing])
+
+    def _bedtime(self, state: dict) -> bool:
+        """Kasno je, a Sim je jos budan i bar malo umoran: vreme za krevet."""
+        hour = game_hour(state)
+        late = hour is not None and (hour >= BEDTIME_FROM_HOUR or hour < NIGHT_TO_HOUR)
+        return late and (state.get("needs") or {}).get("energy", 100) < BEDTIME_ENERGY_BELOW
 
     def speed(self, state: dict) -> str | None:
         """Brzina koju mod treba da drzi (pauziranu igru ne dira)."""
@@ -466,17 +685,66 @@ class LumiLead:
         cooking_failed = now < self.cook_blocked_until
         if cooking_failed:
             options = [o for o in options if not is_cooking(o)]
-        guarded = guard(state, options)
-        shown, notes = guarded.shown[:MAX_OPTIONS_SHOWN], list(guarded.notes)
+        resting = [o for o in options if is_housework(o) and self._dish_resting(o, minutes)]
+        if resting:
+            options = [o for o in options if o not in resting]   # i napomena o neredu ih tada ne broji
+        if is_night(game_hour(state)) and any(is_bed_sleep(o) for o in options):
+            options = [o for o in options if "nap" not in words(o.get("action", ""))]   # nocu krevet, ne dremka
+        hunger, hour = (state.get("needs") or {}).get("hunger", 0), game_hour(state)
+        if hunger >= (MEAL_TIME_HUNGER_BELOW if hour in MEAL_HOURS else FOOD_HUNGER_BELOW):
+            options = [o for o in options if not is_food(o) or {"consume", "food"} <= words(o.get("action", ""))]
+        elif (hour in MEAL_HOURS or hunger < SNACK_ONLY_FROM) and hunger >= EDGE_BELOW["hunger"] \
+                and not kitchen_blocked(options):
+            risky = fire_risk_cooking(options, state.get("skills"))
+            if any(is_cooking(o) and o not in risky for o in options):
+                options = [o for o in options if not is_snack(o)]       # obrok je pravo jelo, ne cereal
+        eaten = set(self.meals)
+        rest = [o for o in options if not ((is_cooking(o) or is_snack(o)) and meal_key(o) in eaten)]   # skuvano ostaje
+        if any(is_cooking(o) or is_snack(o) for o in rest):
+            options = rest                                               # ne isto jelo dva puta zaredom
+        guarded = guard(state, options, self.mess_since)
+        # Ako je izbor suzen (opasnost), cistka ne sme da isprazni spisak: tada ostaje onaj iz igre.
+        shown = tidy_options(guarded.shown, self.player.strings, name)
+        notes = list(guarded.notes)
+        if guarded.forced and not shown:
+            shown = guarded.shown
+        elif not guarded.forced:
+            shown, tv_note = self._without_tv(shown, state)
+            if tv_note:
+                notes.append(tv_note)
+        shown = shown[:MAX_OPTIONS_SHOWN]
         if cooking_failed:
             notes.insert(0, "Cooking just failed (the ingredients came out and nothing got made), "
                             "so it is off the list for a while.")
+        if resting:
+            notes.insert(0, "A chore that keeps getting dropped half-done is off the list for now; the rest is not.")
+        shown = [o for o in shown if not (is_hire(o) and self._hired_recently(o, minutes))]
         idle = is_idle(doing, queue)
         can_switch = is_interruptible(doing, queue)
 
         if guarded.forced:
             # Ako vec resava problem (jede, na WC-u je), nema sta da se pita.
             return Moment("edge", guarded.forced, shown, notes, must=True) if idle or can_switch else None
+
+        needs = state.get("needs") or {}
+        low = sorted((n for n in PHYSICAL_NEEDS if needs.get(n, 100) < TASK_FLOOR_BY_NEED.get(n, TASK_NEED_FLOOR)),
+                     key=lambda n: needs[n])
+        long_enough = activity and minutes is not None and self.activity_since is not None \
+            and minutes - self.activity_since >= LONG_GAME_MINUTES
+        busy = words(activity) if activity else set()
+        if busy & TASK_WORDS:
+            # Zapoceto se zavrsava. Prekida ga samo potreba ispod TASK_NEED_FLOOR (kuvanje ni tada: jelo stize).
+            if low and not busy & COOK_TASK_WORDS and self.need_asked.get(low[0]) != "task":
+                fixes = options_for_need(shown, low[0])
+                return Moment("need", why_need(name, ", ".join(doing)), fixes or shown, notes,
+                              must=bool(fixes), key=(low[0], "task"), interrupt=True)
+            if not (busy & SKILL_TASK_WORDS and long_enough):
+                return None
+        elif not low and (idle or can_switch):
+            duty = self._duty(shown, name, minutes, state)
+            if duty is not None:
+                why, todo, note, key = duty
+                return Moment("chore", why, todo, notes + [note], must=True, key=key)
         if idle:
             return Moment("free", why_free(name), shown, notes)
 
@@ -511,6 +779,89 @@ class LumiLead:
                 and minutes - self.activity_since >= LONG_GAME_MINUTES:
             return Moment("long", why_long(name, activity), shown, notes, key=minutes)
         return None
+
+    def _hired_recently(self, option: dict, minutes: int | None) -> bool:
+        at = self.hired.get(_thing_id(option))
+        return at is not None and (minutes is None or minutes - at < HIRE_WAIT_GAME_MINUTES)
+
+    def _duty(self, shown: list[dict], name: str, minutes: int | None,
+              state: dict | None = None) -> tuple[str, list[dict], str, str] | None:
+        """Posao koji ide pre slobodnog izbora: (zasto, spisak, napomena, kljuc) ili None.
+
+        Redom (odluka korisnika 2026-10-28: pokvareno pa prljavo, pre svega osim potreba): skuvano jelo se pojede;
+        zapoceta popravka se zavrsi; pokvareno se popravi; zapoceto ciscenje se zavrsi; tanjir od jela; prljavi
+        tanjiri; prljavo (WC, tus, police, kanta); bare; tek onda, kasno nocu, krevet.
+        """
+        if self.meal_step == "eat":
+            meal = [o for o in shown if {"consume", "food"} <= words(o.get("action", ""))]
+            if meal:
+                return (f"{name} just cooked and the food is ready.", meal,
+                        "The meal you cooked is ready: eat it now, all of it, and nothing else in between.", "meal-eat")
+            self.meal_step = "clean"    # pojeo je (ili sam krenuo da jede): sledi tanjir
+        plates = sorted((o for o in shown if is_dishes(o)), key=lambda o: o.get("distance", 99.0))
+        again: list[dict] = []
+        if self.task is not None:
+            again = [o for o in shown if (o.get("action"), o.get("object")) == (self.task.get("action"), self.task.get("object"))]
+            if not again:
+                self.task = None        # nema ga vise na spisku: gotovo
+        # Spisak vec nema opasnu popravku elektronike ni majstora za vodovod (is_risky), ni majstora koji je vec pozvan.
+        repairs = [o for o in shown if is_fixing(o)]
+        if again and repairs and any(o in repairs for o in again):
+            return (f"{name} is free again and did not finish a repair.", again,
+                    "Back to the repair you started: finish it now.", "task")
+        if repairs:
+            return (f"{name} is free and something in the house is broken.", repairs,
+                    "Something in the house is broken and fixing it comes before everything else. You choose how: "
+                    "Repair (free, takes a while; plumbing only, your Sim does it alone), the repair service "
+                    "(electronics, costs money, comes later) or Replace (a new one right away, costs its price; a thing "
+                    "burnt in a fire can only be replaced). Mind the money. One at a time, then the next, then the cleaning.",
+                    "repair")
+        if again:
+            return (f"{name} is free again and did not finish a chore.", again,
+                    "Back to what you started: finish it now.", "task")
+        if self.meal_step == "clean":
+            if plates:
+                return (f"{name} finished eating.", plates,
+                        "The meal is done: the plate goes to the sink right now, before anything else.", "meal-clean")
+            self.meal_step = None
+        if plates:
+            return (f"{name} is free and there are dirty dishes around.", plates,
+                    "Keeping the home clean comes next: dirty dishes go to the sink, one plate at a time, "
+                    "until they are all gone.", "dishes")
+        dirty = [o for o in shown if is_cleaning(o)]
+        if dirty:
+            return (f"{name} is free and parts of the home are dirty.", dirty,
+                    "Tidy the home: clean what is dirty and empty the trash, one job at a time.", "cleaning")
+        puddles =[o for o in shown if {"puddle", "mop"} <= words(o.get("action", ""))]
+        if puddles:
+            return (f"{name} is free and there is a puddle on the floor.", puddles,
+                    "The floor is wet: mop it up.", "puddles")
+        if state is not None and self._bedtime(state):
+            beds = [o for o in shown if is_bed_sleep(o)]
+            if beds:
+                needs = state.get("needs") or {}
+                prep = [o for need, below in BED_PREP_BELOW.items() if needs.get(need, 100) < below
+                        for o in options_for_need(shown, need)]
+                clock = (state.get("time") or ["late"])[0]
+                return (f"It is {clock} at night and {name} is still up.", prep + beds,
+                        "It is bedtime: your Sim sleeps in the bed now. Toilet or a shower first only if they need it, "
+                        "then Sleep in the bed. No nap, nothing else.", "bed")
+        return None
+
+    def _without_tv(self, shown: list[dict], state: dict) -> tuple[list[dict], str | None]:
+        """Spisak bez TV-a ako ga je LUMI gledala pre manje od TV_COOLDOWN_GAME_MINUTES (i napomena za nju).
+
+        TV ostaje kad je zabava kriticna a druge zabave nema, ili kad bi spisak ostao prazan.
+        """
+        minutes = game_minutes(state)
+        if self.tv_at is None or minutes is None or minutes - self.tv_at >= TV_COOLDOWN_GAME_MINUTES:
+            return shown, None
+        rest = [option for option in shown if not is_tv(option)]
+        if len(rest) == len(shown) or not rest:
+            return shown, None
+        if (state.get("needs") or {}).get("fun", 100) < TV_FUN_CRITICAL and not options_for_need(rest, "fun"):
+            return shown, None
+        return rest, "TV is off the list for now: you watched it not long ago, and chat finds it dull."
 
     def _wake_moment(self, state: dict, name: str) -> Moment | None:
         shift = next_shift(state)
@@ -569,6 +920,11 @@ class LumiLead:
             return {"action": {"cancel": "sleep", "label": "budjenje", "reason": f"LUMI: {say}" if say else "LUMI"}}
 
         chosen = [current(shown[number - 1], self.options) for number in numbers]
+        # Posle jela, kuvanja ili tanjira nista ne ide u isti red: sledeca radnja u redu prekine jelo (proba
+        # 2026-10-27), a Sim spusti tanjir koji nosi ka sudoperi (proba 2026-10-27: tanjir, pa dremka).
+        cut = next((i for i, option in enumerate(chosen) if is_food(option) or is_dishes(option)), None)
+        if cut is not None:
+            chosen = chosen[:cut + 1]
         note = None
         if not chosen and moment.must and shown:
             chosen = [current(shown[0], self.options)]
@@ -581,15 +937,33 @@ class LumiLead:
         texts = [self.describe(option) for option in chosen]
         for order, text in enumerate(texts, 1):
             messages.append(f"  -> {order}. {text}" if len(texts) > 1 else f"  -> {text}")
-        interrupt = not is_idle(doing, queue) and is_interruptible(doing, queue)
+        interrupt = moment.interrupt or (not is_idle(doing, queue) and is_interruptible(doing, queue))
         self.batch += 1
         actions = [{"id": option["id"], "label": label(option),
                     "reason": (f"LUMI: {say}" if say else "LUMI") if index == 0 else "LUMI: sledeci korak",
                     "interrupt": interrupt and index == 0}
                    for index, option in enumerate(chosen)]
         self.pending = {"batch": self.batch, "texts": texts, "at": now}
+        if any(is_tv(option) for option in chosen):
+            self.tv_at = game_minutes(state)
+        minutes = game_minutes(state)
+        for option in chosen:
+            if is_housework(option) and minutes is not None:
+                tried = self.dish_tries.setdefault(_thing_id(option), [0, minutes])
+                tried[0], tried[1] = tried[0] + 1, minutes
+            if is_hire(option) and minutes is not None:
+                self.hired[_thing_id(option)] = minutes
+        self.task = next((option for option in chosen if is_chore(option)), self.task)
+        if moment.key == "meal-clean":
+            self.meal_step = None
+        if any(is_food(option) and not is_cooking(option) for option in chosen):
+            self.meal_step = "clean"    # pojede bilo sta (i brzi obrok): posle toga tanjir u sudoperu
+        for option in chosen:
+            if is_food(option) and meal_key(option) and not {"consume", "food"} <= words(option.get("action", "")):
+                self.meals.append(meal_key(option))
+        self.last_mark = (moment.kind == "edge", bool(state.get("fire")))
         if any(is_cooking(option) for option in chosen):
-            self.cook_watch = now
+            self.cook_watch = new_cook_watch(now)
         self._done(result, moment, clock, say, texts, "; ".join(texts), note)
         # 'action' je za stariji mod koji ne zna za vise radnji odjednom.
         return {"batch": self.batch, "actions": actions, "action": actions[0]}
@@ -599,6 +973,10 @@ class LumiLead:
         self.history.append({"time": clock, "say": say, "did": summary})
         self.quiet_until = self.clock() + AFTER_ACTION_SECONDS
         self.player.log_turn(result, moment.kind, say, did, note)
+
+    def note_window(self, state: dict, say: str, did: str) -> None:
+        """Prozor koji je LUMI resila ulazi u njene skorasnje poteze (kontinuitet u sledecem pitanju)."""
+        self.history.append({"time": (state.get("time") or ["?"])[0], "say": say, "did": did})
 
     # ------------------------------------------------------------ sta se desilo u igri
 
@@ -616,37 +994,56 @@ class LumiLead:
             batch = state.get("last_batch") or {}
             if batch.get("batch") == pending["batch"]:
                 for text, outcome in zip(pending["texts"], batch.get("results") or []):
+                    shown = f"{text} (mod)" if outcome.get("by") == "mod" else text   # ruke nisu stigle, mod je zadao
                     if outcome.get("ok"):
-                        messages.append(f"  -> {text}: krenulo")
+                        messages.append(f"  -> {shown}: krenulo")
                         continue
                     reason = str(outcome.get("result", "")).replace("igra ne dozvoljava: ", "")
-                    messages.append(f"  -> {text}: igra odbila ({reason})")
+                    messages.append(f"  -> {shown}: igra odbila ({reason})")
                     self.happened.append(f'"{text}" did not start - the game refused: {reason[:160]}')
                     self.cook_watch = None  # odbijeno kuvanje nije propalo kuvanje
                 self.pending = None
         if self.pending is None:
             self.quiet_until = now + AFTER_ACTION_SECONDS
-        elif now - pending["at"] > CONFIRM_TIMEOUT_SECONDS:
+        elif now - pending["at"] > CONFIRM_TIMEOUT_SECONDS and not self._hands_working(state, pending):
             messages.append("  -> igra nije potvrdila zadato - idem dalje")
             self.pending = None
+
+    @staticmethod
+    def _hands_working(state: dict, pending: dict) -> bool:
+        """Ruke rade na ovoj grupi: mod sam javlja rokove (15 s po radnji), pa 15 s ukupno ne vazi."""
+        return (state.get("hands_batch") or {}).get("batch") == pending.get("batch")
 
     def _notice(self, state: dict, doing: list[str], queue: list[str], at_work: bool, now: float,
                 messages: list[str]) -> None:
         """Dogadjaji koje LUMI treba da zna na sledecem potezu."""
-        if self.cook_watch is not None:
-            if any(is_cooking_step(a) for a in doing + queue) or now - self.cook_watch > COOK_WATCH_SECONDS:
+        watch = self.cook_watch
+        if watch is not None:
+            # Ne ceka se da Sim bude besposlen: LUMI cesto odmah zada i nesto drugo (proba 2026-10-26).
+            outcome, why = cook_watch_step(watch, doing, queue, now, game_minutes(state),
+                                           self.pending is None and is_idle(doing, queue))
+            if outcome in ("ok", "forget"):
                 self.cook_watch = None  # kuva (ili se vise ne zna) - sve u redu
-            elif self.pending is None and is_idle(doing, queue) and now - self.cook_watch >= COOK_FAIL_AFTER_SECONDS:
+                if outcome == "ok":
+                    self.meal_step = "eat"   # kad skuva: pojede do kraja, pa skloni tanjir
+            elif outcome == "failed":
                 self.cook_watch = None
                 self.cook_blocked_until = now + COOK_FAIL_BLOCK_SECONDS
-                self.happened.append("Cooking did not work out: the ingredients came out, then nothing got made.")
-                messages.append("  -> kuvanje nije uspelo (Sim nije poceo da kuva) - neko vreme se ne nudi")
+                if why == "idle":
+                    self.happened.append("Cooking did not work out: the ingredients came out, then nothing got made.")
+                else:
+                    name = (state.get("name") or "Your Sim").split()[0]
+                    took = "took the ingredients" + COOK_PLACE_EN.get(watch["place"], " out")
+                    self.happened.append(f"Cooking did not work out: {name} {took}, then put them down and nothing got made."
+                                         if why == "put_down" else
+                                         f"Cooking did not work out: {name} {took}, but never started cooking.")
+                messages.append(f"  -> kuvanje nije uspelo ({cook_fail_reason(why, watch['place'])}) - neko vreme se ne nudi")
 
         dialog = state.get("last_dialog") or {}
         fire = bool(state.get("fire"))
         if self._baseline:
             name = (state.get("name") or "Your Sim").split()[0]
-            if dialog.get("at") and dialog.get("at") != self._dialog_at:
+            if dialog.get("at") and dialog.get("at") != self._dialog_at and dialog.get("id") not in self.window_ids:
                 self.happened.append(self._dialog_text(dialog))
             if self._was_at_work and not at_work:
                 self.happened.append(f"{name} just got back from school or work.")

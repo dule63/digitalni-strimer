@@ -1,0 +1,10 @@
+Your Sim: Andrew Lewandowski. Time in game: 14:05, day 2. Needs: hunger 60, energy 70, fun 50, social 0, hygiene 80, bladder 90.
+
+A window popped up in the game: "Cook...".
+What it offers:
+1. Garden Salad - Single Serving, 3 simoleons
+2. Garden Salad - Family Size (4), 9 simoleons
+3. Mac and Cheese - Single Serving, 3 simoleons
+4. Mac and Cheese - Family Size (4), 9 simoleons
+
+Pick one number from the list. Say one short line about what is on offer, then give the number.

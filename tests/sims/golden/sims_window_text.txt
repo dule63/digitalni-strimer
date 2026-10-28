@@ -1,0 +1,8 @@
+Your Sim: Andrew Lewandowski. Time in game: 14:05, day 2. Needs: hunger 60, energy 70, fun 50, social 0, hygiene 80, bladder 90.
+
+A window popped up in the game: "Name the book". It says: "Type a name for the book." It has a text field.
+The buttons:
+1. OK
+2. Cancel
+
+Pick a button, and write what to type in the field: a short name, at most 3 words. Say one short line about what is on offer, then give the number.

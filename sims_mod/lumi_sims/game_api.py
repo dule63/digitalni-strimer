@@ -382,8 +382,15 @@ def needs_player_choice(affordance):
     return any("Picker" in base for base in _base_names(affordance))
 
 
+def _is_aggregate(affordance):
+    """Zbirna radnja ('Clean Up' tanjira): igra njen allow_user_directed racuna tek u testu radnje."""
+    return "AggregateSuperInteraction" in _base_names(affordance)
+
+
 def _allowed(affordance):
-    if not getattr(affordance, "allow_user_directed", True):
+    # Zbirnoj radnji se ovo pita posle testa (_scan_affordance), kao u meniju igre (ChoiceMenu.add_aop): pre testa
+    # stoji odgovor od poslednje provere igre (proba 2026-10-28: tanjiri na stolu ispali sa spiska).
+    if not _is_aggregate(affordance) and not getattr(affordance, "allow_user_directed", True):
         return False
     if getattr(affordance, "cheat", False) or getattr(affordance, "debug", False):
         return False
@@ -520,6 +527,11 @@ def object_name_key(obj):
     return None
 
 
+def _target_type(obj):
+    """Vrsta mete za pamcenje pomaka: 'sim' za Sima, inace ime klase predmeta."""
+    return "sim" if getattr(obj, "is_sim", False) else type(obj).__name__
+
+
 def _nearby_objects(sim):
     """(udaljenost, predmet) za vidljive predmete oko Sima, najblizi prvi."""
     nearby = []
@@ -636,6 +648,7 @@ class OptionScan:
             "action": _clean_name(affordance.__name__),
             "object": name,
             "distance": round(distance, 1),
+            "obj_type": _target_type(obj),
             # Vrsta radnje u igri - da iz logova ucimo koje otvaraju prozore.
             "kind": bases[0] if bases else "",
         }
@@ -650,6 +663,8 @@ class OptionScan:
         try:
             if not sim.test_super_affordance(affordance, obj, context, picked_object=obj):
                 return
+            if not getattr(affordance, "allow_user_directed", True):
+                return      # zbirna radnja: tek sada vazi (vidi _allowed)
         except Exception:
             return
         pairs = _menu_pairs(affordance, obj, context)
@@ -786,6 +801,85 @@ def _execute_pair(sim, pair, interrupt):
     result = pair.test_and_execute(context)
     note = (" (zaustavljeno: %s)" % ", ".join(stopped)) if stopped else ""
     return bool(result), str(result) + note
+
+
+def hold_pairs(option_ids):
+    """{id: par ili None} - ticker ih drzi uz grupu, jer nova lista radnji zameni _OFFERED_PAIRS."""
+    return {option_id: _OFFERED_PAIRS.get(option_id) for option_id in option_ids}
+
+
+def action_target(option_id, pair=None):
+    """Meta radnje: {'id', 'type', 'name', 'level'} ili None kad predmeta nema."""
+    obj = getattr(pair, "target", None) if pair is not None else None
+    if obj is None:
+        try:
+            obj = services.object_manager().get(int(str(option_id).split(":")[0]))
+        except (ValueError, TypeError):
+            obj = None
+    if obj is None:
+        return None
+    obj = getattr(obj, "part_owner", None) or obj  # deo predmeta (npr. sedista): meni i kamera koriste vlasnika
+    target = {"id": obj.id, "type": _target_type(obj), "name": _thing_name(obj),
+              "level": getattr(obj, "level", None)}
+    try:
+        target["pos"] = _xyz(obj.position)  # bot racuna gde je meta na ekranu
+    except Exception:
+        pass
+    return target
+
+
+def object_position(obj_id):
+    """[x, y, z] predmeta ili Sima (Sim hoda, pa se cita iznova), ili None."""
+    try:
+        obj = services.object_manager().get(obj_id)
+        return _xyz(obj.position) if obj is not None else None
+    except Exception:
+        return None
+
+
+def sim_position(sim_info):
+    """[x, y, z] aktivnog Sima (kamera ga prati), ili None kad nije na placu (posao, skola)."""
+    try:
+        sim = sim_info.get_sim_instance() if sim_info is not None else None
+        return _xyz(sim.position) if sim is not None else None
+    except Exception:
+        return None
+
+
+def camera_pose():
+    """Kamera kako je igra poslednji put javila: {"camera": [x, y, z], "target": [x, y, z]} ili None.
+
+    Igra (camera.update, sa klijenta) drzi polozaj kamere i tacku u koju gleda u modulu camera;
+    ugla vidnog polja tu nema - bot ga uci iz pogodaka.
+    """
+    try:
+        import camera
+
+        position = getattr(camera, "_camera_position", None)
+        target = getattr(camera, "_target_position", None)
+        if position is None or target is None:
+            return None
+        return {"camera": _xyz(position), "target": _xyz(target)}
+    except Exception:
+        return None
+
+
+def push_held(sim_info, option_id, pair, interrupt=False):
+    """Rezerva moda za radnju koju ruke nisu stavile u red: sa sacuvanim parom ili iz liste."""
+    if pair is None:
+        return push_action(sim_info, option_id, interrupt)
+    sim = sim_info.get_sim_instance()
+    if sim is None:
+        return False, "Sim nije na lotu"
+    return _execute_pair(sim, pair, interrupt)
+
+
+def stop_leisure(sim_info):
+    """Zaustavlja zabavu (TV...) posle radnje koju su ruke stavile u red. Vraca imena zaustavljenih."""
+    sim = sim_info.get_sim_instance()
+    if sim is None or sim.si_state is None:
+        return []
+    return _stop_leisure(sim)
 
 
 def queued_actions(sim_info):
@@ -1210,7 +1304,7 @@ def answer_window(dialog, response_id, picks=None, text=None):
 # Sta igra javlja kad stigne odgovor na prozor. Kuke se kace jednom po pokretanju
 # igre, a sta rade nalazi se pri svakom pozivu - tako lumi.reload menja ponasanje
 # bez izlaska iz igre.
-_DIALOG_EVENTS = {"callback": None}
+_DIALOG_EVENTS = {"callback": None, "guard": None}
 _DIALOG_EVENT_METHODS = {
     "dialog_pick_result": "pick",
     "dialog_pick_result_def_ids_and_counts": "pick_defs",
@@ -1227,39 +1321,70 @@ def _plain(value):
     return str(value)[:80]
 
 
+def _dialog_event(name, args, kwargs):
+    """Dogadjaj iz argumenata poziva (bez 'ok' - to se zna tek posle poziva)."""
+    values = list(args)
+    event = {"what": _DIALOG_EVENT_METHODS.get(name, name),
+             "id": values[0] if values else kwargs.get("dialog_id")}
+    rest = values[1:]
+    if name == "dialog_pick_result":
+        event["picks"] = _plain(rest[0] if rest else kwargs.get("picked_results", []))
+        recipe_id = kwargs.get("recipe_id", rest[3] if len(rest) > 3 else None)
+        if recipe_id is not None:
+            event["recipe_id"] = _plain(recipe_id)
+    elif name == "dialog_pick_result_def_ids_and_counts":
+        event["defs"] = _plain(rest[0] if rest else kwargs.get("picked_def_ids", []))
+    elif name == "dialog_text_input":
+        event["name"] = _plain(rest[0] if rest else kwargs.get("text_input_name"))
+        event["value"] = _plain(rest[1] if len(rest) > 1 else kwargs.get("text_input_value"))
+    elif name == "dialog_respond":
+        event["response"] = _plain(rest[0] if rest else kwargs.get("response"))
+    return event
+
+
 def _dialog_call(name, original, service, args, kwargs):
-    result = original(service, *args, **kwargs)
     callback = _DIALOG_EVENTS["callback"]
     if callback is None:
-        return result
+        return original(service, *args, **kwargs)
+    event = None
     try:
-        values = list(args)
-        event = {"what": _DIALOG_EVENT_METHODS.get(name, name), "ok": bool(result),
-                 "id": values[0] if values else kwargs.get("dialog_id")}
-        rest = values[1:]
-        if name == "dialog_pick_result":
-            event["picks"] = _plain(rest[0] if rest else kwargs.get("picked_results", []))
-            if kwargs.get("recipe_id") is not None:
-                event["recipe_id"] = _plain(kwargs["recipe_id"])
-        elif name == "dialog_pick_result_def_ids_and_counts":
-            event["defs"] = _plain(rest[0] if rest else kwargs.get("picked_def_ids", []))
-        elif name == "dialog_text_input":
-            event["name"] = _plain(rest[0] if rest else kwargs.get("text_input_name"))
-            event["value"] = _plain(rest[1] if len(rest) > 1 else kwargs.get("text_input_value"))
-        elif name == "dialog_respond":
-            event["response"] = _plain(rest[0] if rest else kwargs.get("response"))
-        callback(event)
+        event = _dialog_event(name, args, kwargs)
+        guard = _DIALOG_EVENTS.get("guard")
+        if guard is not None and not _guard_allows(guard, event):
+            # Cuvar: ovo nije ono sto je LUMI izabrala - igra to ne dobija.
+            callback(dict(event, ok=False, ignored=True))
+            return False
     except Exception:
         from . import log
 
         log.exception("Odgovor na prozor nije zabelezen.")
+    result = original(service, *args, **kwargs)
+    if event is not None:
+        try:
+            callback(dict(event, ok=bool(result)))
+        except Exception:
+            from . import log
+
+            log.exception("Odgovor na prozor nije zabelezen.")
     return result
 
 
-def on_dialog_events(callback):
+def _guard_allows(guard, event):
+    try:
+        return bool(guard(event))
+    except Exception:
+        from . import log
+
+        log.exception("Cuvar klika u prozoru nije uspeo - klik se pusta.")
+        return True
+
+
+def on_dialog_events(callback, guard=None):
     """callback(dogadjaj) kad igra primi odgovor na prozor - od igraca (klik) ili od moda.
 
     dogadjaj: {"what": "pick" | "pick_defs" | "text" | "respond", "id": broj prozora, "ok": ...}
+    guard(dogadjaj) -> bool se zove pre igre (dogadjaj je bez "ok"): False = igra ovaj
+    odgovor ne dobija, callback dobija dogadjaj sa ok=False, ignored=True.
     """
     import functools
     import sys
@@ -1267,6 +1392,7 @@ def on_dialog_events(callback):
     from ui.ui_dialog_service import UiDialogService
 
     _DIALOG_EVENTS["callback"] = callback
+    _DIALOG_EVENTS["guard"] = guard
     module_name = __name__
 
     def wrap(name):
@@ -1600,4 +1726,451 @@ def catalog(sim_info):
     part("world", world)
     part("household", household)
     part("sims_on_lot", sims_here)
+    return result
+
+
+# ---- svet: kamera i kruzni meni (faza R, R2.1)
+#
+# Proba sveta: mod pomera kameru na predmet ili Sima, cuje sta je klik pogodio i
+# koji kruzni meni je server vratio, i ume da otkaze radnju koju je proba pokrenula.
+# Brojeve dogadjaja (n) dodeljuje ticker, ne ovaj fajl.
+
+WORLD_TARGET_WORDS = (("fridge", ("fridge",)), ("bed", ("bed",)), ("toilet", ("toilet",)))
+WORLD_MAX_MENU_ITEMS = 80
+WORLD_MAX_CATEGORY_LEVELS = 4  # kategorija stavke i njeni roditelji, najvise ovoliko nivoa
+
+
+def _xyz(v):
+    return [round(v.x, 2), round(v.y, 2), round(v.z, 2)]
+
+
+def _thing_name(obj):
+    """Ime Sima ili predmeta (None ako ga nema)."""
+    if obj is None:
+        return None
+    try:
+        if getattr(obj, "is_sim", False):
+            return sim_name(obj.sim_info)
+        return object_name(obj)
+    except Exception:
+        return None
+
+
+def _world_row(kind, obj, name, distance):
+    return {"kind": kind, "id": obj.id, "name": name, "name_key": object_name_key(obj),
+            "pos": _xyz(obj.position), "level": getattr(obj, "level", None),
+            "distance": round(distance, 2)}
+
+
+def world_targets(sim_info):
+    """Ciljevi probe: najblizi frizider, krevet i WC, drugi Sim i aktivni Sim."""
+    sim = sim_info.get_sim_instance()
+    if sim is None:
+        return []
+    rows = []
+    nearby = _nearby_objects(sim)
+    for kind, words in WORLD_TARGET_WORDS:
+        for distance, obj in nearby:
+            try:
+                if not name_words(type(obj).__name__ + " " + object_name(obj)) & set(words):
+                    continue
+                rows.append(_world_row(kind, obj, object_name(obj), distance))
+            except Exception:
+                continue
+            break
+    others = []
+    for obj in services.object_manager().get_all():
+        try:
+            if obj is sim or not getattr(obj, "is_sim", False) or obj.is_hidden():
+                continue
+            others.append((_distance(sim, obj), obj))
+        except Exception:
+            continue
+    if others:
+        distance, obj = min(others, key=lambda pair: pair[0])
+        rows.append(_world_row("sim", obj, _thing_name(obj), distance))
+    rows.append(_world_row("self", sim, sim_name(sim_info), 0.0))
+    return rows
+
+
+def focus_camera(target_id):
+    """Pomera kameru na predmet ili Sima. follow je uvek False (kamera se ne zakacinje).
+    Vraca (uspelo, nacin ili razlog)."""
+    obj = services.object_manager().get(target_id)
+    if obj is None:
+        return False, "nema predmeta %s" % (target_id,)
+    import camera
+
+    try:
+        camera.focus_on_object(obj, False)
+        return True, "focus_on_object"
+    except Exception:
+        pass
+    try:
+        camera.focus_on_position(obj.position, services.client_manager().get_first_client())
+        return True, "focus_on_position"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _source_name(source):
+    """InteractionContext.SOURCE_PIE_MENU -> 'pie_menu'; nepoznat izvor ostaje kakav jeste."""
+    try:
+        from interactions.context import InteractionContext
+
+        for attr in dir(InteractionContext):
+            if attr.startswith("SOURCE_") and getattr(InteractionContext, attr) == source:
+                return attr[len("SOURCE_"):].lower()
+    except Exception:
+        pass
+    return str(source)
+
+
+def queue_details(sim_info):
+    """Radnje u redu i one koje rade, sa izvorom (pie_menu = od igraca) i metom."""
+    sim = sim_info.get_sim_instance()
+    if sim is None:
+        return []
+    rows = {}
+    for state, items in (("queued", sim.queue), ("running", sim.si_state)):
+        for item in tuple(items or ()):
+            try:
+                aff = item.affordance
+                row = {"id": item.id, "name": _clean_name(aff.__name__), "guid": aff.guid64,
+                       "source": _source_name(item.context.source),
+                       "target_id": getattr(getattr(item, "target", None), "id", None), "state": state}
+            except Exception:
+                continue
+            rows[row["id"]] = row  # radnja koja radi je i u redu - ostaje jedan red, "running"
+    return list(rows.values())
+
+
+def cancel_interaction(sim_info, interaction_id):
+    """Otkazuje radnju iz reda ili medju onima koje rade (kao X). Vraca (uspelo, ime ili razlog)."""
+    from interactions.interaction_finisher import FinishingType
+
+    sim = sim_info.get_sim_instance()
+    if sim is None:
+        return False, "Sim nije na lotu"
+    for items in (sim.queue, sim.si_state):
+        for item in tuple(items or ()):
+            if getattr(item, "id", None) != interaction_id:
+                continue
+            try:
+                name = _clean_name(item.affordance.__name__)
+                item.cancel(FinishingType.USER_CANCEL, "LUMI proba sveta")
+                return True, name
+            except Exception as exc:
+                return False, str(exc)
+    return False, "nema radnje %s" % (interaction_id,)
+
+
+# Kuke se kace jednom po pokretanju igre, a sta rade nalazi se pri svakom pozivu
+# (kao kod prozora) - lumi.reload menja ponasanje bez restarta. Greska u kuki se
+# loguje i nikad ne menja ono sto original vrati.
+_WORLD_EVENTS = {"callback": None, "active": False, "pick": None, "want": None, "guard": None}
+# (vrsta, modul, klasa ili None, ime) - sta se kaci
+_WORLD_HOOK_POINTS = (
+    ("camera", "camera", None, "update"),
+    ("pick", "server_commands.interaction_commands", None, "_get_targets_from_pick"),
+    ("hover", "server_commands.interaction_commands", None, "_send_interactable_message"),
+    ("menu", "server_commands.interaction_commands", None, "create_pie_menu_message"),
+    ("select", "server.client", "Client", "select_interaction"),
+)
+_PICK_ARGS = ("sim", "pick_target", "pick_type", "position", "level", "zone_id", "lot_id",
+              "is_routable", "preferred_objects")
+
+
+def world_recording(on):
+    """Beleske kuka (pick, hover, meni, izbor, kamera) idu callback-u samo dok je ovo True."""
+    _WORLD_EVENTS["active"] = bool(on)
+
+
+def _hook_world_point(kind, module_name, class_name, attr):
+    import functools
+    import importlib
+    import sys
+
+    from . import log
+
+    try:
+        owner = importlib.import_module(module_name)
+    except ImportError:
+        return  # igra bez tog dela - nije greska
+    try:
+        if class_name:
+            owner = getattr(owner, class_name, None)
+        original = getattr(owner, attr, None) if owner is not None else None
+        if original is None or getattr(original, "_lumi_hook", False):
+            return
+        module_key = __name__
+
+        @functools.wraps(original)
+        def wrapped(*args, **kwargs):
+            handler = getattr(sys.modules.get(module_key), "_world_hook", None)
+            if handler is None:
+                return original(*args, **kwargs)
+            return handler(kind, original, args, kwargs)
+
+        wrapped._lumi_hook = True
+        setattr(owner, attr, wrapped)
+    except Exception:
+        log.exception("Kuka sveta %s.%s nije zakacena.", module_name, attr)
+
+
+def on_world_events(callback):
+    """callback(dogadjaj) za hover/menu/select/camera dok je world_recording(True)."""
+    _WORLD_EVENTS["callback"] = callback
+    for point in _WORLD_HOOK_POINTS:
+        _hook_world_point(*point)
+
+
+def _arg(args, kwargs, index, name, default=None):
+    if index < len(args):
+        return args[index]
+    return kwargs.get(name, default)
+
+
+def _pick_info(args, kwargs):
+    values = [_arg(args, kwargs, i, name) for i, name in enumerate(_PICK_ARGS)]
+    target, pick_type, position = values[1], values[2], values[3]
+    return {"type": getattr(pick_type, "name", None) or str(pick_type),
+            "target_id": getattr(target, "id", None), "target": _thing_name(target),
+            "pos": _xyz(position) if position is not None else None, "level": values[4]}
+
+
+def _has_field(message, name):
+    """Polje poruke je postavljeno (protobuf HasField), ili obican atribut sa vrednoscu."""
+    has_field = getattr(message, "HasField", None)
+    if callable(has_field):
+        try:
+            return bool(has_field(name))
+        except Exception:
+            return False
+    return bool(getattr(message, name, None))
+
+
+def _menu_categories(keys):
+    """Kategorije stavki i njihovi roditelji (najvise 4 nivoa): {str(kljuc): opis}."""
+    result = {}
+    try:
+        manager = services.get_instance_manager(Types.PIE_MENU_CATEGORY)
+    except Exception:
+        return result
+    for key in keys:
+        current = key
+        for _ in range(WORLD_MAX_CATEGORY_LEVELS):
+            if current is None or str(current) in result:
+                break
+            try:
+                category = manager.get(current)
+                if category is None:
+                    break
+                parent = getattr(category, "_parent", None)
+                special = getattr(category, "_special_category", None)
+                result[str(current)] = {
+                    "name": _loc_text(getattr(category, "_display_name", None)),
+                    "parent": str(parent.guid64) if parent is not None else None,
+                    "special": getattr(special, "name", None) or None,
+                    "collapsible": bool(getattr(category, "_collapsible", False)),
+                    "priority": getattr(category, "_display_priority", None)}
+                current = parent.guid64 if parent is not None else None
+            except Exception:
+                break
+    return result
+
+
+def _menu_item(item, choice_menu):
+    disabled = _has_field(item, "disabled_text")
+    aff = None
+    try:
+        aff = choice_menu.menu_items.get(item.id).aop.affordance
+    except Exception:
+        pass
+    safe = (aff is not None and _allowed(aff)
+            and not getattr(aff, "immediate", False) and not disabled)
+    return {"id": item.id, "name": _loc_text(item.loc_string),
+            "cat": getattr(item, "category_key", 0) or None,
+            "priority": getattr(item, "pie_menu_priority", None), "score": getattr(item, "score", None),
+            "disabled": disabled, "aff": getattr(aff, "__name__", None),
+            "guid": getattr(aff, "guid64", None), "safe": bool(safe)}
+
+
+def want_menu_item(target_id, option_id=None, pair=None):
+    """Koju stavku kruznog menija trazi LUMI-ina radnja; target_id None = ne trazi se nista.
+
+    Meni koji server vrati za tu metu dobija polje 'want' (vidi _find_wanted).
+    """
+    if target_id is None:
+        _WORLD_EVENTS["want"] = None
+        return
+    guid = name_key = choice_key = None
+    try:
+        parts = str(option_id).split(":")
+        guid = int(parts[1]) if len(parts) > 1 else None
+    except ValueError:
+        guid = None
+    try:
+        affordance = pair.affordance if pair is not None else None
+        if affordance is None and guid is not None:
+            affordance = services.get_instance_manager(Types.INTERACTION).get(guid)
+        if guid is None and affordance is not None:
+            guid = affordance.guid64
+        name_key = _loc_hash(getattr(affordance, "display_name", None))
+        choice_key = _loc_hash(getattr(_pair_row(pair), "name", None)) if pair is not None else None
+    except Exception:
+        from . import log
+
+        log.exception("Trazena stavka menija nije potpuna.")
+    _WORLD_EVENTS["want"] = {"target_id": target_id, "option_id": option_id, "pair": pair, "guid": guid,
+                             "name_key": name_key, "choice_key": choice_key}
+
+
+def guard_select(item_id):
+    """Dok je zadato, igra prima samo izbor stavke item_id; svaki drugi se odbija. None = iskljuceno."""
+    _WORLD_EVENTS["guard"] = item_id
+
+
+def _row_key(aop):
+    return _loc_hash(getattr(_pair_row(aop), "name", None))
+
+
+def _match_aop(want, entries):
+    pair = want["pair"]
+    if pair is None:
+        return []
+    guid, picked, key = pair.affordance.guid64, _picked_ids(pair), _row_key(pair)
+    return [item for item, aop in entries
+            if aop is not None and aop.affordance.guid64 == guid
+            and _picked_ids(aop) == picked and _row_key(aop) == key]
+
+
+def _match_guid(want, entries):
+    if want["guid"] is None:
+        return []
+    return [item for item, aop in entries if aop is not None and aop.affordance.guid64 == want["guid"]]
+
+
+def _match_name(want, entries):
+    keys = {want["choice_key"], want["name_key"]} - {None}
+    if not keys:
+        return []
+    return [item for item, _ in entries if _loc_hash(item.loc_string) in keys]
+
+
+def _find_wanted(want, items, choice_menu, categories):
+    """{'item_id', 'how', 'path', 'more'} - prvi nivo (aop, guid, name) koji da tacno jednu stavku."""
+    entries = []
+    for item in items:
+        try:
+            entries.append((item, choice_menu.menu_items.get(item.id).aop))
+        except Exception:
+            entries.append((item, None))
+    for how, match in (("aop", _match_aop), ("guid", _match_guid), ("name", _match_name)):
+        try:
+            found = match(want, entries)
+        except Exception:
+            from . import log
+
+            log.exception("Trazenje stavke menija (%s) nije uspelo.", how)
+            continue
+        if len(found) != 1:
+            continue
+        item = found[0]
+        chain, current = [], str(getattr(item, "category_key", 0) or "") or None
+        if current and current not in categories:
+            categories.update(_menu_categories([int(current)]))
+        while current and current in categories and len(chain) < WORLD_MAX_CATEGORY_LEVELS:
+            chain.append(categories[current])
+            current = categories[current]["parent"]
+        chain.reverse()
+        return {"item_id": item.id, "how": how,
+                "path": [c["name"] for c in chain] + [_loc_text(item.loc_string)],
+                "more": any(c["special"] == "MORE_CATEGORY" for c in chain)}
+    return {"item_id": None, "how": "none"}
+
+
+def _menu_event(args, kwargs, message):
+    choice_menu = _arg(args, kwargs, 1, "choice_menu")
+    target = _arg(args, kwargs, 4, "target")
+    pick, _WORLD_EVENTS["pick"] = _WORLD_EVENTS["pick"], None
+    items = list(message.items)
+    rows = [_menu_item(item, choice_menu) for item in items[:WORLD_MAX_MENU_ITEMS]]
+    target_id = getattr(target, "id", None)
+    if target_id is None and pick:
+        target_id = pick["target_id"]
+    event = {"what": "menu", "ref": _arg(args, kwargs, 2, "reference_id"), "target_id": target_id,
+             "target": _thing_name(target) if target is not None else (pick or {}).get("target"),
+             "pick": pick, "count": len(items), "items": rows,
+             "categories": _menu_categories(sorted({r["cat"] for r in rows if r["cat"]}))}
+    want = _WORLD_EVENTS["want"]
+    if want is not None and target_id is not None and target_id == want["target_id"]:
+        event["want"] = _find_wanted(want, items, choice_menu, event["categories"])
+    return event
+
+
+def _world_event(kind, args, kwargs, result):
+    """Dogadjaj iz poziva igre; None = nista za javiti (pick se samo pamti)."""
+    if kind == "pick":
+        _WORLD_EVENTS["pick"] = _pick_info(args, kwargs)
+        return None
+    if kind == "hover":
+        target_id = _arg(args, kwargs, 1, "target_id")
+        pick, _WORLD_EVENTS["pick"] = _WORLD_EVENTS["pick"], None
+        return {"what": "hover", "target_id": target_id,
+                "target": _thing_name(services.object_manager().get(target_id)),
+                "interactable": bool(_arg(args, kwargs, 2, "is_interactable")), "pick": pick}
+    if kind == "menu":
+        return _menu_event(args, kwargs, result)
+    if kind == "select":
+        return {"what": "select", "choice_id": _arg(args, kwargs, 1, "choice_id"),
+                "ref": _arg(args, kwargs, 2, "revision"), "ok": bool(result), "result": str(result)[:80]}
+    if kind == "camera":
+        return {"what": "camera", "target": _xyz(_arg(args, kwargs, 1, "target_position")),
+                "camera": _xyz(_arg(args, kwargs, 2, "camera_position")),
+                "follow": bool(_arg(args, kwargs, 3, "follow_mode"))}
+    return None
+
+
+def _select_refused(args, kwargs):
+    """Cuvar izbora: dogadjaj 'ignored' ako je zadat cuvar, a ovo nije stavka koju on dozvoljava; inace None."""
+    try:
+        guard = _WORLD_EVENTS["guard"]
+        choice_id = _arg(args, kwargs, 1, "choice_id")
+        if guard is not None and choice_id != guard:
+            return {"what": "select", "choice_id": choice_id, "ok": False, "ignored": True}
+    except Exception:
+        from . import log
+
+        log.exception("Cuvar izbora u meniju nije uspeo - izbor se pusta.")
+    return None
+
+
+def _world_hook(kind, original, args, kwargs):
+    if kind == "select":
+        refused = _select_refused(args, kwargs)
+        if refused is not None:
+            callback = _WORLD_EVENTS["callback"]
+            try:
+                if callback is not None:
+                    callback(refused)
+            except Exception:
+                from . import log
+
+                log.exception("Dogadjaj sveta nije zabelezen.")
+            return None  # igra ovaj izbor ne dobija
+    result = original(*args, **kwargs)  # prvo igra; njena greska se ne guta
+    callback = _WORLD_EVENTS["callback"]
+    if callback is None or not _WORLD_EVENTS["active"]:
+        return result
+    try:
+        event = _world_event(kind, args, kwargs, result)
+        if event is not None:
+            callback(event)
+    except Exception:
+        from . import log
+
+        log.exception("Dogadjaj sveta nije zabelezen.")
+        if kind == "menu" and _WORLD_EVENTS["want"] is not None:
+            _WORLD_EVENTS["guard"] = -1  # meni se nije obradio: stari cuvar ne sme da vazi za nov meni
     return result

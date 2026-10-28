@@ -126,6 +126,52 @@ check("zatvoren", T._window, None)
 check("ishod", (T.last_dialog["chosen"], T.last_dialog["picks"], T.last_dialog["by"]), (OK, [5], "mod"))
 check("igra dobila izbor", (picker.picked_results, picker.accepted), ([5], True))
 
+print("\n== LUMI-in plan: mod ga pamti i ne pusta pogresan klik ==")
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+plan = {"id": picker.dialog_id, "response": "ok", "picks": [5]}
+T._handle_reply({"windows": True, "window_plan": {"id": 424242, "response": "ok", "picks": [1]}})
+check("plan za drugi prozor se preskace", "plan" in T._window, False)
+T._handle_reply({"windows": True, "window_plan": plan})
+check("plan sacuvan kako je stigao", T._window["plan"], plan)
+check("razresen odgovor", T._window["plan_response"], OK)
+SENT.clear()
+T._window_sent -= 2
+T._scan_tick()
+check("plan u stanju", SENT[-1]["window"]["plan"], plan)
+SERVICE.dialog_pick_result(picker.dialog_id, [3])
+check("igra dobija LUMI-in izbor", (picker.picked_results, picker.accepted), ([5], True))
+check("zatvoren, predao mod", (T._window, T.last_dialog["by"]), (None, "mod"))
+events = T.last_dialog["events"]
+check("ignorisan klik i ispravka u dogadjajima", ([e["picks"] for e in events if e.get("ignored")],
+                                                  [e["got"]["picks"] for e in events if e["what"] == "guard"]),
+      ([[3]], [[3]]))
+check("plan u ishodu", T.last_dialog["plan"], plan)
+check("u logu", "klik nije LUMI-in izbor" in log_text(), True)
+
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5]}})
+SERVICE.dialog_pick_result(picker.dialog_id, [5])
+SERVICE.dialog_respond(picker.dialog_id, OK)
+check("tacan klik prolazi", (picker.picked_results, T.last_dialog["by"]), ([5], "player"))
+check("nema ignorisanih", [e for e in T.last_dialog["events"] if e.get("ignored") or e["what"] == "guard"], [])
+
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5]}})
+SERVICE.dialog_respond(picker.dialog_id, CANCEL)
+check("Cancel uz plan ok: mod preda izbor i OK", (picker.picked_results, picker.accepted, T.last_dialog["chosen"],
+                                                  T.last_dialog["by"]), ([5], True, OK, "mod"))
+
+open_test("text")
+text = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": text.dialog_id, "response": "ok",
+                                                  "text": {game_api.TEST_INPUT_NAME: "Iz plana"}}})
+SERVICE.dialog_text_input(text.dialog_id, game_api.TEST_INPUT_NAME, "Pogresno")
+check("igra dobije tekst iz plana", (text.text_input_responses, T.last_dialog["typed"], T.last_dialog["by"]),
+      ({game_api.TEST_INPUT_NAME: "Iz plana"}, {game_api.TEST_INPUT_NAME: "Iz plana"}, "mod"))
+
 print("\n== izbor koji ne postoji: igra odbija, prozor ostaje ==")
 open_test("picker")
 picker = fg.SHOWN_DIALOGS[0]
@@ -245,6 +291,105 @@ answers, dialog = school_dialog()
 dialog.show_dialog()
 check("lumi.pause: prikazan igracu, ne prati se", (fg.SHOWN_DIALOGS, answers, T._window), ([dialog], [], None))
 fg.REGISTERED["lumi.resume"](_connection=1)
+
+print("\n== rokovi: bot ne stize, bot nestaje ==")
+T.bridge.connected = True
+T._handle_reply({"windows": True})
+answers, dialog = school_dialog()
+dialog.show_dialog()
+plan = {"id": dialog.dialog_id, "response": 12}
+T._handle_reply({"windows": True, "window_plan": plan})
+T._window["opened"] -= ticker.WINDOW_BOT_MAX_SECONDS + 1
+T._scan_tick()
+check("posle 20 s odgovoren planom", (answers, T._window, T.last_dialog["by"]), ([12], None, "mod"))
+check("u logu", "istekao rok - LUMI-in izbor" in log_text(), True)
+answers, dialog = school_dialog()
+dialog.show_dialog()
+T._window["opened"] -= ticker.WINDOW_BOT_MAX_SECONDS + 1
+T._scan_tick()
+check("bez plana po pravilu", (len(answers), T._window), (1, None))
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._window["opened"] -= ticker.WINDOW_BOT_MAX_SECONDS + 1
+T._scan_tick()
+check("probni prozor i dalje ceka (90 s)", T._window is not None, True)
+T._handle_reply({"windows": True, "window": {"id": picker.dialog_id, "response": "cancel"}})
+answers, dialog = school_dialog()
+dialog.show_dialog()
+T._handle_reply({"windows": True, "window_plan": {"id": dialog.dialog_id, "response": 11}})
+T.bridge.connected = False
+T._scan_tick()
+check("bot nestao: odgovoren na sledecem otkucaju", (answers, T._window), ([11], None))
+check("razlog u logu", "bot nestao - LUMI-in izbor" in log_text(), True)
+open_test("ok")
+T._scan_tick()
+check("probni prozor ne zavisi od bota", T._window is not None, True)
+T.bridge.connected = True
+SERVICE.dialog_respond(fg.SHOWN_DIALOGS[0].dialog_id, OK)
+
+print("\n== zavrsna ispravka: recepti, klik bez plana pod rukama, greske ==")
+T.bridge.connected = True
+T._handle_reply({"windows": True})
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5]}})
+result = SERVICE.dialog_pick_result(picker.dialog_id, [], recipe_id=77)
+check("M5: izbor recepta (prazan izbor + recipe_id) prolazi", (result, T._window is not None,
+                                                            [e for e in T._window["events"] if e.get("ignored")]),
+      (True, True, []))
+check("M5: recipe_id u dogadjaju", T._window["events"][-1].get("recipe_id"), 77)
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5],
+                                                  "recipe_id": 5}})
+result = SERVICE.dialog_pick_result(picker.dialog_id, [], recipe_id=77)
+check("M5: drugi recept od onog u planu se ne pusta", (result, T._window, picker.picked_results), (False, None, [5]))
+
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._hands = {"stub": True}  # ruke rade
+result = SERVICE.dialog_pick_result(picker.dialog_id, [3])
+check("ruke rade, plana nema: klik se ne pusta", (result, picker.picked_results, T._window is not None,
+                                                  [e.get("ignored") for e in T._window["events"]]),
+      (False, [], True, [True]))
+T._hands = None
+check("bez grupe i bez plana klik prolazi kao pre", (SERVICE.dialog_pick_result(picker.dialog_id, [3]),
+                                                     picker.picked_results), (True, [3]))
+SERVICE.dialog_respond(picker.dialog_id, CANCEL)
+
+open_test("picker")
+picker = fg.SHOWN_DIALOGS[0]
+T._handle_reply({"windows": True, "window_plan": {"id": picker.dialog_id, "response": "ok", "picks": [5]}})
+real_answer = game_api.answer_window
+
+
+def failing_answer(*args, **kwargs):
+    raise RuntimeError("odgovor puca")
+
+
+game_api.answer_window = failing_answer
+result = SERVICE.dialog_pick_result(picker.dialog_id, [3])
+game_api.answer_window = real_answer
+check("m5: greska pri ispravci klika - klik se odbija", (result, picker.picked_results, T._window), (False, [], None))
+check("m5: u logu", "Cuvar klika u prozoru nije uspeo - klik se odbija" in log_text(), True)
+SERVICE._active_dialogs.pop(picker.dialog_id, None)
+
+answers, dialog = school_dialog()
+dialog.show_dialog()
+check("prozor za bota otvoren", T._window is not None, True)
+
+
+def boom():
+    raise RuntimeError("tik puca")
+
+
+T._window_tick = boom
+T._scan_tick()
+del T._window_tick
+check("m6: greska u obradi prozora - mod preda izbor", (len(answers), T._window), (1, None))
+answers, dialog = school_dialog()
+dialog.show_dialog()
+T.start()
+check("m8: promena zone zatvara otvoren prozor", (len(answers), T._window), (1, None))
+T.stop()
 
 print("\n== pogresna vrsta ==")
 fg.CONSOLE.clear()

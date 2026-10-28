@@ -6,17 +6,46 @@ stizu, a greska se upise u 'errors' i u log.
 
 from . import game_api, log
 
+# Sta ovaj mod ume, da bot zna sta sme da trazi (stariji mod ovo polje nema).
+FEATURES = ("world", "reload_mod", "knock", "hands_actions")
+
+
+def _field(snap, key, fn, *args):
+    try:
+        snap[key] = fn(*args)
+    except Exception as exc:
+        snap["errors"].append("%s: %s" % (key, exc))
+        log.exception("Polje '%s' nije procitano.", key)
+
+
+def light(knock=False):
+    """Lako stanje: samo da bot zna da je mod tu (dok igra stoji, dok ruke rade i u probi sveta).
+
+    'light' kaze botu da ovde nema potreba ni sta Sim radi - ne sme da ga cita kao celo stanje.
+    """
+    snap = {"errors": [], "features": list(FEATURES), "light": True}
+
+    def field(key, fn, *args):
+        _field(snap, key, fn, *args)
+
+    field("game_running", game_api.is_game_running)
+    if snap.get("game_running"):
+        sim_info = game_api.active_sim_info()
+        if sim_info is not None:
+            field("name", game_api.sim_name, sim_info)
+        field("speed", game_api.game_speed)
+        field("time", game_api.game_time)
+    if knock:
+        snap["knock"] = True
+    return snap
+
 
 def build():
     """Stanje bez liste radnji - nju ticker pravi u delovima (game_api.OptionScan)."""
-    snap = {"errors": []}
+    snap = {"errors": [], "features": list(FEATURES)}
 
     def field(key, fn, *args):
-        try:
-            snap[key] = fn(*args)
-        except Exception as exc:
-            snap["errors"].append("%s: %s" % (key, exc))
-            log.exception("Polje '%s' nije procitano.", key)
+        _field(snap, key, fn, *args)
 
     field("game_running", game_api.is_game_running)
     if not snap.get("game_running"):

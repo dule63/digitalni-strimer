@@ -5,12 +5,14 @@ Lazni ekran i lazne ruke: nista ne pomera pravi mis, ne kuca i ne cita pravi ekr
     .venv\\Scripts\\python.exe tests\\sims\\test_sims_hands.py
 """
 
+import logging
 import math
 import random
 import struct
 import sys
 import tempfile
 import threading
+import time
 import zlib
 from pathlib import Path
 
@@ -18,10 +20,16 @@ import numpy as np
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
+sys.path.insert(0, str(Path(__file__).parent))
 
 from simsbot.hands import screen, windows  # noqa: E402
-from simsbot.hands.input import KEYS, Hands, HandsStopped, mouse_path, travel_seconds  # noqa: E402
+from simsbot.hands.idle import EDGE_MARGIN_PX, Idler  # noqa: E402
+from simsbot.hands.input import (CORRECTION_SLOWNESS, HURRY_MIN_PACE, KEYS, OVERSHOOT_MIN_DISTANCE,  # noqa: E402
+                                 PLAYER_QUIET_SECONDS, SWING_MIN_DISTANCE, TEMPO, Hands, HandsStopped, base_seconds,
+                                 mouse_path, travel_seconds)
 from simsbot.hands.windows import Target, Task, Typing, WindowHands  # noqa: E402
+from hands_fakes import (CHAR, GAME, RECIPES, SIZES, Clock, FakeBackend, FakeEyes, FakePicker,  # noqa: E402
+                         FakeTextWindow, line, setup, text_window_image)
 
 ok = True
 
@@ -31,225 +39,6 @@ def check(label, got, want):
     passed = got == want
     ok = ok and passed
     print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
-
-
-GAME = screen.Rect(0, 0, 1920, 1200)
-CHAR = 9
-
-
-def line(text, x, y, height=14):
-    """Red teksta kakav vraca citanje ekrana: reci sa svojim mestima."""
-    words, at = [], x
-    for word in text.split():
-        width = len(word) * CHAR
-        words.append(screen.Word(word, at, y, width, height))
-        at += width + CHAR
-    return screen.Line(text, words)
-
-
-class Clock:
-    def __init__(self):
-        self.now = 0.0
-
-    def __call__(self):
-        return self.now
-
-
-class FakeBackend:
-    """Lazne ruke: pamte sta su uradile i javljaju laznom prozoru."""
-
-    def __init__(self, clock, ui=None):
-        self.clock, self.ui = clock, ui
-        self.pos = (300, 300)
-        self.exe = "ts4_x64.exe"
-        self.events = []
-        self.drift_at = None   # posle ovoliko pomeraja "igrac" pomeri mis
-        self.leave_at = None   # posle ovoliko pomeraja igra vise nije u prvom planu
-        self.moves = 0
-
-    def sleep(self, seconds):
-        self.clock.now += seconds
-
-    def cursor(self):
-        return self.pos
-
-    def foreground_exe(self):
-        return self.exe
-
-    def move(self, x, y):
-        self.moves += 1
-        self.pos = (x, y)
-        if self.drift_at is not None and self.moves == self.drift_at:
-            self.pos = (x + 80, y + 50)
-        if self.leave_at is not None and self.moves == self.leave_at:
-            self.exe = "opera.exe"
-
-    def button(self, down):
-        self.events.append(("down" if down else "up",) + self.pos)
-        if down and self.ui is not None:
-            self.ui.click(*self.pos)
-
-    def wheel(self, notches):
-        self.events.append(("wheel", notches))
-        if self.ui is not None:
-            self.ui.wheel(self.pos, notches)
-
-    def key(self, scan, down, extended=False):
-        if down:
-            self.events.append(("key", scan))
-            if self.ui is not None:
-                self.ui.key(scan)
-
-    def char(self, ch, down):
-        if down:
-            self.events.append(("char", ch))
-            if self.ui is not None:
-                self.ui.char(ch)
-
-    def char_scan(self, ch):
-        return None
-
-    def clicks(self):
-        return [(x, y) for kind, x, y in (e for e in self.events if e[0] == "down")]
-
-
-class FakePicker:
-    """Spisak kao u igri: vidi se 5 redova; recept sa velicinama se na klik rasiri, obican red se bira klikom."""
-    TOP, LEFT, RIGHT, ROW, SUB, SHOWN = 440, 580, 1310, 84, 33, 5
-
-    def __init__(self, rows, sizes=None, disabled=()):
-        self.rows, self.sizes, self.disabled = list(rows), dict(sizes or {}), set(disabled)
-        self.scroll, self.expanded, self.closed, self.picked = 0, None, False, None
-
-    def items(self):
-        y, bottom = self.TOP, self.TOP + self.ROW * self.SHOWN
-        for name in self.rows[self.scroll:]:
-            if y >= bottom:
-                break
-            yield "row", name, None, y, self.ROW
-            y += self.ROW
-            if self.expanded == name:
-                for label in self.sizes[name]:
-                    yield "size", name, label, y, self.SUB
-                    y += self.SUB
-
-    def lines(self):
-        found = [line("COOK...", 907, 296, 24), line("Name", 686, 419), line("Price", 1232, 419)]
-        for kind, name, label, y, height in self.items():
-            found.append(line(name, 667, y + 32) if kind == "row" else line(label, 596, y + 9))
-        return found
-
-    def click(self, x, y):
-        if self.closed or not self.LEFT <= x <= self.RIGHT:
-            return
-        for kind, name, label, top, height in list(self.items()):
-            if top <= y < top + height:
-                if name in self.disabled:
-                    return
-                if kind == "size":
-                    self.picked, self.closed = (name, label), True
-                elif name in self.sizes:
-                    self.expanded = None if self.expanded == name else name
-                else:
-                    self.picked, self.closed = (name, None), True
-                return
-
-    def wheel(self, pos, notches):
-        if self.LEFT <= pos[0] <= self.RIGHT and self.TOP <= pos[1] < self.TOP + self.ROW * self.SHOWN:
-            self.scroll = max(0, min(len(self.rows) - self.SHOWN, self.scroll - notches))
-
-    def key(self, scan):
-        pass
-
-    def char(self, ch):
-        pass
-
-    def image(self):
-        return None
-
-
-def text_window_image():
-    """Prozor sa poljem za tekst, sa bojama izmerenim na slici iz igre (logs/hands, 07.10.)."""
-    image = np.zeros((1200, 1920, 4), dtype=np.uint8)
-    image[:, :, :3] = (42, 31, 20)
-    image[464:736, 628:1292, :3] = 255                      # prozor
-    for y, value in ((567, 176), (568, 202), (569, 227), (570, 245)):
-        image[y, 649:1274, :3] = value                      # gornja ivica polja
-    for y, value in ((598, 252), (599, 243), (600, 239)):
-        image[y, 649:1274, :3] = value                      # slaba donja ivica
-    image[627:736, 628:1292, :3] = 186                      # traka sa dugmicima
-    for y in range(639, 676):
-        image[y, 744:1176, :3] = 254 - (y - 639)            # dugme OK
-    for y in range(687, 724):
-        image[y, 744:1176, :3] = 254 - (y - 687)            # dugme Cancel
-    image[490:512, 895:1025, :3] = (160, 70, 20)            # naslov (tamna slova)
-    return image
-
-
-class FakeTextWindow:
-    """Prozor sa poljem za tekst. Tastatura je isprva u konzoli, kao u probi u igri."""
-
-    def __init__(self, initial=""):
-        self.value, self.console, self.focus = initial, "", "console"
-        self.closed, self.result = False, None
-        self._image = text_window_image()
-
-    def lines(self):
-        found = [line("LUMI TEST", 893, 490, 22), line("Type a name for the book.", 643, 533),
-                 line("OK", 947, 651), line("Cancel", 933, 699)]
-        if self.value:
-            found.append(line(self.value, 660, 578))
-        if self.console:
-            found.append(line(self.console, 8, 10))
-        return found
-
-    def click(self, x, y):
-        if self.closed:
-            return
-        if 652 <= x <= 1270 and 571 <= y <= 597:
-            self.focus = "field"
-        elif 744 <= x <= 1176 and 639 <= y <= 675:
-            self.result, self.closed = self.value, True
-        elif 744 <= x <= 1176 and 687 <= y <= 723:
-            self.result, self.closed = None, True
-
-    def wheel(self, pos, notches):
-        pass
-
-    def key(self, scan):
-        if scan == KEYS["backspace"][0] and self.focus == "field":
-            self.value = self.value[:-1]
-
-    def char(self, ch):
-        if self.focus == "field":
-            self.value += ch
-        else:
-            self.console += ch
-
-    def image(self):
-        return self._image
-
-
-class FakeEyes:
-    def __init__(self, ui):
-        self.ui, self.looks = ui, 0
-
-    def look(self, scale=1):
-        self.looks += 1
-        return windows.View(GAME, self.ui.image(), self.ui.lines())
-
-
-def setup(ui, seed=7):
-    clock = Clock()
-    backend = FakeBackend(clock, ui)
-    hands = Hands(backend, random.Random(seed))
-    solver = WindowHands(hands, FakeEyes(ui), lambda: ui.closed, clock)
-    return clock, backend, solver
-
-
-RECIPES = ["Garden Salad", "Mac and Cheese", "Grilled Cheese", "Rice Cake", "Classic Vanilla Cupcakes",
-           "BLT", "Chips and Salsa", "Pancakes", "Fish Tacos", "Scrambled Eggs", "Fruit Parfait", "Chili Con Carne"]
-SIZES = {name: ["Single Serving", "Family Size (4)", "Party Size (8)"] for name in RECIPES}
 
 print("\n== putanja kursora ==")
 rng = random.Random(1)
@@ -267,6 +56,59 @@ check("isti cilj - bez pomeraja", mouse_path((5, 5), (5, 6), rng), [(5, 6, 0.0)]
 check("dalji cilj traje duze, ali ne srazmerno", [round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)],
       sorted(round(travel_seconds(d, random.Random(3)), 2) for d in (50, 500, 1500)))
 check("ne srazmerno", travel_seconds(1500, random.Random(3)) < 3 * travel_seconds(50, random.Random(3)), True)
+
+
+def turns(points, spacing=4.0, limit=45.0):
+    """Koliko puta putanja naglo promeni smer (vise od `limit` stepeni) - mera drhtanja.
+
+    Tacke se prvo prorede na razmak `spacing` px, da zaokruzivanje na piksel ne izgleda kao skretanje.
+    """
+    kept = [points[0]]
+    for p in points[1:]:
+        if math.hypot(p[0] - kept[-1][0], p[1] - kept[-1][1]) >= spacing:
+            kept.append(p)
+    count = 0
+    for a, b, c in zip(kept, kept[1:], kept[2:]):
+        v1, v2 = (b[0] - a[0], b[1] - a[1]), (c[0] - b[0], c[1] - b[1])
+        cos = (v1[0] * v2[0] + v1[1] * v2[1]) / (math.hypot(*v1) * math.hypot(*v2))
+        count += math.degrees(math.acos(max(-1.0, min(1.0, cos)))) > limit
+    return count
+
+
+# bez drhtanja (R2.2d): nijedan nagli zaokret unutar jednog poteza, ni sa zastojem; brojac hvata pravo drhtanje
+smooth = [turns([(100, 100)] + [p[:2] for p in mouse_path((100, 100), end, random.Random(seed), pause=pause)])
+          for seed in range(40) for end in ((900, 600), (130, 700), (400, 120)) for pause in (0.0, 0.2)]
+check("bez drhtanja: 240 putanja, nijedan zaokret > 45 stepeni", max(smooth), 0)
+shake = [(round(x - 0.53 * (2 if i % 2 else -2)), round(y + 0.85 * (2 if i % 2 else -2)))   # +-2 px poprecno
+         for i, (x, y, _) in enumerate(mouse_path((100, 100), (900, 600), random.Random(1)))]
+check("brojac zaokreta hvata drhtanje (+-2 px poprecno)", turns([(100, 100)] + shake) > 10, True)
+# oblik i brzina se razlikuju od putanje do putanje (isti polazak i cilj)
+shapes, peaks = set(), []
+for seed in range(30):
+    got = mouse_path((100, 100), (900, 600), random.Random(seed))
+    offs = [((y - 100) * 800 - (x - 100) * 500) / math.hypot(800, 500) for x, y, _ in got]
+    widest = max(range(len(offs)), key=lambda i: abs(offs[i]))
+    shapes.add((round(offs[widest] / 5), round(widest / len(offs) * 10)))
+    moved = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(got, got[1:])]
+    peaks.append(max(range(len(moved)), key=moved.__getitem__) / len(moved))
+check("oblik krive se razlikuje (30 putanja, bar 20 razlicitih)", len(shapes) >= 20, True)
+check("najbrzi deo pokreta nije uvek na istom mestu", max(peaks) - min(peaks) >= 0.1, True)
+# zastoj na pola puta: kursor uspori do stajanja, zastane, pa nastavi; trajanje je duze bas za zastoj
+plain = mouse_path((100, 100), (900, 600), random.Random(7))
+paused = mouse_path((100, 100), (900, 600), random.Random(7), pause=0.2)
+stop = max(range(len(paused)), key=lambda i: paused[i][2])
+check("zastoj: jedno cekanje od 0.2 s vise", round(sum(p[2] for p in paused) - sum(p[2] for p in plain), 3), 0.2)
+check("zastoj je oko pola puta", 0.35 <= stop / len(paused) <= 0.65, True)
+moved = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(paused, paused[1:])]
+check("pred zastojem i posle njega kursor ide polako", max(moved[stop - 2:stop + 1]) < max(moved) / 3, True)
+check("zastoj ne menja kraj", paused[-1][:2], (900, 600))
+check("ispravka (curve=0) je prava linija",
+      max(abs((y - 100) * 300 - (x - 100) * 40) / math.hypot(300, 40)
+          for x, y, _ in mouse_path((100, 100), (400, 140), random.Random(2), curve=0.0)) <= 1.0, True)
+fast = sum(p[2] for p in mouse_path((100, 100), (900, 600), random.Random(4), slowness=1.0))
+slow = sum(p[2] for p in mouse_path((100, 100), (900, 600), random.Random(4), slowness=2.0))
+check("slowness=2.0 traje oko dvaput duze", 1.9 < slow / fast < 2.1, True)
+check("slowness ne menja kraj", mouse_path((100, 100), (900, 600), random.Random(4), slowness=2.0)[-1][:2], (900, 600))
 
 print("\n== ruke: klik, kucanje, tasteri ==")
 clock = Clock()
@@ -312,6 +154,58 @@ except HandsStopped as exc:
     stopped = str(exc)
 check("prebacivanje usred pokreta: staje, bez klika", (stopped, backend.clicks()), ("igra nije u prvom planu (opera.exe)", []))
 
+print("\n== drzanje tastera (kamera strelicama) ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(1))
+t0 = backend.clock.now
+hands.hold("right", 0.4)
+check("pritisnut, drzan ~0.4 s, pa pusten", ([e for e in backend.events if e[0] == "key"], backend.released, round(backend.clock.now - t0, 2)),
+      ([("key", KEYS["right"][0])], [KEYS["right"][0]], 0.4))
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(1))
+original_sleep = backend.sleep
+
+
+def leave_game(seconds):
+    original_sleep(seconds)
+    backend.exe = "opera.exe"
+
+
+backend.sleep = leave_game
+try:
+    hands.hold("up", 1.0)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("igra izgubi prvi plan usred drzanja: staje, a taster je pusten", (stopped, backend.released),
+      ("igra nije u prvom planu (opera.exe)", [KEYS["up"][0]]))
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(1))
+original_sleep = backend.sleep
+
+
+def player_moves(seconds):
+    original_sleep(seconds)
+    backend.pos = (backend.pos[0] + 90, backend.pos[1])
+
+
+backend.sleep = player_moves
+try:
+    hands.hold("down", 1.0)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("igrac pomeri mis usred drzanja: staje, taster pusten", (stopped, backend.released), ("igrac je pomerio mis", [KEYS["down"][0]]))
+backend = FakeBackend(Clock())
+backend.exe = "opera.exe"
+hands = Hands(backend, random.Random(1))
+try:
+    hands.hold("left", 0.3)
+    stopped = None
+except HandsStopped:
+    stopped = True
+check("igra nije napred: taster se ni ne pritisne", (stopped, backend.events, backend.released), (True, [], []))
+
 print("\n== ruke staju kad igrac pomeri mis ==")
 backend = FakeBackend(Clock())
 backend.drift_at = 12
@@ -323,8 +217,98 @@ except HandsStopped as exc:
     stopped = str(exc)
 check("staje, bez klika", (stopped, backend.clicks()), ("igrac je pomerio mis", []))
 hands.release()
+try:
+    hands.click(700, 700)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("release ne prekida pauzu: klik odmah staje", (stopped, backend.clicks()), ("igrac koristi mis", []))
+backend.clock.now += PLAYER_QUIET_SECONDS
 hands.click(700, 700)
-check("posle release radi opet", backend.clicks(), [(700, 700)])
+check("posle 10 s mira radi opet", backend.clicks(), [(700, 700)])
+
+print("\n== kursor skoci odmah posle klika ruku (igra otvori meni): nije igrac ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.click(800, 600)
+backend.pos = (960, 600)            # igra pomeri kursor kad otvori podmeni
+hands.click(1000, 650)
+check("ruke nastavljaju i kliknu", (backend.clicks()[-1], hands.player_paused), ((1000, 650), False))
+backend.clock.now += 2.0
+backend.pos = (500, 500)            # posle 2 s: to je igrac
+try:
+    hands.click(900, 700)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("kasniji skok je igrac", (stopped, hands.last_jump), ("igrac je pomerio mis", ((1000, 650), (500, 500))))
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.click(800, 600)
+hands.release()
+hands.keep_watch()
+backend.pos = (100, 100)
+try:
+    hands.click(900, 700)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("posle zavrsenog posla skok odmah posle klika ne vazi", stopped, "igrac je pomerio mis")
+
+print("\n== pauza igraca: staje, nastavlja posle 10 s mira ==")
+clock = Clock()
+backend = FakeBackend(clock)
+hands = Hands(backend, random.Random(2))
+signals = []
+hands.on_player = signals.append
+check("van pauze: watch nista ne menja", (hands.watch(), hands.ready(), signals), (False, None, []))
+backend.drift_at = 12
+try:
+    hands.move_to(1500, 900)
+except HandsStopped:
+    pass
+check("pauza je pocela, on_player(True)", (hands.watch(), signals), (True, [True]))
+check("ready: igrac koristi mis", hands.ready(), "igrac koristi mis")
+for beat in range(6):                      # mis se i dalje pomera: pauza se produzava
+    clock.now += 4.0
+    backend.pos = (backend.pos[0] + 5, backend.pos[1])
+    hands.watch()
+check("mis se pomera 24 s: pauza traje", (hands.ready(), signals), ("igrac koristi mis", [True]))
+clock.now += PLAYER_QUIET_SECONDS - 0.5
+check("skoro 10 s mira: jos traje", hands.ready(), "igrac koristi mis")
+clock.now += 0.5
+check("10 s mira: ready je None", (hands.ready(), signals), (None, [True, False]))
+hands.click(700, 700)
+check("klik opet radi", backend.clicks(), [(700, 700)])
+check("posle pauze watch ne radi nista", (hands.watch(), signals), (False, [True, False]))
+
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+signals = []
+hands.on_player = signals.append
+backend.drift_at = 12
+try:
+    hands.move_to(1500, 900)
+except HandsStopped:
+    pass
+backend.exe = "opera.exe"
+backend.clock.now += PLAYER_QUIET_SECONDS + 5
+check("mir ali igra nije u prvom planu: pauza traje", (hands.ready(), signals), ("igrac koristi mis", [True]))
+backend.exe = "ts4_x64.exe"
+check("igra u prvom planu: pauza se zavrsava", (hands.ready(), signals), (None, [True, False]))
+
+print("\n== pocetak: ruke krecu u pauzi igraca ==")
+backend = FakeBackend(Clock())
+hands = Hands(backend, random.Random(2))
+hands.start_paused()
+check("odmah posle pokretanja: pauza", (hands.player_paused, hands.ready()), (True, "igrac koristi mis"))
+backend.clock.now += 3.0
+backend.pos = (backend.pos[0] + 40, backend.pos[1] + 10)   # igrac prelazi u igru
+hands.watch()
+backend.clock.now += PLAYER_QUIET_SECONDS - 1
+check("mis se pomerio: 10 s se broji ispocetka", hands.ready(), "igrac koristi mis")
+backend.clock.now += 1
+check("10 s mira posle pomeranja: ruke krecu", (hands.ready(), hands.player_paused), (None, False))
 
 print("\n== ruke ne izlaze iz prozora igre ==")
 backend = FakeBackend(Clock())
@@ -336,6 +320,266 @@ try:
 except HandsStopped as exc:
     stopped = str(exc)
 check("cilj van prozora odbijen", (stopped, backend.moves), ("cilj (1200, 300) je van prozora igre", 0))
+
+print("\n== prelet pa ispravka ==")
+
+
+class Recorder(FakeBackend):
+    """Lazne ruke koje pamte svaku tacku na koju je kursor otisao."""
+
+    def __init__(self, clock):
+        super().__init__(clock)
+        self.trail = []
+
+    def move(self, x, y):
+        self.trail.append((x, y))
+        super().move(x, y)
+
+
+def overshot(trail, start, target):
+    """Najdalje (px) koliko je putanja otisla iza cilja duz pravca pokreta."""
+    dx, dy = target[0] - start[0], target[1] - start[1]
+    d = math.hypot(dx, dy)
+    return max(((x - target[0]) * dx + (y - target[1]) * dy) / d for x, y in trail)
+
+
+def long_click(seed, target=(1500, 900)):
+    backend = Recorder(Clock())
+    Hands(backend, random.Random(seed)).click(*target)
+    return backend
+
+
+long_target, long_start = (1500, 900), (300, 300)
+runs = [long_click(seed) for seed in range(60)]
+passed_over = [overshot(b.trail, long_start, long_target) >= 3 for b in runs]
+check("dugi klik: prelet u 10-33 % slucajeva (od 60; redji od zamaha)", 6 <= sum(passed_over) <= 20, True)
+check("dugi klik: svaki klik tacno na cilju", all(b.clicks() == [long_target] for b in runs), True)
+check("dugi klik: kursor na cilju i pre klika", all(b.trail[-1] == long_target for b in runs), True)
+ex = next(b for b, hit in zip(runs, passed_over) if hit)
+check("prelet: prelazi cilj najvise 25 + 8 px", overshot(ex.trail, long_start, long_target) <= 26.0, True)
+
+edge300 = (300 + OVERSHOOT_MIN_DISTANCE, 300)
+short = [long_click(seed, target=edge300) for seed in range(60)]
+check("pokret od tacno 300 px nikad ne preleti", any(overshot(b.trail, long_start, edge300) >= 1 for b in short), False)
+near = [long_click(seed, target=(450, 350)) for seed in range(60)]
+check("kratki pokret nikad ne preleti", any(overshot(b.trail, long_start, (450, 350)) >= 1 for b in near), False)
+check("kratki pokret: klik tacno na cilju", all(b.clicks() == [(450, 350)] for b in near), True)
+
+
+def move_only(seed, **kwargs):
+    backend = Recorder(Clock())
+    Hands(backend, random.Random(seed)).move_to(*long_target, **kwargs)
+    return backend
+
+
+flat = [move_only(seed, overshoot=False) for seed in range(60)]
+check("overshoot=False nikad ne preleti", any(overshot(b.trail, long_start, long_target) >= 1 for b in flat), False)
+check("overshoot=False: kraj na cilju", all(b.pos == long_target for b in flat), True)
+slow = move_only(3, slowness=2.0, overshoot=False)
+fast = move_only(3, slowness=1.0, overshoot=False)
+check("slowness se prosledjuje putanji", len(slow.trail) > 1.8 * len(fast.trail), True)
+
+# sa prozorom: cilj 15 px od ivice, ni jedan pomeraj van bounds (ni kod preleta, ni kod drhtanja)
+box = screen.Rect(100, 100, 1300, 900)  # x 100..1399, y 100..999
+edge_moves = [((700, 550), (1385, 600)), ((700, 550), (115, 600)), ((1300, 900), (700, 115)),
+              ((200, 200), (700, 985)), ((200, 200), (1385, 985)), ((1300, 900), (115, 115))]
+inside = {"ok": True, "over": 0, "end": True}
+for ti, (start, tgt) in enumerate(edge_moves):
+    for seed in range(40):
+        backend = Recorder(Clock())
+        backend.pos = start
+        hands = Hands(backend, random.Random(seed * 10 + ti))
+        hands.bounds = box
+        hands.click(*tgt)
+        inside["ok"] = inside["ok"] and all(box.contains(x, y) for x, y in backend.trail)
+        inside["over"] += overshot(backend.trail, start, tgt) >= 3
+        inside["end"] = inside["end"] and backend.clicks() == [tgt]
+check("uz ivicu: nijedan pomeraj van bounds", inside["ok"], True)
+check("uz ivicu: klik uvek tacno na cilju", inside["end"], True)
+check("uz ivicu: prelet se i dalje desava", inside["over"] > 0, True)
+
+# polazak van bounds: kursor se ne hvata na ivicu u jednom koraku
+backend = Recorder(Clock())
+backend.pos = (1500, 50)
+hands = Hands(backend, random.Random(5))
+hands.bounds = box
+hands.move_to(500, 400, overshoot=False)
+trail = [(1500, 50)] + backend.trail
+check("polazak van bounds: nema skoka na ivicu", max(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(trail, trail[1:])) < 25.0, True)
+check("polazak van bounds: staje tacno na cilju", backend.pos, (500, 400))
+
+# igrac pomeri mis (ili igra izgubi prvi plan) tokom preleta
+seed = next(sd for sd in range(200) if overshot(long_click(sd).trail, long_start, long_target) >= 3)
+trail = long_click(seed).trail
+peak = max(range(len(trail)), key=lambda i: (trail[i][0] - long_target[0]) * 1200 + (trail[i][1] - long_target[1]) * 600)
+check("prelet postoji u izabranom seed-u", peak < len(trail) - 1, True)
+for what in ("drift_at", "leave_at"):
+    backend = Recorder(Clock())
+    setattr(backend, what, peak + 1)
+    hands = Hands(backend, random.Random(seed))
+    try:
+        hands.click(*long_target)
+        stopped = None
+    except HandsStopped as exc:
+        stopped = str(exc)
+    want = "igrac je pomerio mis" if what == "drift_at" else "igra nije u prvom planu (opera.exe)"
+    check("prelet, " + what + ": staje bez klika", (stopped, backend.clicks()), (want, []))
+    check("prelet, " + what + ": ne dolazi do cilja", long_target in backend.trail, False)
+
+print("\n== ljudski kursor: zamah, ispravke, tempo, zastoj (R2.2d) ==")
+
+
+class Timed(Recorder):
+    """Pamti i kada je kursor stigao u svaku tacku i kada je pritisnut taster."""
+
+    def __init__(self, clock):
+        super().__init__(clock)
+        self.times, self.pressed = [], []
+
+    def move(self, x, y):
+        super().move(x, y)
+        self.times.append(self.clock.now)
+
+    def button(self, down):
+        if down:
+            self.pressed.append(self.clock.now)
+        super().button(down)
+
+
+def gesture(seed, target=(1500, 900), start=(300, 300), click=True, **kwargs):
+    """Jedan pokret (klik ili move_to) uz spisak poteza: (kraj, sekundi, curve, pause, pocetak) svakog _travel."""
+    backend = Timed(Clock())
+    backend.pos = start
+    hands = Hands(backend, random.Random(seed))
+    legs = []
+    original = hands._travel
+
+    def travel(end, seconds, curve=1.0, pause=0.0):
+        legs.append((end, seconds, curve, pause, backend.clock.now))
+        original(end, seconds, curve=curve, pause=pause)
+
+    hands._travel = travel
+    hands.trace = []
+    if click:
+        hands.click(*target, **kwargs)
+    else:
+        hands.move_to(*target, **kwargs)
+    return backend, hands, legs
+
+
+gestures = [gesture(seed) for seed in range(120)]
+swings = [(b, h, legs) for b, h, legs in gestures if legs[0][2] == 1.0 and len(legs) >= 2
+          and overshot([legs[0][0]], long_start, long_target) < 0]
+check("klik: svaki tacno na cilju (120)", all(b.clicks() == [long_target] for b, _, _ in gestures), True)
+check("klik: kursor je na cilju pre klika", all(b.trail[-1] == long_target for b, _, _ in gestures), True)
+check("zamah sa ispravkama je obican slucaj (bar 2/3)", len(swings) >= 80, True)
+dx, dy = long_target[0] - long_start[0], long_target[1] - long_start[1]
+dist = math.hypot(dx, dy)
+reach = [((s[0] - long_start[0]) * dx + (s[1] - long_start[1]) * dy) / dist ** 2 for s in (legs[0][0] for _, _, legs in swings)]
+aside = [abs((s[1] - long_start[1]) * dx - (s[0] - long_start[0]) * dy) / dist for s in (legs[0][0] for _, _, legs in swings)]
+check("zamah stane na 85-97 % puta", 0.845 <= min(reach) and max(reach) <= 0.975, True)
+check("zamah stane 3-12 px u stranu", 2.0 <= min(aside) and max(aside) <= 13.0, True)
+check("mesto stajanja zamaha se razlikuje", len({legs[0][0] for _, _, legs in swings}) >= 0.9 * len(swings), True)
+fixes = [len(legs) - 1 for _, _, legs in swings]
+check("posle zamaha 1 ili 2 ispravke (obe se desavaju)", (set(fixes), min(fixes.count(1), fixes.count(2)) >= 10), ({1, 2}, True))
+
+
+def speeds(backend, legs, start):
+    """Brzina (px/s) svakog poteza: put od kraja proslog poteza do svog kraja, kroz vreme do sledeceg poteza."""
+    out, here = [], start
+    stamps = [leg[4] for leg in legs] + [backend.times[-1]]
+    for leg, (t0, t1) in zip(legs, zip(stamps, stamps[1:])):
+        out.append(math.hypot(leg[0][0] - here[0], leg[0][1] - here[1]) / max(t1 - t0, 1e-9))
+        here = leg[0]
+    return out
+
+
+slow_fixes = []
+for b, _, legs in swings:
+    first, *rest = speeds(b, legs, long_start)
+    slow_fixes += [speed < first / 2 for speed in rest]
+check("ispravke su spore (manje od pola brzine zamaha) i skoro prave",
+      (all(slow_fixes), all(leg[2] < 1.0 for _, _, legs in swings for leg in legs[1:])), (True, True))
+durations = [b.times[-1] for b, _, _ in gestures]
+check("trajanje pokreta se razlikuje (najduzi bar 1.6x najkraci)", max(durations) / min(durations) >= 1.6, True)
+paused = sum(legs[0][3] > 0 for _, _, legs in gestures)
+check("zastoj na pola puta oko 1 u 6 (120 pokreta: 8-35)", 8 <= paused <= 35, True)
+check("zastoj traje 0.1-0.3 s", all(0.1 <= legs[0][3] <= 0.3 for _, _, legs in gestures if legs[0][3] > 0), True)
+waits = [b.pressed[0] - b.times[-1] for b, _, _ in gestures]
+check("oklevanje pred klikom 0.05-0.4 s, razlicito",
+      (min(waits) >= 0.05, max(waits) <= 0.4, max(waits) - min(waits) > 0.2), (True, True, True))
+check("bez drhtanja: najvise 3 zaokreta po pokretu (samo izmedju poteza)",
+      max(turns([long_start] + b.trail) for b, _, _ in gestures) <= 3, True)
+check("trace ima svaku tacku kroz koju je kursor prosao", all(h.trace == b.trail for b, h, _ in gestures), True)
+loose = [gesture(seed, click=False, precise=False, overshoot=False) for seed in range(20)]
+check("precise=False (lutanje, pogled): jedan potez, tacno na cilj",
+      (all(len(legs) == 1 for _, _, legs in loose), all(b.pos == long_target for b, _, _ in loose)), (True, True))
+tiny = [gesture(seed, target=(300 + SWING_MIN_DISTANCE - 2, 300)) for seed in range(20)]
+check("kratak pokret (< SWING_MIN_DISTANCE): jedan potez", all(len(legs) == 1 for _, _, legs in tiny), True)
+# igrac uzme mis (ili igra izgubi prvi plan) tokom ispravki posle zamaha: ruke staju, bez klika
+backend, _, legs = swings[0]
+swing_moves = backend.trail.index(legs[0][0]) + 1          # pomeraji do kraja zamaha
+for what in ("drift_at", "leave_at"):
+    stopped_backend = Timed(Clock())
+    stopped_backend.pos = long_start
+    setattr(stopped_backend, what, swing_moves + 2)
+    try:
+        Hands(stopped_backend, random.Random(gestures.index(swings[0]))).click(*long_target)
+        stopped = None
+    except HandsStopped as exc:
+        stopped = str(exc)
+    want = "igrac je pomerio mis" if what == "drift_at" else "igra nije u prvom planu (opera.exe)"
+    check("tokom ispravke, " + what + ": staje bez klika", (stopped, stopped_backend.clicks()), (want, []))
+# uz ivicu prozora: ni zamah ni ispravke ne izlaze iz bounds
+edge_ok = True
+for seed in range(40):
+    backend = Timed(Clock())
+    backend.pos = (700, 550)
+    hands = Hands(backend, random.Random(seed))
+    hands.bounds = box_edge = screen.Rect(100, 100, 1300, 900)
+    hands.click(1395, 104)
+    edge_ok = edge_ok and all(box_edge.contains(x, y) for x, y in backend.trail) and backend.clicks() == [(1395, 104)]
+check("cilj u uglu prozora: sve tacke unutra, klik na cilju", edge_ok, True)
+
+print("\n== pokret sa rokom (move_to budget) ==")
+# Korak trazenja ne sme da pocne ako ne staje u svoj rok: pokret sa budget-om ili stane u njega (brze: zamah i
+# jedna ispravka, bez zastoja), ili se ne pocinje (False, kursor se ne pomera).
+roomy = [gesture(seed, click=False) for seed in range(30)]
+roomy_budget = [gesture(seed, click=False, budget=100.0) for seed in range(30)]
+check("dovoljan rok: isti pokret kao bez roka (isti potezi i vreme)",
+      all(a.trail == b.trail and a.times == b.times for (a, _, _), (b, _, _) in zip(roomy, roomy_budget)), True)
+FASTEST = TEMPO[0] * CORRECTION_SLOWNESS[0] * 0.85      # najbrza obicna ispravka, puta osnovno vreme
+budget_ok, squeezed, refused, slow_enough = True, 0, 0, True
+for seed in range(120):
+    budget = 0.25 + (seed % 12) * 0.08                  # 0.25-1.13 s; obican pokret od ~1300 px traje ~0.6-1.6 s
+    backend = Timed(Clock())
+    backend.pos = long_start
+    hands = Hands(backend, random.Random(seed))
+    hands.trace = []
+    legs = []
+    original = hands._travel
+
+    def travel(end, seconds, curve=1.0, pause=0.0, legs=legs, original=original, backend=backend):
+        legs.append((end, seconds, pause, backend.cursor()))
+        original(end, seconds, curve=curve, pause=pause)
+
+    hands._travel = travel
+    moved = hands.move_to(*long_target, budget=budget)
+    if not moved:
+        refused += 1
+        budget_ok = budget_ok and backend.trail == [] and backend.pos == long_start and backend.clock.now == 0.0
+        continue
+    budget_ok = budget_ok and backend.clock.now <= budget + 1e-9 and backend.pos == long_target and hands.trace == backend.trail
+    if len(legs) == 2 and all(leg[2] == 0.0 for leg in legs):
+        squeezed += 1
+    slow_enough = slow_enough and all(
+        leg[1] >= min(HURRY_MIN_PACE, FASTEST) * base_seconds(math.hypot(leg[0][0] - leg[3][0], leg[0][1] - leg[3][1])) - 1e-9
+        for leg in legs)
+check("sa rokom: pokret se zavrsi do roka, tacno na cilju, trace ima svaku tacku (ili se ne pocinje: ni jedan pomeraj)",
+      budget_ok, True)
+check("kratak rok: zamah i jedna ispravka bez zastoja (desava se), a premali rok odbija pokret (desava se)",
+      (squeezed >= 10, refused >= 5), (True, True))
+check("ni u zurbi potez nije brzi od najbrze obicne ispravke (HURRY_MIN_PACE osnovnog vremena)", slow_enough, True)
 
 print("\n== nalazenje teksta ==")
 lines = [line("COOK...", 907, 296), line("Garden Salad Tomato (0/1) 1 S3", 667, 472), line("Mac and Cheese", 668, 555),
@@ -462,8 +706,8 @@ check("ruke stale, nista izabrano", (result.ok, result.stopped, result.why, ui.p
 print("\n== citanje spiska dok LUMI odlucuje ==")
 ui = FakePicker(RECIPES, SIZES)
 clock, backend, solver = setup(ui)
-solver.browse(RECIPES, lambda: True, 6.0, 20.0)
-check("traje bar zadato vreme", 6.0 <= clock.now < 8.0, True)
+solver.browse(RECIPES, lambda: True, 8.0, 20.0)     # 8 s: pet redova svojim tempom, pa skrol (R2.2d)
+check("traje bar zadato vreme", 8.0 <= clock.now < 10.0, True)
 check("ne klikce", (backend.clicks(), ui.closed, ui.expanded), ([], False, None))
 check("kursor je bio na spisku", 580 <= backend.pos[0] <= 1310 and 440 <= backend.pos[1] <= 860, True)
 check("skrolovao da vidi ostale", ui.scroll > 0, True)
@@ -479,6 +723,67 @@ solver.browse(RECIPES, lambda: clock.now > 9.0, 3.0, 30.0)
 check("staje kad odluka stigne", 9.0 < clock.now < 10.5, True)
 result = solver.solve(Task(clicks=[Target("Garden Salad"), Target("Single Serving", below="Garden Salad")], rows=RECIPES))
 check("posle citanja nadje i recept sa vrha", (result.ok, ui.picked), (True, ("Garden Salad", "Single Serving")))
+
+print("\n== spisak: pamti gde je red ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+solver.browse(RECIPES, lambda: True, 40.0, 60.0)
+check("browse je stigao do kraja spiska", ui.scroll, len(RECIPES) - FakePicker.SHOWN)
+down = -sum(e[1] for e in backend.events if e[0] == "wheel")
+mark, looks = len(backend.events), len(solver.eyes.scales)
+result = solver.solve(Task(clicks=[Target("Garden Salad"), Target("Single Serving", below="Garden Salad")], rows=RECIPES))
+check("izabrano", (result.ok, ui.picked), (True, ("Garden Salad", "Single Serving")))
+wheel = [e[1] for e in backend.events[mark:] if e[0] == "wheel"]
+check("skrolovi posle browse su samo nagore", (len(wheel) > 0, set(wheel)), (True, {1}))
+check("zbir nagore je zbir nadole (+-jedan korak)", abs(sum(wheel) - down) <= windows.SCROLL_NOTCHES, True)
+check("bez pogleda uvecano", 2 in solver.eyes.scales[looks:], False)
+
+ui = FakePicker(RECIPES)
+clock, backend, solver = setup(ui)
+scrolls = []
+real_scroll = solver.hands.scroll
+solver.hands.scroll = lambda notches: (scrolls.append(notches), real_scroll(notches))[1]
+solver.seen[RECIPES.index("Pancakes")] = 3
+result = solver.solve(Task(clicks=[Target("Pancakes")], rows=RECIPES))
+check("red vidjen na pomaku 3: tacno jedan usmeren skrol", (result.ok, ui.picked, scrolls), (True, ("Pancakes", None), [-3]))
+check("bez pogleda uvecano", 2 in solver.eyes.scales, False)
+check("pomak prati skrol", solver.offset, 3)
+
+ui = FakePicker(RECIPES)
+clock, backend, solver = setup(ui)
+solver.offset = 7
+ui.scroll = 7
+scrolls = []
+real_scroll = solver.hands.scroll
+solver.hands.scroll = lambda notches: (scrolls.append(notches), real_scroll(notches))[1]
+solver.seen[RECIPES.index("Rice Cake")] = 3
+result = solver.solve(Task(clicks=[Target("Rice Cake")], rows=RECIPES))
+check("ostatak puta u poslednjem koraku (7 -> 3: 3 + 1 nagore)", (result.ok, scrolls), (True, [3, 1]))
+
+print("\n== kratak pogled umesto citanja ==")
+ui = FakePicker(RECIPES, SIZES)
+clock, backend, solver = setup(ui)
+moves = []
+real_move = solver.hands.move_to
+solver.hands.move_to = lambda x, y, *a, **k: (moves.append((x, y)), real_move(x, y, *a, **k))[1]
+seen_rows = solver.glance(RECIPES)
+check("jedan pogled", solver.eyes.looks, 1)
+check("vidi pet redova", seen_rows, FakePicker.SHOWN)
+check("najvise jedan pokret kursora", len(moves), 1)
+check("kursor je pored srednjeg reda", 580 <= moves[0][0] <= 1310 and 440 + 2 * 84 <= moves[0][1] < 440 + 3 * 84, True)
+check("nista ne klikce i ne skroluje", [e for e in backend.events if e[0] in ("down", "up", "wheel")], [])
+check("zapamcen pomak redova", sorted(solver.seen.items()), [(i, 0) for i in range(FakePicker.SHOWN)])
+ui = FakeTextWindow()
+clock, backend, solver = setup(ui)
+check("prozor bez redova: nula redova", solver.glance([]), 0)
+check("bez pokreta", (backend.moves, backend.events), (0, []))
+
+print("\n== zatvoren pre klika: kursor ne klikce ==")
+ui = FakePicker(RECIPES, SIZES)
+ui.closed = True
+clock, backend, solver = setup(ui)
+result = solver.solve(Task(clicks=[Target("Garden Salad")], rows=RECIPES))
+check("uspeh bez klika", (result.ok, result.why, [e for e in backend.events if e[0] == "down"]), (True, "zatvoren pre klika", []))
 
 print("\n== polje za tekst: klik u polje, pa kucanje ==")
 ui = FakeTextWindow()
@@ -520,6 +825,131 @@ clock, backend, solver = setup(ui)
 result = solver.solve(Task(clicks=[Target("Cancel", button=True)]))
 check("kliknuto pravo dugme, ne tekst koji ga pominje", (result.ok, ui.result, 687 <= backend.clicks()[0][1] <= 723), (True, None, True))
 
+print("\n== lutanje dok nema posla ==")
+INSET = screen.Rect(GAME.x + EDGE_MARGIN_PX, GAME.y + EDGE_MARGIN_PX, GAME.w - 2 * EDGE_MARGIN_PX, GAME.h - 2 * EDGE_MARGIN_PX)
+
+
+def make_idler(seed, area=lambda: GAME):
+    """Lazne ruke + Idler; calls pamti svaki move_to (odakle, kamo, slowness, overshoot)."""
+    clock = Clock()
+    backend = Recorder(clock)
+    hands = Hands(backend, random.Random(seed))
+    calls = []
+    original = hands.move_to
+
+    def spy(x, y, slowness=1.0, overshoot=True, precise=True):
+        calls.append((backend.cursor(), (x, y), slowness, overshoot, precise))
+        original(x, y, slowness=slowness, overshoot=overshoot, precise=precise)
+
+    hands.move_to = spy
+    return clock, backend, hands, Idler(hands, area), calls
+
+
+def idle_for(clock, backend, idler, seconds):
+    end = clock.now + seconds
+    waits = []
+    while clock.now < end:
+        waits.append(idler.step())
+        backend.sleep(waits[-1])
+    return waits
+
+
+summary = {"clicks": 0, "outside": 0, "moves": [], "short": [], "slow": [], "waits": [], "moved_between": 0}
+for seed in range(12):
+    clock, backend, hands, idler, calls = make_idler(seed)
+    summary["waits"] += idle_for(clock, backend, idler, 600.0)
+    summary["clicks"] += len(backend.events)
+    summary["outside"] += sum(not INSET.contains(x, y) for x, y in backend.trail)
+    summary["moves"].append(len(calls))
+    summary["slow"] += [(c[2], c[3] or c[4]) for c in calls]
+    summary["short"] += [math.hypot(c[1][0] - c[0][0], c[1][1] - c[0][1]) for c in calls]
+check("lutanje 600 s: ni klik, ni tockic, ni taster, ni slovo", summary["clicks"], 0)
+check("svaki polozaj unutar prozora uvucenog 60 px", summary["outside"], 0)
+check("broj pokreta u 600 s je 10-30 (svaki seed)", all(10 <= n <= 30 for n in summary["moves"]), True)
+check("pokret sporiji 1.4-2.0 puta, bez preleta i bez zamaha sa ispravkama", all(1.4 <= sl <= 2.0 and not over for sl, over in summary["slow"]), True)
+check("nijedan pomeraj kraci od 20 px (nema sitnog pomeranja)", min(summary["short"]) >= 20.0, True)
+check("svaki korak vraca pozitivno cekanje", min(summary["waits"]) > 0, True)
+
+# posle pokreta kursor stoji: izmedju dva pokreta nijedan move, a pokreti su na 20-60 s
+for seed in range(6):
+    clock, backend, hands, idler, calls = make_idler(seed)
+    starts, still = [], []
+    end = clock.now + 600.0
+    while clock.now < end:
+        before_moves, before_time = backend.moves, clock.now
+        wait = idler.step()
+        if backend.moves > before_moves:
+            starts.append(before_time)
+        elif starts:
+            still.append(backend.moves == before_moves)
+        backend.sleep(wait)
+    gaps = [b - a for a, b in zip(starts, starts[1:])]
+    check(f"seed {seed}: izmedju pokreta kursor ne pomera ni piksel", all(still) and len(still) > 100, True)
+    check(f"seed {seed}: pokret na svakih 20-60 s", all(20.0 <= g <= 62.0 for g in gaps) and len(gaps) >= 9, True)
+firsts = []
+for seed in range(12):
+    clock, backend, hands, idler, calls = make_idler(seed)
+    idle_for(clock, backend, idler, 19.5)
+    firsts.append(backend.moves)
+check("prvi pokret tek posle bar 20 s", firsts, [0] * 12)
+
+clock, backend, hands, idler, calls = make_idler(1)
+backend.exe = "opera.exe"
+waits = idle_for(clock, backend, idler, 60.0)
+check("igra nije u prvom planu: nijedan pomeraj", (backend.moves, set(waits)), (0, {0.5}))
+clock, backend, hands, idler, calls = make_idler(1, area=lambda: None)
+waits = idle_for(clock, backend, idler, 60.0)
+check("nema prozora igre: nijedan pomeraj", (backend.moves, set(waits)), (0, {0.5}))
+
+clock, backend, hands, idler, calls = make_idler(3)
+while backend.moves == 0:
+    backend.sleep(idler.step())
+backend.pos = (backend.pos[0] + 150, backend.pos[1] + 90)   # igrac uzme mis
+moves_then = backend.moves
+paused_at = clock.now
+while not hands.watch() and clock.now < paused_at + 40:
+    paused_at = clock.now          # pauza pocinje na pocetku koraka koji vidi tudji pokret
+    backend.sleep(idler.step())
+check("posle tudjeg pokreta ruke stanu bez ijednog pomeraja", (hands.watch(), backend.moves), (True, moves_then))
+while hands.watch() and clock.now < paused_at + 60:
+    backend.sleep(idler.step())
+check("pauza traje najmanje 10 s mira", 10.0 <= clock.now - paused_at < 11.5, True)
+check("za to vreme nijedan pomeraj", backend.moves, moves_then)
+idle_for(clock, backend, idler, 90.0)
+check("posle mira lutanje nastavlja", backend.moves > moves_then, True)
+
+# posle posla ruke ne pamte gde je kursor (release): tudji pokret dok cekaju ih ipak zaustavi
+clock, backend, hands, idler, calls = make_idler(4)
+hands.click(900, 600)
+hands.release()
+backend.sleep(idler.step())                                  # ruke cekaju sledeci pokret
+backend.pos = (backend.pos[0] + 150, backend.pos[1] + 90)   # igrac uzme mis i drzi ga mirno
+moves_then = backend.moves
+wait = idler.step()
+check("posle posla: tudji pokret dok ruke cekaju ih zaustavi", (hands.watch(), wait, backend.moves), (True, 0.5, moves_then))
+idle_for(clock, backend, idler, 9.0)
+check("posle posla: ni kad igrac drzi mis mirno, ruke ga ne otmu pre 10 s", backend.moves, moves_then)
+
+# kursor vec stoji uz ivicu (izmedju ivice i uvlake): prvi pokret ulazi glatko, bez skoka
+biggest, started = 0.0, 0
+for seed in range(8):
+    for start in ((960, 1190), (30, 540), (1900, 600)):
+        clock, backend, hands, idler, calls = make_idler(seed)
+        backend.pos = start
+        idle_for(clock, backend, idler, 90.0)
+        started += backend.moves > 0
+        trail = [start] + backend.trail
+        biggest = max([biggest] + [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(trail, trail[1:])])
+check("start uz ivicu prozora: ruke se pokrenu", started, 24)
+check("start uz ivicu prozora: najveci korak < 25 px", biggest < 25.0, True)
+
+# kursor van prozora igre (drugi monitor): ruke ga ne diraju
+for start in ((2500, 500), (-300, 400), (960, 1250)):
+    clock, backend, hands, idler, calls = make_idler(2)
+    backend.pos = start
+    waits = idle_for(clock, backend, idler, 60.0)
+    check("kursor van prozora %s: nijedan pomeraj" % (start,), (backend.moves, calls, set(waits)), (0, [], {0.5}))
+
 print("\n== jedna nit za ruke ==")
 worker = windows.HandsWorker()
 done = threading.Event()
@@ -532,6 +962,111 @@ gate.set()
 done.wait(5)
 check("poslovi redom, greska ne gasi nit", got, [("prvi", None), (None, "ZeroDivisionError")])
 check("slobodan posle", worker.busy, False)
+
+print("\n== ruke lutaju dok nema posla (prave niti) ==")
+windows.IDLE_FIRST_WAIT = 0.05      # kratka cekanja za test
+stamps = []
+worker = windows.HandsWorker(idle=lambda: (stamps.append(time.monotonic()), 0.02)[1])
+time.sleep(0.5)
+check("idle se zove dok nema posla", len(stamps) >= 5, True)
+check("busy je False dok samo luta", worker.busy, False)
+started, finished, after = [], threading.Event(), []
+
+
+def slow_job():
+    started.append(time.monotonic())
+    seen = len(stamps)
+    time.sleep(0.2)
+    after.append(len(stamps) - seen)
+    return "gotov"
+
+
+got = []
+worker.submit(slow_job, lambda result, error: (got.append((result, error)), finished.set()))
+check("busy dok posao traje", worker.busy, True)
+finished.wait(5)
+check("posao se izvrsio, lutanje ne ulazi usred njega", (got, after), ([("gotov", None)], [0]))
+check("busy je False posle posla", worker.busy, False)
+count = len(stamps)
+time.sleep(0.3)
+check("lutanje se nastavlja posle posla", len(stamps) > count, True)
+
+slow_step = []
+worker = windows.HandsWorker(idle=lambda: (slow_step.append(time.monotonic()), time.sleep(0.3), 0.02)[2])
+while not slow_step:
+    time.sleep(0.01)
+submitted, begun, finished = time.monotonic(), [], threading.Event()
+worker.submit(lambda: begun.append(time.monotonic()), lambda result, error: finished.set())
+finished.wait(5)
+check("posao pocinje cim se zavrsi tekuci korak lutanja", begun[0] - submitted < 0.45, True)
+
+calls_failing, finished = [], threading.Event()
+
+
+def failing_idle():
+    calls_failing.append(1)
+    raise ValueError("lutanje puklo")
+
+
+class Collect(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.records = []
+
+    def emit(self, record):
+        self.records.append(record)
+
+
+collected = Collect()
+windows.log.addHandler(collected)
+worker = windows.HandsWorker(idle=failing_idle)
+time.sleep(0.3)
+worker.submit(lambda: "radi", lambda result, error: (got.append((result, error)), finished.set()))
+finished.wait(5)
+check("greska u lutanju ne gasi nit", (len(calls_failing) >= 1, got[-1]), (True, ("radi", None)))
+check("ista greska u lutanju se javlja jednom", (len(calls_failing) >= 3, len(collected.records)), (True, 1))
+windows.log.removeHandler(collected)
+windows.IDLE_FIRST_WAIT = 1.0
+
+print("\n== kamera prati Sima (SimFollow) ==")
+from types import SimpleNamespace  # noqa: E402
+
+from simsbot.hands.idle import FOLLOW_AFTER_SECONDS, SimFollow  # noqa: E402
+
+
+class FollowEvents:
+    def __init__(self):
+        self.pos, self.window = [0.0, 0.0, 0.0], None
+
+    def sim_pos(self):
+        return self.pos
+
+    def camera(self):
+        return {"camera": [0.0, 10.0, -10.0], "target": [0.0, 0.0, 0.0]}
+
+    def window_open(self):
+        return self.window
+
+
+clock = Clock()
+follow_events = FollowEvents()
+pans = []
+fake_pie = SimpleNamespace(events=follow_events, now=lambda: clock.now,
+                           memory=SimpleNamespace(lift=lambda kind: 0.9, focal=lambda h: 1.6 * h, mirror=lambda: 1),
+                           pan_to=lambda job, rect: pans.append(job.target["pos"]) or True)
+follow = SimFollow(fake_pie, lambda: screen.Rect(0, 0, 1920, 1200))
+check("Sim u kadru: kamera miruje", (follow.step(), pans), (False, []))
+follow_events.pos = [60.0, 0.0, 0.0]
+first = follow.step()
+clock.now += FOLLOW_AFTER_SECONDS - 0.5
+check("van kadra kratko (prolazi kraj ivice): jos ceka", (first, follow.step(), pans), (False, False, []))
+clock.now += 1.0
+check("van kadra 2 s: strelice ka Simu", (follow.step(), pans), (True, [[60.0, 0.0, 0.0]]))
+follow_events.window = 7
+clock.now += 5.0
+check("otvoren prozor igre: kamera se ne dira", (follow.step(), follow.step(), len(pans)), (False, False, 1))
+follow_events.window, follow_events.pos = None, None
+check("Sim nije na placu (skola): nista", follow.step(), False)
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

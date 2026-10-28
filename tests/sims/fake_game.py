@@ -1,5 +1,6 @@
 """Lazna igra za testiranje LUMI Sims moda (Python 3.7). Samo moduli koje mod koristi."""
 
+import enum
 import os
 import sys
 import types
@@ -49,6 +50,7 @@ class Types:
     STATIC_COMMODITY = "STATIC_COMMODITY"
     INTERACTION = "INTERACTION"
     RECIPE = "RECIPE"
+    PIE_MENU_CATEGORY = "PIE_MENU_CATEGORY"
 
 
 sims4.resources = module("sims4.resources", Types=Types)
@@ -200,7 +202,7 @@ module(
     "services",
     current_zone=lambda: GAME["zone"],
     client_manager=lambda: types.SimpleNamespace(get_first_client=lambda: GAME["client"]),
-    get_instance_manager=lambda t: Manager(STATS) if t == Types.STATISTIC else (Manager(AFFORDANCES) if t == Types.INTERACTION else (Manager(RECIPES) if t == Types.RECIPE else Manager({}))),
+    get_instance_manager=lambda t: Manager(MANAGERS.get(t, {})),
     object_manager=lambda: OBJECT_MANAGER,
     time_service=lambda: types.SimpleNamespace(sim_now=Now()),
     game_clock_service=lambda: GAME_CLOCK,
@@ -211,6 +213,8 @@ GAME_CLOCK = GameClock()
 # ---------------------------------------------------------------- M3: predmeti i radnje
 class InteractionContext:
     SOURCE_SCRIPT_WITH_USER_INTENT = "SCRIPT_WITH_USER_INTENT"
+    SOURCE_PIE_MENU = "PIE_MENU"
+    SOURCE_AUTONOMY = "AUTONOMY"
 
     def __init__(self, sim, source, priority, run_priority=None, insert_strategy=None):
         self.sim, self.source, self.priority = sim, source, priority
@@ -251,6 +255,7 @@ def register(*affs):
 class GameObject:
     def __init__(self, oid, cls_name, position, affs, hidden=False, definition_name=None):
         self.id, self.position, self._super_affordances, self._hidden = oid, position, register(*affs), hidden
+        self.level = 0
         self.definition = types.SimpleNamespace(name=definition_name) if definition_name else None
         self.__class__ = type(cls_name, (GameObject,), {})
 
@@ -322,10 +327,10 @@ BLOCKED_BY_GAME = {5012}
 
 class ObjectManager:
     def get_all(self):
-        return list(OBJECTS) + [SIM_INSTANCE]
+        return list(OBJECTS) + [SIM_INSTANCE, OTHER_SIM]
 
     def get(self, oid):
-        for o in OBJECTS:
+        for o in OBJECTS + [SIM_INSTANCE, OTHER_SIM]:
             if o.id == oid:
                 return o
         return None
@@ -350,6 +355,9 @@ PUSHED = []
 
 class FakeSim:
     is_sim = True
+    id = 800
+    level = 0
+    sim_info = LUMI_SIM
     position = pos(0, 0)
     queue = []  # radnje koje cekaju u redu (imaju guid64)
 
@@ -373,6 +381,24 @@ class FakeSim:
 
 
 SIM_INSTANCE = FakeSim()
+
+
+class OtherSim:
+    """Drugi Sim na placu (cilj probe sveta)."""
+
+    is_sim = True
+    id = 900
+    level = 0
+    position = pos(-3, 5)
+
+    def __init__(self):
+        self.sim_info = SimInfo("Mia", "Moon")
+
+    def is_hidden(self):
+        return False
+
+
+OTHER_SIM = OtherSim()
 
 
 module("interactions.interaction_finisher", FinishingType=types.SimpleNamespace(USER_CANCEL="USER_CANCEL"))
@@ -635,3 +661,162 @@ def career(name, category="School", at_work=False, work_time=False, next_in=95, 
         "time_until_end_of_work": lambda self: TimeSpan(ends_in),
     })
     return cls()
+
+
+# ---------------------------------------------------------------- svet: kamera i kruzni meni (R2.1)
+class PickType(enum.Enum):
+    PICK_NONE = 0
+    PICK_OBJECT = 2
+    PICK_SIM = 3
+    PICK_WALL = 4
+    PICK_FLOOR = 5
+
+
+class SpecialCategory(enum.Enum):
+    NO_CATEGORY = 0
+    MORE_CATEGORY = 1
+
+
+def category(guid, name_key, parent=None, special=None):
+    return types.SimpleNamespace(guid64=guid, _display_name=loc(name_key), _parent=parent,
+                                 _special_category=special, _collapsible=True, _display_priority=guid % 10)
+
+
+FRIENDLY = category(7001, 0x7001)
+JOKES = category(7002, 0x7002, parent=FRIENDLY)
+MORE = category(7003, 0x7003, special=SpecialCategory.MORE_CATEGORY)
+HAVE_SNACK = category(7004, 0x7004)
+CATEGORIES = {c.guid64: c for c in (FRIENDLY, JOKES, MORE, HAVE_SNACK)}
+MANAGERS = {Types.STATISTIC: STATS, Types.INTERACTION: AFFORDANCES, Types.RECIPE: RECIPES,
+            Types.PIE_MENU_CATEGORY: CATEGORIES}
+
+FOCUSED = []          # ("object", id, follow) | ("position", (x, y, z)) | ("update", sim_id, follow)
+CAMERA_FAILS = False  # True: camera.focus_on_object baca gresku
+
+
+def _focus_on_object(obj, follow):
+    if CAMERA_FAILS:
+        raise RuntimeError("focus_on_object ne radi")
+    FOCUSED.append(("object", obj.id, follow))
+
+
+def _focus_on_position(position, client=None):
+    FOCUSED.append(("position", (position.x, position.y, position.z)))
+
+
+def _camera_update(sim_id, target_position, camera_position, follow_mode):
+    # Kao prava igra: poslednji polozaj kamere ostaje u modulu.
+    camera_module = sys.modules["camera"]
+    camera_module._target_position, camera_module._camera_position = target_position, camera_position
+    FOCUSED.append(("update", sim_id, follow_mode))
+
+
+module("camera", focus_on_object=_focus_on_object, focus_on_position=_focus_on_position,
+       update=_camera_update, _target_position=None, _camera_position=None)
+
+# Stavke menija frizidera: (id stavke, kljuc imena, kategorija, radnja, tekst zabrane[, izabrane stavke podmenija])
+PICKER_AFF = aff("fridge_ChooseRecipe_Picker", 5006, base=PickerSuperInteraction)
+MENU_SPEC = [
+    (11, 0x6001, 0, FRIDGE._super_affordances[0], None),            # Grab Snack: sigurna
+    (12, 0x6002, 7002, FRIDGE._super_affordances[1], None),         # u podkategoriji (Friendly > Jokes)
+    (13, 0x6003, 7003, FRIDGE._super_affordances[2], None),         # debug: nesigurna (More Choices)
+    (14, 0x6004, 0, PICKER_AFF, None),                              # prozor za izbor: nesigurna
+    (15, 0x6005, 7001, FRIDGE._super_affordances[0], loc(0x6666)),  # zabranjena: nesigurna
+    # uzina iz podmenija "Have a Snack" - isti AOP-ovi kao u snack_menu (Chips = 9001, Fruit = 9002)
+    (21, 0x6011, 7004, FRIDGE._super_affordances[3], None, (9001,)),
+    (22, 0x6012, 7004, FRIDGE._super_affordances[3], None, (9002,)),
+]
+MENU_ITEMS_FAIL = False  # True: poruka menija baca gresku kad se cita 'items'
+PICKS = []               # sta je _get_targets_from_pick dobio: (id mete, ime tipa)
+INTERACTABLE = []        # sta je _send_interactable_message dobio: (id mete, is_interactable)
+
+
+class ChoiceMenu:
+    def __init__(self, target):
+        self.menu_items = {spec[0]: types.SimpleNamespace(aop=FakeAOP(spec[3], target, spec[5] if len(spec) > 5 else ()))
+                           for spec in MENU_SPEC}
+
+
+class PieMenuCreate:
+    def __init__(self, items):
+        self._items = items
+
+    @property
+    def items(self):
+        if MENU_ITEMS_FAIL:
+            raise RuntimeError("poruka menija je pokvarena")
+        return self._items
+
+
+def _get_targets_from_pick(sim, pick_target, pick_type, position, level, zone_id, lot_id, is_routable,
+                           preferred_objects):
+    PICKS.append((getattr(pick_target, "id", None), pick_type.name))
+    return [pick_target] if pick_target is not None else []
+
+
+def _send_interactable_message(client, target_id, is_interactable, immediate, interactable_flags):
+    INTERACTABLE.append((target_id, is_interactable))
+
+
+def create_pie_menu_message(sim, choice_menu, reference_id, pie_menu_action, target=None, failure_tooltip=None,
+                            suppress_front_page=False):
+    items = [types.SimpleNamespace(id=spec[0], loc_string=LocalizedString(spec[1]), category_key=spec[2],
+                                   pie_menu_priority=spec[0] % 4, score=float(spec[0]),
+                                   disabled_text=spec[4]) for spec in MENU_SPEC]
+    return PieMenuCreate(items)
+
+
+_ICM = "server_commands.interaction_commands"
+
+
+def has_choices(target_id, pick_type):
+    """Kao komanda interactions.has_choices: globale modula se zovu kroz sys.modules."""
+    icm, target = sys.modules[_ICM], OBJECT_MANAGER.get(target_id)
+    icm._get_targets_from_pick(SIM_INSTANCE, target, pick_type, target.position, 0, 1, 1, True, ())
+    icm._send_interactable_message(CLIENT, target_id, True, False, 0)
+
+
+def generate_choices(target_id, pick_type, reference_id):
+    """Kao komanda interactions.choices: vraca poruku koju igra salje klijentu."""
+    icm, target = sys.modules[_ICM], OBJECT_MANAGER.get(target_id)
+    icm._get_targets_from_pick(SIM_INSTANCE, target, pick_type, target.position, 0, 1, 1, True, ())
+    return icm.create_pie_menu_message(SIM_INSTANCE, ChoiceMenu(target), reference_id, 0, target=target,
+                                       suppress_front_page=False)
+
+
+module("server_commands")
+module(_ICM, _get_targets_from_pick=_get_targets_from_pick, _send_interactable_message=_send_interactable_message,
+       create_pie_menu_message=create_pie_menu_message, has_choices=has_choices, generate_choices=generate_choices)
+
+
+class QueuedInteraction:
+    """Radnja u redu Sima (isto sto igra stavi kad igrac izabere stavku menija)."""
+
+    _next_id = [5000]
+
+    def __init__(self, affordance, target, source):
+        QueuedInteraction._next_id[0] += 1
+        self.id = QueuedInteraction._next_id[0]
+        self.affordance, self.target = affordance, target
+        self.guid64 = affordance.guid64
+        self.context = types.SimpleNamespace(source=source)
+
+    def cancel(self, finishing_type, reason):
+        if self in SIM_INSTANCE.queue:
+            SIM_INSTANCE.queue.remove(self)
+        CANCELLED.append((self.affordance.__name__, finishing_type, reason))
+
+
+class Client:
+    def select_interaction(self, choice_id, revision):
+        for spec in MENU_SPEC:
+            if spec[0] == choice_id:
+                SIM_INSTANCE.queue.append(QueuedInteraction(spec[3], FRIDGE, InteractionContext.SOURCE_PIE_MENU))
+                return TestResult(True)
+        return False
+
+
+CLIENT = Client()
+module("server")
+module("server.client", Client=Client)
+module("server.pick_info", PickType=PickType)

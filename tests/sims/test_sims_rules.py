@@ -210,6 +210,41 @@ rb.decide(state(needs={"hunger": 25}, last_action={"id": "2:21:0", "ok": False, 
 NOW[0] += 11
 rb.decide(state(needs={"hunger": 25}, options=cook_only))
 check("igra odbila (rucak posle 16h): kuvanje nije zabranjeno", (rb.cook_watch, rb.cook_blocked_until), (None, 0.0))
+print("\n== kuvanje propalo kod pulta, a Sim odmah radi drugo (proba u igri 2026-10-26) ==")
+rb = rules.RuleBrain()
+action, _, _ = rb.decide(state(needs={"hunger": 25}, options=cook_only))
+check("kuva", (action or {}).get("id"), "2:21:0")
+NOW[0] += 3
+s = state(needs={"hunger": 25}, doing=["seating Sit", "tv-watch-comedy"], options=None, last_action={"id": "2:21:0", "ok": True})
+s["queue"] = ["mixer TV WatchNewsAndCooking", "fridge CreateTray"]
+_, _, msgs = rb.decide(s)
+check("sastojci tek na redu: nista", [m for m in msgs if "kuvanje" in m], [])
+NOW[0] += 3
+s = state(needs={"hunger": 25}, doing=["sim-stand", "carry holdobject"], options=None)
+s["queue"] = ["counter Ico Transition", "putdownchooser", "reaction SmellBad", "sim-stand"]
+s["time"] = ["14:10", 2]
+_, _, msgs = rb.decide(s)
+check("primetio odmah, iako Sim nije besposlen", "  -> kuvanje nije uspelo (Sim je spustio sastojke kod pulta) - 10 min bez kuvanja" in msgs, True)
+check("kuvanje se posle toga ne nudi", "2:21:0" in [o["id"] for o in rb._fresh(cook_only, NOW[0])], False)
+
+print("\n== pracenje kuvanja (cook_watch_step) ==")
+watch = rules.new_cook_watch(0.0)
+check("spusta nesto pre nego sto su sastojci uzeti: nije neuspeh",
+      rules.cook_watch_step(watch, ["carry holdobject"], ["put down anywhere", "fridge CreateTray"], 2.0, 100, False), (None, ""))
+check("sastojci se uzimaju", rules.cook_watch_step(watch, ["fridge CreateTray"], [], 4.0, 104, False), (None, ""))
+check("odnese do sporeta i kuva: uspelo",
+      rules.cook_watch_step(watch, ["stove MakeFood FryingPan Staging Basic", "generic cook"], [], 6.0, 108, False), ("ok", ""))
+watch = rules.new_cook_watch(0.0)
+rules.cook_watch_step(watch, ["fridge CreateTray"], [], 1.0, 100, False)
+check("sastojci u ruci, Sim cita: jos nije neuspeh", rules.cook_watch_step(watch, ["book read", "carry holdobject"], [], 2.0, 110, False), (None, ""))
+check("30 min igre bez pripreme: neuspeh", rules.cook_watch_step(watch, ["book read", "carry holdobject"], [], 3.0, 140, False), ("failed", "no_prep"))
+watch = rules.new_cook_watch(0.0)
+rules.cook_watch_step(watch, [], ["fridge CreateTray"], 1.0, 100, False)
+check("igra stoji (nema vremena igre): posle 5 min real. zaboravi",
+      rules.cook_watch_step(watch, ["carry holdobject"], [], 301.0, None, False), ("forget", ""))
+watch = rules.new_cook_watch(0.0)
+check("nikad nije poceo (igra odbila u tisini): zaboravi posle 90 s", rules.cook_watch_step(watch, ["sim-stand"], [], 91.0, 100, False), ("forget", ""))
+
 action, _, _ = rules.RuleBrain().decide(state(needs={"bladder": 30}, doing=["stove MakeFood FryingPan Staging Basic"]))
 check("kuvanje se ne prekida zbog WC-a (inace tiganj ostane na sporetu)", action, None)
 

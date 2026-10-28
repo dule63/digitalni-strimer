@@ -1,0 +1,629 @@
+"""Klik na predmet (faza R, R2.2): meta radnje, LUMI-ina stavka u kruznom meniju, cuvar izbora
+i grupa radnji za ruke u tickeru (lazna igra, Python 3.7).
+
+    py -3.7 test_sims_clicks.py
+"""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import fake_game as fg  # noqa: E402
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+ok = True
+
+
+def check(label, got, want):
+    global ok
+    passed = got == want
+    ok = ok and passed
+    print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
+
+
+root = tempfile.mkdtemp()
+sims = os.path.join(root, "The Sims 4")
+mods = os.path.join(sims, "Mods")
+os.makedirs(mods)
+script = os.path.join(mods, "LumiSims.ts4script")
+shutil.copy(os.path.join(REPO, "sims_mod", "dist", "LumiSims.ts4script"), script)
+sys.path.insert(0, script)
+
+import lumi_sims  # noqa: E402,F401
+from lumi_sims import game_api, snapshot, ticker  # noqa: E402
+
+LOG = os.path.join(sims, "mod_logs", "lumi_sims.log")
+OBJECT = fg.PickType.PICK_OBJECT
+SIM_INFO = fg.LUMI_SIM
+
+
+def log_text():
+    return open(LOG, encoding="utf-8").read() if os.path.exists(LOG) else ""
+
+
+def drain_queue():
+    for item in list(fg.SIM_INSTANCE.queue):
+        item.cancel("USER_CANCEL", "ciscenje")
+    fg.CANCELLED.clear()
+
+
+fg.Zone().on_loading_screen_animation_finished()
+
+print("\n== game_api: klik ==")
+EVENTS = []
+game_api.on_world_events(EVENTS.append)
+game_api.world_recording(True)
+options, _stats = game_api.available_actions(SIM_INFO)
+FRUIT_ID = "101:5004:2"
+PAIR = game_api._OFFERED_PAIRS[FRUIT_ID]
+
+print("\n-- meta radnje --")
+by_id = {o["id"]: o for o in options}
+check("opcija nosi vrstu predmeta", by_id[FRUIT_ID]["obj_type"], "object_fridge")
+check("meta iz id-a (sa polozajem, za racun gde je na ekranu)", game_api.action_target(FRUIT_ID),
+      {"id": 101, "type": "object_fridge", "name": "fridgeCheap", "level": 0, "pos": [2.0, 0.0, 0.0]})
+check("nepostojeci predmet", game_api.action_target("424242:5001"), None)
+check("neispravan id", game_api.action_target("nesto"), None)
+check("Sim je cilj", game_api.action_target("900:5001"),
+      {"id": 900, "type": "sim", "name": "Mia Moon", "level": 0, "pos": [-3.0, 0.0, 5.0]})
+check("polozaj predmeta po id-u", (game_api.object_position(101), game_api.object_position(424242)), ([2.0, 0.0, 0.0], None))
+sys.modules["camera"]._camera_position = sys.modules["camera"]._target_position = None
+check("kamera bez polozaja: nista", game_api.camera_pose(), None)
+sys.modules["camera"].update(1, fg.pos(2, 1), fg.pos(-6, -9, 12.5), False)
+check("kamera: polozaj i tacka gledanja iz igre", game_api.camera_pose(), {"camera": [-6.0, 12.5, -9.0], "target": [2.0, 0.0, 1.0]})
+check("meta iz para ima prednost", game_api.action_target("424242:5001", PAIR)["id"], 101)
+
+print("\n-- sacuvani parovi --")
+held = game_api.hold_pairs([FRUIT_ID, "nema:1"])
+check("par i nepoznat id", held, {FRUIT_ID: PAIR, "nema:1": None})
+game_api.offer_pairs({})
+check("lista zamenjena, par ostaje kod nas", (game_api.hold_pairs([FRUIT_ID]), held[FRUIT_ID] is PAIR),
+      ({FRUIT_ID: None}, True))
+
+print("\n-- push_held --")
+drain_queue()
+del fg.PUSHED[:]
+check("sa sacuvanim parom radi i kad je lista prazna", game_api.push_held(SIM_INFO, FRUIT_ID, PAIR)[0], True)
+check("zadata uzina Fruit", fg.PUSHED, [("fridge_GrabSnack_PieMenu", 101, "LAST", (9002,))])
+del fg.PUSHED[:]
+check("bez para: kao push_action", game_api.push_held(SIM_INFO, "101:5001", None)[0], True)
+check("zadata radnja iz id-a", [p[:2] for p in fg.PUSHED], [("fridge_GrabSnack", 101)])
+check("bez para i zastarela lista", game_api.push_held(SIM_INFO, FRUIT_ID, None),
+      (False, "lista radnji je zastarela - sacekaj novu"))
+check("Sim van placa", game_api.push_held(fg.SimInfo("Ne", "Postoji"), FRUIT_ID, PAIR), (False, "Sim nije na lotu"))
+fg.LUMI_SIM.doing = "tv_WatchKids"
+fg.CANCELLED.clear()
+check("stop_leisure zaustavlja zabavu", game_api.stop_leisure(SIM_INFO), ["tv WatchKids"])
+check("igra je dobila otkazivanje", [c[0] for c in fg.CANCELLED], ["tv_WatchKids"])
+check("stop_leisure: Sim van placa", game_api.stop_leisure(fg.SimInfo("Ne", "Postoji")), [])
+drain_queue()
+
+
+def menu_for(target_id, ref):
+    del EVENTS[:]
+    fg.generate_choices(target_id, OBJECT, ref)
+    return EVENTS[-1]
+
+
+print("\n-- trazena stavka u meniju --")
+KEY = lambda k: {"key": "0x%08X" % k}  # noqa: E731
+game_api.want_menu_item(101, FRUIT_ID, PAIR)
+menu = menu_for(101, 7)
+want = menu["want"]
+check("sa parom: aop, stavka Fruit", (want["how"], want["item_id"], want["more"]), ("aop", 22, False))
+check("put: kategorija pa stavka", want["path"], [KEY(0x7004), KEY(0x6012)])
+game_api.want_menu_item(101, "101:5004:1", None)
+check("bez para: uzina Chips i Fruit su ista radnja - nista", menu_for(101, 8)["want"], {"item_id": None, "how": "none"})
+
+game_api.want_menu_item(101, "101:5002", None)
+want = menu_for(101, 9)["want"]
+check("bez para: guid (jedina takva)", (want["how"], want["item_id"]), ("guid", 12))
+check("put kroz podkategoriju, od vrha", want["path"], [KEY(0x7001), KEY(0x7002), KEY(0x6002)])
+
+game_api.want_menu_item(101, "101:5003", None)
+want = menu_for(101, 10)["want"]
+check("kategorija More Choices: more", (want["how"], want["item_id"], want["more"]), ("guid", 13, True))
+
+grab = fg.FRIDGE._super_affordances[0]
+game_api.want_menu_item(101, "101:5001", None)
+check("guid nije jedinstven, imena nema: nista", menu_for(101, 11)["want"], {"item_id": None, "how": "none"})
+grab.display_name = fg.loc(0x6001)
+game_api.want_menu_item(101, "101:5001", None)
+want = menu_for(101, 12)["want"]
+check("po imenu stavke", (want["how"], want["item_id"], want["path"]), ("name", 11, [KEY(0x6001)]))
+del grab.display_name
+
+game_api.want_menu_item(101, "101:9999", None)
+check("radnje nema u meniju", menu_for(101, 13)["want"], {"item_id": None, "how": "none"})
+
+game_api.want_menu_item(102, "102:5011", None)
+check("meni drugog predmeta: nema want", "want" in menu_for(101, 14), False)
+game_api.want_menu_item(None)
+check("obrisana: nema want", "want" in menu_for(101, 15), False)
+
+print("\n-- cuvar izbora --")
+game_api.world_recording(False)
+drain_queue()
+game_api.guard_select(11)
+del EVENTS[:]
+check("drugi choice_id: igra ne dobija izbor", fg.CLIENT.select_interaction(12, 7), None)
+check("red nepromenjen", list(fg.SIM_INSTANCE.queue), [])
+check("dogadjaj ignored, i kad snimanje nije ukljuceno", EVENTS,
+      [{"what": "select", "choice_id": 12, "ok": False, "ignored": True}])
+del EVENTS[:]
+check("isti choice_id: radnja u redu", bool(fg.CLIENT.select_interaction(11, 7)), True)
+check("u redu od igraca", [(q.affordance.__name__, q.context.source) for q in fg.SIM_INSTANCE.queue],
+      [("fridge_GrabSnack", "PIE_MENU")])
+check("bez snimanja nema dogadjaja o uspehu", EVENTS, [])
+drain_queue()
+game_api.guard_select(-1)
+check("-1: nista se ne sme izabrati", fg.CLIENT.select_interaction(11, 7), None)
+game_api.guard_select(None)
+check("iskljucen: sve prolazi", bool(fg.CLIENT.select_interaction(12, 7)), True)
+drain_queue()
+
+
+class Broken(object):
+    def __ne__(self, other):
+        raise RuntimeError("cuvar puca")
+
+
+game_api.guard_select(Broken())
+check("greska u cuvaru: izbor se pusta", bool(fg.CLIENT.select_interaction(11, 7)), True)
+check("greska u logu", "Cuvar izbora u meniju nije uspeo" in log_text(), True)
+game_api.guard_select(None)
+drain_queue()
+game_api.world_recording(False)
+
+print("\n== ticker: grupa za ruke ==")
+T = ticker.TICKER
+T.bridge.url = "http://127.0.0.1:18771/v1/state"  # ne pricaj sa pravim botom
+SENT = []
+T.bridge.offer = SENT.append
+T.bridge.connected = True
+ticker._hook_world()  # dogadjaji kuka idu tickeru
+game_api.world_recording(False)
+options, _stats = game_api.available_actions(SIM_INFO)
+FRUIT, BED, TOILET, GRAB = "101:5004:2", "102:5011", "103:5021", "101:5001"
+T.offered = dict((o["id"], "%s (%s)" % (o["action"], o["object"])) for o in options)
+for needed in (FRUIT, BED, TOILET, GRAB):
+    assert needed in T.offered, needed
+
+# Vreme se pomera rukom: tick dobija "sada", a ticker cita sat samo preko ticker.time.
+REAL_TIME = ticker.time
+CLOCK = [REAL_TIME.monotonic()]
+ticker.time = type("FakeTime", (), {"monotonic": staticmethod(lambda: CLOCK[0]), "time": staticmethod(REAL_TIME.time)})
+REAL_FIRE = game_api.fire_count
+BATCH = [0]
+
+
+def start(actions, hands=True, **extra):
+    BATCH[0] += 1
+    T._handle_reply(dict(extra, batch=BATCH[0], actions=[a if isinstance(a, dict) else {"id": a} for a in actions],
+                         hands=hands))
+    return BATCH[0]
+
+
+def job(index, do, attempt=1, why=None, batch=None):
+    T._handle_reply({"hands_job": {"batch": batch or BATCH[0], "index": index, "attempt": attempt, "do": do,
+                                   "why": why}})
+
+
+def tick(seconds=0.0, heard=True):
+    CLOCK[0] += seconds
+    if T._hands is None:
+        return
+    if heard:
+        T._hands["heard"] = CLOCK[0]
+    T._hands_tick(CLOCK[0])
+
+
+def statuses():
+    return [i["status"] for i in T._hands["items"]]
+
+
+def reset():
+    drain_queue()
+    del fg.PUSHED[:]
+    del SENT[:]
+    del fg.FOCUSED[:]
+    game_api.fire_count = REAL_FIRE
+    T.bridge.connected = True
+
+
+check("moderni mod javlja hands_actions", "hands_actions" in snapshot.build()["features"], True)
+
+print("\n-- bez 'hands': kao danas --")
+reset()
+start([GRAB], hands=False)
+check("odmah zadato, nema grupe", ([p[:2] for p in fg.PUSHED], T._hands), ([("fridge_GrabSnack", 101)], None))
+check("last_batch bez 'by'", [sorted(r) for r in T.last_batch["results"]], [["id", "label", "ok", "result"]])
+reset()
+T.bridge.connected = None
+start([GRAB])
+check("bot nije povezan: kao danas", ([p[:2] for p in fg.PUSHED], T._hands), ([("fridge_GrabSnack", 101)], None))
+reset()
+T.enabled = False
+start([GRAB])
+check("lumi.pause: kao danas", ([p[:2] for p in fg.PUSHED], T._hands), ([("fridge_GrabSnack", 101)], None))
+T.enabled = True
+
+print("\n-- grupa: tri radnje cekaju kursor --")
+reset()
+batch = start([FRUIT, BED, TOILET], hands_max_seconds=15)
+check("nista nije zadato", fg.PUSHED, [])
+check("grupa: tri radnje, prva tekuca", (T._hands["batch"], statuses(), T._hands["current"]), (batch, ["waiting"] * 3, 0))
+check("beleske kuka ukljucene", game_api._WORLD_EVENTS["active"], True)
+check("u logu", "Ruke: grupa %s - 3 radnji ceka kursor" % batch in log_text(), True)
+T._hands["sent"] = 0.0
+tick()
+state = SENT[-1]
+hb = state["hands_batch"]
+check("stanje: hands_batch", (hb["batch"], hb["current"], [i["status"] for i in hb["items"]]), (batch, 0, ["waiting"] * 3))
+check("meta prve radnje", hb["items"][0]["target"],
+      {"id": 101, "type": "object_fridge", "name": "fridgeCheap", "level": 0, "pos": [2.0, 0.0, 0.0]})
+check("dok ruke rade stanje nosi kameru", state["camera"], {"camera": [-6.0, 12.5, -9.0], "target": [2.0, 0.0, 1.0]})
+fg.FRIDGE.position = fg.pos(2.5, 0)
+T._hands["sent"] = 0.0
+tick()
+check("polozaj tekuce mete se osvezava (Sim koji hoda)", SENT[-1]["hands_batch"]["items"][0]["target"]["pos"], [2.5, 0.0, 0.0])
+fg.FRIDGE.position = fg.pos(2, 0)
+n_camera = T._world_n
+sys.modules["camera"].update(1, fg.pos(2, 1), fg.pos(-6, -9, 12.5), False)
+check("kamera iz igre se i dalje belezi kao dogadjaj", T._world_n, n_camera + 1)
+T._hands["sent"] = 0.0
+tick()
+check("ali ne ide botu u pie_events (bilo ih je stotine u sekundi)", [e["what"] for e in SENT[-1]["pie_events"]], [])
+T._handle_reply({"pie_seen": T._world_n})
+del fg.FOCUSED[:]   # zapisi kamere iz ove provere ne smetaju proveri fokusa ispod
+check("sve mete", [i["target"]["type"] for i in hb["items"]], ["object_fridge", "object_bed", "object_toilet"])
+check("polja radnje", sorted(hb["items"][0]), sorted(["index", "id", "label", "status", "target", "step", "attempt",
+                                                      "why", "interaction"]))
+check("stanje je lako i ide kao JSON", ("needs" in state, len(json.dumps(state)) > 0), (False, True))
+check("sa pie_events (jos nista)", state["pie_events"], [])
+
+print("\n-- focus: jednom po pokusaju --")
+job(0, "focus", 1)
+job(0, "focus", 1)
+check("kamera jednom", fg.FOCUSED, [("object", 101, False)])
+check("status focus", (T._hands["items"][0]["status"], T._hands["items"][0]["step"], T._hands["items"][0]["attempt"]),
+      ("focus", "focus", 1))
+check("trazena stavka je za frizider", game_api._WORLD_EVENTS["want"]["target_id"], 101)
+job(1, "focus", 1)
+check("nalog za drugu radnju se preskace", (len(fg.FOCUSED), T._hands["items"][1]["status"]), (1, "waiting"))
+job(0, "focus", 1, batch=batch + 99)
+check("nalog za drugu grupu se preskace", len(fg.FOCUSED), 1)
+
+print("\n-- clicking: meni daje cuvara --")
+job(0, "clicking", 1)
+item0 = T._hands["items"][0]
+check("status clicking, do menija nista se ne sme izabrati", (item0["status"], game_api._WORLD_EVENTS["guard"]), ("clicking", -1))
+n_before = T._world_n
+fg.generate_choices(101, OBJECT, 3)
+check("cuvar je LUMI-ina stavka (Fruit)", game_api._WORLD_EVENTS["guard"], 22)
+T._hands["sent"] = 0.0
+tick()
+state = SENT[-1]
+check("pie_events: hover/meni sa want", [(e["what"], e.get("want", {}).get("item_id")) for e in state["pie_events"]],
+      [("menu", 22)])
+check("pie_events nose redni broj", state["pie_events"][0]["n"], n_before + 1)
+T._handle_reply({"pie_seen": T._world_n})
+T._hands["sent"] = 0.0
+tick()
+check("posle pie_seen nema starih", SENT[-1]["pie_events"], [])
+queue_before = list(fg.SIM_INSTANCE.queue)
+check("pogresan izbor se ne izvrsava", fg.CLIENT.select_interaction(21, 3), None)
+check("red nepromenjen, nije izabrano", (list(fg.SIM_INSTANCE.queue), item0.get("selected_at")), (queue_before, None))
+check("odbijen izbor stize kao dogadjaj", [(e["what"], e["choice_id"], e.get("ignored")) for e in T.world_events if e["what"] == "select"][-1:],
+      [("select", 21, True)])
+tick()
+check("bez izbora nema potvrde", (item0["status"], item0["interaction"]), ("clicking", None))
+check("izbor LUMI-ine stavke prolazi", bool(fg.CLIENT.select_interaction(22, 3)), True)
+check("izbor zapamcen", item0.get("selected_at") is not None, True)
+new_id = fg.SIM_INSTANCE.queue[-1].id
+tick()
+check("potvrda: done i id radnje", (item0["status"], item0["interaction"]), ("done", new_id))
+check("sledeca je tekuca", (T._hands["current"], statuses()), (1, ["done", "waiting", "waiting"]))
+check("posle potvrde: trazena stavka skinuta, cuvar -1 do kraja grupe", (game_api._WORLD_EVENTS["guard"], game_api._WORLD_EVENTS["want"]), (-1, None))
+check("u logu: u redu od igraca", "u redu od igraca" in log_text(), True)
+check("nista nije zadato sa strane mod", fg.PUSHED, [])
+
+print("\n-- giveup, rok, tisina --")
+job(1, "giveup", 1, why="igrac koristi mis")
+check("giveup: mod zadaje radnju", ([p[:2] for p in fg.PUSHED], T._hands["items"][1]["status"],
+                                    T._hands["items"][1]["why"]), ([("bed_Sleep", 102)], "pushed", "igrac koristi mis"))
+tick()
+check("tekuca je treca", T._hands["current"], 2)
+job(2, "focus", 1)
+tick(16)
+check("16 s bez kraja: istekao rok", (T._hands is None, [p[:2] for p in fg.PUSHED][-1]), (True, ("toilet_Use_Sitting", 103)))
+check("u logu: rok", "mod ubacio sam (istekao rok ruku)" in log_text(), True)
+results = T.last_batch["results"]
+check("last_batch: ishod po radnji sa 'by'", [(r["id"], r["ok"], r["by"]) for r in results],
+      [(FRUIT, True, "hands"), (BED, True, "mod"), (TOILET, True, "mod")])
+check("ishod ima tekst", [r["result"] for r in results][0], "u redu od igraca")
+check("last_batch.batch i last_action", (T.last_batch["batch"], T.last_action["id"], "by" in T.last_action), (batch, TOILET, False))
+check("u logu: zbir", "Ruke: grupa %s - 1 rukama, 2 mod" % batch in log_text(), True)
+check("kraj grupe: ishod odmah poslat", (SENT[-1]["last_batch"]["batch"], "hands_batch" in SENT[-1]), (batch, True))
+check("beleske kuka vracene", game_api._WORLD_EVENTS["active"], False)
+check("cuvar skinut", game_api._WORLD_EVENTS["guard"], None)
+
+reset()
+start([TOILET])
+tick(4, heard=False)
+check("4 s bez hands_job: bot ne javlja", ([p[:2] for p in fg.PUSHED], T._hands), ([("toilet_Use_Sitting", 103)], None))
+check("u logu: tisina", "mod ubacio sam (bot ne javlja)" in log_text(), True)
+reset()
+start([TOILET])
+tick(2, heard=False)
+check("2 s tisine jos nije kasno", (fg.PUSHED, T._hands is not None), ([], True))
+job(0, "focus", 1)
+tick(2, heard=False)
+check("nalog bota osvezava tisinu", (fg.PUSHED, T._hands is not None), ([], True))
+tick(2, heard=False)
+check("pa opet tisina", (T._hands, len(fg.PUSHED)), (None, 1))
+
+reset()
+start([TOILET], hands_max_seconds=8)
+check("rok iz odgovora", T._hands["max"], 8.0)
+tick(7)
+check("8 s: jos ceka", (fg.PUSHED, T._hands is not None), ([], True))
+tick(2)
+check("posle 9 s: rok", (len(fg.PUSHED), T._hands), (1, None))
+reset()
+start([TOILET], hands_max_seconds=30)
+check("rok nikad preko 15 s", T._hands["max"], 15.0)
+tick(14)
+check("14 s: jos ceka", T._hands is not None, True)
+tick(2)
+check("16 s: rok", T._hands, None)
+
+print("\n-- pozar i nestanak bota: sve preostalo odmah --")
+reset()
+start([FRUIT, BED, TOILET])
+job(0, "focus", 1)
+game_api.fire_count = lambda: 1
+T._hands["sent"] = 0.0
+tick()
+check("pozar: sve zadato odjednom", ([p[0] for p in fg.PUSHED], T._hands),
+      (["fridge_GrabSnack_PieMenu", "bed_Sleep", "toilet_Use_Sitting"], None))
+check("pozar u logu", "mod ubacio sam (pozar - mod odmah)" in log_text(), True)
+check("svi ishodi od moda", [r["by"] for r in T.last_batch["results"]], ["mod"] * 3)
+reset()
+start([BED, TOILET])
+T.bridge.connected = False
+tick()
+check("bot nestao: sve zadato odmah", ([p[0] for p in fg.PUSHED], T._hands), (["bed_Sleep", "toilet_Use_Sitting"], None))
+check("u logu: bot nestao", "mod ubacio sam (bot nestao)" in log_text(), True)
+
+print("\n-- prozor igre ne broji u rok --")
+reset()
+start([TOILET])
+job(0, "focus", 1)
+T._window = {"info": {"id": 1}, "events": [], "opened": CLOCK[0]}  # kao otvoren prozor igre
+for _ in range(10):
+    tick(1, heard=False)
+T._window = None
+check("10 s prozora: nema push-a", (fg.PUSHED, T._hands is not None), ([], True))
+for _ in range(6):
+    tick(1)
+check("16 s od pocetka, 6 s bez prozora: jos ceka", (fg.PUSHED, T._hands is not None), ([], True))
+for _ in range(10):
+    tick(1)
+check("kad prodje 15 s bez prozora: rok", (len(fg.PUSHED), T._hands), (1, None))
+
+print("\n-- interrupt: zabava staje tek posle potvrde --")
+reset()
+fg.LUMI_SIM.doing = "tv_WatchKids"
+start([{"id": FRUIT, "interrupt": True}])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 4)
+fg.CANCELLED.clear()
+fg.CLIENT.select_interaction(22, 4)
+check("pre potvrde zabava nije dirnuta", fg.CANCELLED, [])
+tick()
+check("posle potvrde: stop_leisure", ([c[0] for c in fg.CANCELLED], T.last_batch["results"][0]["by"]),
+      (["tv_WatchKids"], "hands"))
+reset()
+fg.LUMI_SIM.doing = "tv_WatchKids"
+fg.CANCELLED.clear()
+start([{"id": TOILET, "interrupt": True}])
+job(0, "giveup", 1, why="test")
+check("rezerva moda sa interrupt: zabava staje pri ubacivanju", [c[0] for c in fg.CANCELLED], ["tv_WatchKids"])
+fg.LUMI_SIM.doing = "sim-stand"
+
+print("\n-- pogresan meni, stavke nema, pokusaj 2 --")
+reset()
+start([FRUIT])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(102, OBJECT, 5)
+check("meni drugog predmeta: nista se ne sme izabrati", game_api._WORLD_EVENTS["guard"], -1)
+check("izbor iz tudjeg menija odbijen", fg.CLIENT.select_interaction(22, 5), None)
+job(0, "focus", 2)
+check("novi pokusaj: stari cuvar ne vazi (-1), status focus", (game_api._WORLD_EVENTS["guard"], T._hands["items"][0]["status"],
+                                                 T._hands["items"][0]["attempt"]), (-1, "focus", 2))
+check("kamera ponovo za novi pokusaj", fg.FOCUSED, [("object", 101, False), ("object", 101, False)])
+job(0, "clicking", 2)
+fg.generate_choices(101, OBJECT, 6)
+check("drugi pokusaj: cuvar je LUMI-ina stavka", game_api._WORLD_EVENTS["guard"], 22)
+job(0, "giveup", 2, why="test")
+reset()
+start([TOILET])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(103, OBJECT, 7)
+check("stavke nema u meniju: cuvar -1", game_api._WORLD_EVENTS["guard"], -1)
+check("nista se ne izvrsava", fg.CLIENT.select_interaction(11, 7), None)
+job(0, "giveup", 1, why="radnje nema u meniju")
+check("giveup: mod zadaje", (T._hands, len(fg.PUSHED)), (None, 1))
+
+print("\n-- odbijene radnje, bez mete, nova grupa --")
+reset()
+T.offered["424242:5001"] = "ghost"
+start(["nije:ponudjeno", TOILET, "424242:5001"])
+check("odbijena odmah, bez mete odmah, treca ceka", statuses(), ["skipped", "waiting", "failed"])
+check("bez mete: razlog i nista zadato", (T._hands["items"][2]["why"], fg.PUSHED), ("nema mete", []))
+job(1, "giveup", 1, why="test")
+tick()
+check("kraj grupe: ishod odbijene i neuspele", [(r["ok"], r["by"]) for r in T.last_batch["results"]],
+      [(False, "mod"), (True, "mod"), (False, "mod")])
+check("razlog odbijene", T.last_batch["results"][0]["result"], "radnja nije bila u ponudjenoj listi")
+reset()
+start(["nije:ponudjeno"])
+check("sve odbijeno: grupe nema, ishod odmah", (T._hands, T.last_batch["results"][0]["ok"]), (None, False))
+reset()
+start([BED, TOILET])
+second = start([GRAB], hands=False)
+check("nova grupa: preostale zadaje mod", ([p[0] for p in fg.PUSHED], T._hands),
+      (["bed_Sleep", "toilet_Use_Sitting", "fridge_GrabSnack"], None))
+check("u logu: nova grupa", "mod ubacio sam (nova grupa)" in log_text(), True)
+reset()
+start([{"cancel": "sleep"}, TOILET])
+check("prekid ide odmah", (statuses(), T._hands["items"][0]["id"]), (["skipped", "waiting"], "cancel:sleep"))
+job(1, "giveup", 1, why="test")
+tick()
+
+reset()
+start([FRUIT, TOILET])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 8)
+T.enabled = False
+T._scan_tick()
+T.enabled = True
+check("lumi.pause usred grupe: nista se ne zadaje, cuvar skinut",
+      (T._hands, fg.PUSHED, game_api._WORLD_EVENTS["guard"], game_api._WORLD_EVENTS["want"]), (None, [], None, None))
+check("ishod: nije uradjeno", [(r["ok"], r["result"], r["by"]) for r in T.last_batch["results"]],
+      [(False, "lumi.pause", "mod")] * 2)
+
+print("\n-- zavrsna ispravka --")
+from lumi_sims import reload as lumi_reload  # noqa: E402
+
+RELOADS = []
+real_reload_all = lumi_reload.reload_all
+lumi_reload.reload_all = lambda: RELOADS.append(1)
+reset()
+start([TOILET])
+T._reload_due = True
+T._scan_tick()
+check("M1: reload ceka dok grupa radi", (RELOADS, T._reload_due, T._hands is not None), ([], True, True))
+job(0, "giveup", 1, why="test")
+check("M1: akcija je ipak zadata", [p[:2] for p in fg.PUSHED], [("toilet_Use_Sitting", 103)])
+T._scan_tick()
+check("M1: posle grupe se osvezava", (RELOADS, T._reload_due), ([1], False))
+T._window = {"info": {"id": 1}, "events": [], "opened": CLOCK[0]}
+T._window_tick = lambda: None
+T._reload_due = True
+T._scan_tick()
+check("M1: reload ceka dok je prozor otvoren", (len(RELOADS), T._reload_due), (1, True))
+T._window = None
+del T._window_tick
+T._scan_tick()
+check("M1: pa se osvezava", (len(RELOADS), T._reload_due), (2, False))
+lumi_reload.reload_all = lambda: 1 / 0
+T._reload_due = True
+T._scan_tick()
+check("m1: greska u reload-u se loguje, ne baca", "nije uspeo - ostaje stari kod" in log_text(), True)
+lumi_reload.reload_all = real_reload_all
+
+reset()
+start([FRUIT])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 9)
+fg.CLIENT.select_interaction(22, 9)
+del fg.PUSHED[:]
+job(0, "giveup", 1, why="red nije potvrdjen")
+check("M2: izbor primljen, a red nepotvrdjen: mod ne ubacuje drugi put",
+      (fg.PUSHED, [(r["ok"], r["by"], r["result"]) for r in T.last_batch["results"]]),
+      ([], [(True, "hands", "izbor primljen, red nije potvrdjen")]))
+
+reset()
+start([FRUIT, TOILET])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 10)
+tick(4, heard=False)
+check("M3: ubaceno zbog tisine", T._hands["items"][0]["status"], "pushed")
+check("M3: kasni izbor posle ubacivanja ne prolazi", (fg.CLIENT.select_interaction(22, 10), list(fg.SIM_INSTANCE.queue)),
+      (None, []))
+job(1, "giveup", 1, why="test")
+check("M3: posle kraja grupe cuvara nema", (T._hands, game_api._WORLD_EVENTS["guard"]), (None, None))
+check("M3: izbor opet prolazi", bool(fg.CLIENT.select_interaction(22, 11)), True)
+
+reset()
+start([BED, TOILET, GRAB], hands_max_seconds=8)
+job(0, "focus", 1)
+tick(5)
+job(0, "giveup", 1, why="test")
+check("M4: prva zadata, ostale jos ceka", (len(fg.PUSHED), T._hands["current"]), (1, 1))
+tick(4)
+check("M4: hitna grupa: ukupan rok 8 s, ostalo odjednom", (len(fg.PUSHED), T._hands), (3, None))
+
+reset()
+start([BED, TOILET])
+T._hands["heard"] = CLOCK[0] - 2
+job(1, "focus", 1)
+check("m2: nalog za drugu radnju iste grupe osvezava tisinu", T._hands["heard"], CLOCK[0])
+job(0, "giveup", 1, why="test")
+job(1, "giveup", 1, why="test")
+
+reset()
+start([TOILET])
+fg.REGISTERED["lumi.world"]("on", _connection=1)
+fg.REGISTERED["lumi.world"]("off", _connection=1)
+check("m3: lumi.world off ne gasi beleske pod grupom", game_api._WORLD_EVENTS["active"], True)
+T._world = {"started": [], "speed_before": "NORMAL", "targets": [], "at_start": set()}
+T._world_end("test")
+check("m3: kraj probe takodje ne", game_api._WORLD_EVENTS["active"], True)
+job(0, "giveup", 1, why="test")
+check("m3: posle grupe se gase", game_api._WORLD_EVENTS["active"], False)
+
+T.on_world_event({"what": "x", "obj": object(), "ids": {1, 2}})
+check("m4: dogadjaj je JSON", json.loads(json.dumps(T.world_events[-1]))["what"], "x")
+check("m4: nepoznati tipovi postaju tekst", isinstance(T.world_events[-1]["obj"], str), True)
+
+part = fg.GameObject(111, "object_fridge_part", fg.pos(2, 0), [fg.aff("part_x", 5099)])
+part.part_owner = fg.FRIDGE
+fg.OBJECTS.append(part)
+check("m7: deo predmeta -> vlasnik", game_api.action_target("111:5099")["id"], 101)
+fg.OBJECTS.remove(part)
+
+reset()
+start([FRUIT, TOILET])
+offered_backup = dict(T.offered)
+T.start()
+T.offered = offered_backup
+check("m8: promena zone zatvara grupu", (T._hands, [r["result"] for r in T.last_batch["results"]],
+                                         game_api._WORLD_EVENTS["guard"]), (None, ["promena zone"] * 2, None))
+T.stop()
+
+print("\n-- greska u obradi grupe --")
+reset()
+start([BED])
+
+
+def broken_queue(sim_info):
+    raise RuntimeError("red puca")
+
+
+game_api_queue = game_api.queue_details
+game_api.queue_details = broken_queue
+T.bridge._reply = {"hands_job": {"batch": BATCH[0], "index": 0, "attempt": 1, "do": "clicking"}}
+T._scan_tick()  # odgovor bota baca gresku u obradi grupe
+game_api.queue_details = game_api_queue
+check("greska: mod zadaje preostalo i zatvara grupu", (T._hands, [p[0] for p in fg.PUSHED]), (None, ["bed_Sleep"]))
+check("greska u logu", "Grupa radnji za ruke nije obradjena" in log_text(), True)
+check("cuvar skinut", game_api._WORLD_EVENTS["guard"], None)
+
+ticker.time = REAL_TIME
+game_api.fire_count = REAL_FIRE
+T.bridge.connected = None
+
+print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
+sys.exit(0 if ok else 1)

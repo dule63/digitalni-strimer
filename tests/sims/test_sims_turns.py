@@ -4,8 +4,11 @@
 """
 
 import json
+import logging
+import os
 import sys
 import tempfile
+from concurrent import futures
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,11 +17,27 @@ sys.path.insert(0, str(REPO / "src"))
 
 import anthropic  # noqa: E402
 import httpx2  # noqa: E402
+from pydantic import ValidationError  # noqa: E402
 
 import sims_bot  # noqa: E402
 from simsbot import lumi  # noqa: E402
+from simsbot.action_lead import ActionLead  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
-from simsbot.lumi import LumiPlayer, LumiTurn  # noqa: E402
+from simsbot.lumi import LumiPick, LumiPlayer, LumiTurn  # noqa: E402
+from simsbot.window_lead import WindowLead  # noqa: E402
+
+class LogRecords(logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.lines = []
+
+    def emit(self, record):
+        self.lines.append((record.levelno, record.getMessage()))
+
+
+LOG_RECORDS = LogRecords()
+logging.getLogger("sims-bot").addHandler(LOG_RECORDS)
+logging.getLogger("sims-bot").propagate = False
 
 ok = True
 
@@ -40,13 +59,22 @@ class FakeMessages:
         self.calls = []
         self.say, self.steps = "Reading, obviously.", [4]
         self.error = None
+        self.stop_reason = "end_turn"
+        self.cache_read, self.cache_write = 1500, 0
+        self.pick = LumiPick(say="Mac and cheese, obviously.", choice=2, text="")
 
     def parse(self, **kwargs):
         self.calls.append(kwargs)
         if self.error is not None:
             raise self.error
-        return SimpleNamespace(parsed_output=LumiTurn(say=self.say, steps=list(self.steps)), stop_reason="end_turn",
-                               usage=SimpleNamespace(input_tokens=2000, output_tokens=30))
+        if kwargs["output_format"] is LumiPick:
+            turn = None if self.stop_reason == "refusal" else self.pick
+        else:
+            turn = None if self.stop_reason == "refusal" else LumiTurn(say=self.say, steps=list(self.steps))
+        return SimpleNamespace(parsed_output=turn, stop_reason=self.stop_reason,
+                               usage=SimpleNamespace(input_tokens=2000, output_tokens=30,
+                                                     cache_read_input_tokens=self.cache_read,
+                                                     cache_creation_input_tokens=self.cache_write))
 
     @property
     def prompt(self):
@@ -63,7 +91,8 @@ COOK = {"id": "2:21:0", "action": "fridge Cook PieMenu Lunch 1Serving Ingredient
 EXT = {"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}
 CALL = {"id": "12:1", "action": "fire CallFirefighter", "object": "fire", "distance": 2.0}
 OPTIONS = [TV, SNACK, SHOWER, BOOK, TOILET]
-NEEDS = {"hunger": 60, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
+# Glad 45: hrana je na spisku (nudi se samo gladnom, lead.FOOD_HUNGER_BELOW).
+NEEDS = {"hunger": 45, "energy": 70, "fun": 50, "social": 0, "hygiene": 80, "bladder": 90}
 WATCHING = ["seating Sit", "tv-watch-comedy"]
 
 
@@ -91,7 +120,7 @@ def make(log_dir=None):
 
 def wait(brain):
     if brain.player._future is not None:
-        brain.player._future.result(timeout=5)
+        futures.wait([brain.player._future], timeout=5)  # bez result(): izuzetak ostaje za take()
 
 
 def turn(brain, asked_state, answered_state=None):
@@ -110,48 +139,56 @@ log_dir = Path(tempfile.mkdtemp(prefix="lumi-turns-"))
 
 print("\n== slobodan Sim: LUMI kaze, pa zada dve radnje ==")
 brain, fake = make(log_dir)
-fake.say, fake.steps = "Right, breakfast, then a shower.", [2, 3]
+fake.say, fake.steps = "Right, a shower, then breakfast.", [3, 2]
 (command, want, msgs), (command2, want2, msgs2) = turn(brain, state())
 check("prvo stanje: pita, jos nista ne salje", (command, want, msgs, len(fake.calls)), (None, True, [], 1))
-check("sistemski prompt je LUMI iz persona/sims.md", fake.calls[0]["system"].startswith("You are LUMI, a live AI streamer"), True)
+system = fake.calls[0]["system"]
+check("sistemski prompt je LUMI iz persona/sims.md", system[0]["text"].startswith("You are LUMI, a live AI streamer"), True)
+check("sistem je jedan kesiran blok", (len(system), system[0]["type"], system[0]["cache_control"]), (1, "text", {"type": "ephemeral"}))
+check("model i razmisljanje", (fake.calls[0]["model"], fake.calls[0]["thinking"], fake.calls[0]["max_tokens"]),
+      ("claude-haiku-5-5", {"type": "disabled"}, 300))
 check("format odgovora", fake.calls[0]["output_format"].__name__, "LumiTurn")
 check("zasto je na potezu", "Why you are up: Andrew is free: nothing running, nothing queued." in fake.prompt, True)
 check("recenica pa radnje, u ispisu tim redom", msgs2, [
-    'LUMI: "Breakfast, then a shower."',
-    "  -> 1. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01)",
-    "  -> 2. shower TakeShower (ShowerSC1x1 01)"])
+    'LUMI: "A shower, then breakfast."',
+    "  -> 1. shower TakeShower (ShowerSC1x1 01)",
+    "  -> 2. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01)"])
 check("dve radnje redom, bez prekidanja (bio je slobodan)", [(a["id"], a["interrupt"]) for a in command2["actions"]],
-      [("2:20:0", False), ("3:30", False)])
+      [("3:30", False), ("2:20:0", False)])
 check("razlog uz prvu je njena recenica", [a["reason"] for a in command2["actions"]],
-      ["LUMI: Breakfast, then a shower.", "LUMI: sledeci korak"])
-check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], command2["action"]["id"]), (1, "2:20:0"))
+      ["LUMI: A shower, then breakfast.", "LUMI: sledeci korak"])
+check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], command2["action"]["id"]), (1, "3:30"))
 entry = json.loads(next(log_dir.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
 check("potez u logu", (entry["kind"], entry["say"], entry["steps"], len(entry["did"]), entry["tokens"]),
-      ("free", "Breakfast, then a shower.", [2, 3], 2, [2000, 30]))
+      ("free", "A shower, then breakfast.", [3, 2], 2, [2000, 30, 1500, 0]))
 
 print("\n== potvrda igre i sledeci potez ==")
 later(5)
 confirmed = state(doing=["generic consume food"], last_batch={"batch": 1, "results": [
-    {"ok": True, "result": "ok"}, {"ok": False, "result": "igra ne dozvoljava: no water"}]})
+    {"ok": False, "result": "igra ne dozvoljava: no water"}, {"ok": True, "result": "ok"}]})
 _, _, msgs = brain.decide(confirmed)
 check("jedna krenula, jednu je igra odbila", msgs, [
-    "  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01): krenulo",
-    "  -> shower TakeShower (ShowerSC1x1 01): igra odbila (no water)"])
+    "  -> shower TakeShower (ShowerSC1x1 01): igra odbila (no water)",
+    "  -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01): krenulo"])
 check("dok jede, LUMI se ne pita", len(fake.calls), 1)
 later(15)
 fake.say, fake.steps = "Fine. Books.", [4]
 turn(brain, state())
 check("u sledecem pitanju: sta se desilo", 'What just happened:\n- "shower TakeShower (ShowerSC1x1 01)" did not start - the game refused: no water'
       in fake.prompt, True)
-check("i njen prosli potez", '- 14:05 "Breakfast, then a shower." -> fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01); '
-      'shower TakeShower (ShowerSC1x1 01)' in fake.prompt, True)
+check("i njen prosli potez", '- 14:05 "A shower, then breakfast." -> shower TakeShower (ShowerSC1x1 01); '
+      'fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01)' in fake.prompt, True)
 check("dogadjaj se ne ponavlja u pitanju posle toga", brain.happened, [])
 
 print("\n== brojevi iz njenog odgovora ==")
 brain, fake = make()
-fake.steps = [99, 2, 2, 1, 3, 4]
+fake.steps = [99, 3, 3, 1, 2, 4]
 _, (command, _, _) = turn(brain, state())
-check("nepostojeci i ponovljeni se preskacu, najvise tri", [a["id"] for a in command["actions"]], ["2:20:0", "1:10", "3:30"])
+check("nepostojeci i ponovljeni se preskacu, najvise tri", [a["id"] for a in command["actions"]], ["3:30", "1:10", "2:20:0"])
+brain, fake = make()
+fake.say, fake.steps = "Cereal, then mail, then bills.", [2, 1, 3]
+_, (command, _, _) = turn(brain, state())
+check("posle jela nista ne ide u isti red (sledeca radnja prekine jelo)", [a["id"] for a in command["actions"]], ["2:20:0"])
 brain, fake = make()
 fake.say, fake.steps = "", [1]
 _, (command, _, msgs) = turn(brain, state())
@@ -327,6 +364,74 @@ check("u sledecem pitanju: bez kuvanja, sa objasnjenjem", ("Cook" in fake.prompt
                                                            "Cooking just failed" in fake.prompt, "- Cooking did not work out" in fake.prompt),
       (False, True, True))
 
+print("\n== kuvanje propalo kod pulta, a LUMI je posle zadala TV (proba u igri 2026-10-26) ==")
+brain, fake = make()
+fake.say, fake.steps = "BLT first, then channel surf.", [6, 1]
+_, (command, _, _) = turn(brain, state(options=OPTIONS + [COOK]))
+check("kuva, a TV ne ide posle kuvanja u isti red", [a["id"] for a in command["actions"]], ["2:21:0"])
+later(3)
+_, _, msgs = brain.decide(state(doing=WATCHING, queue=["mixer TV WatchNewsAndCooking", "fridge CreateTray"], options=None))
+check("sastojci tek na redu: nista", [m for m in msgs if "kuvanje" in m], [])
+later(3)
+_, _, msgs = brain.decide(state(doing=["sim-stand", "carry holdobject"], clock="14:10", options=None,
+                                queue=["counter Ico Transition", "putdownchooser", "reaction SmellBad", "sim-stand"]))
+check("primetila odmah, iako Sim nije besposlen",
+      "  -> kuvanje nije uspelo (Sim je spustio sastojke kod pulta) - neko vreme se ne nudi" in msgs, True)
+later(3)
+brain.decide(state(doing=["tv ChannelSurf", "seating Sit"], clock="14:16", options=None,
+                   last_batch={"batch": 1, "results": [{"ok": True, "result": "ok"}, {"ok": True, "result": "ok"}]}))
+later(12)
+brain.decide(state(options=OPTIONS + [COOK], clock="14:30"))
+wait(brain)
+check("u sledecem pitanju: sta se desilo i gde, a kuvanja nema",
+      ("Cook" in fake.prompt.split("can do right now")[1],
+       "- Cooking did not work out: Andrew took the ingredients to the counter, then put them down and nothing got made." in fake.prompt),
+      (False, True))
+
+print("\n== TV: posle LUMI-inog TV-a 4 sata igre nije na spisku (R2.2e) ==")
+
+
+def offered(prompt):
+    return prompt.split("can do right now")[1] if "can do right now" in prompt else ""
+
+
+brain, fake = make()
+fake.say, fake.steps = "Comedy time.", [1]
+_, (command, _, _) = turn(brain, state(clock="14:05"))
+check("izabrala TV", command["actions"][0]["id"], TV["id"])
+later(3)
+brain.decide(state(doing=WATCHING, clock="14:10", options=None,
+                   last_batch={"batch": 1, "results": [{"ok": True, "result": "ok"}]}))
+later(15)
+fake.say, fake.steps = "", []
+brain.decide(state(clock="15:00"))
+wait(brain)
+check("sat kasnije: TV nije na spisku, ostalo jeste",
+      ("tvSurfaceLOW1x1" in offered(fake.prompt), "bookcaseWallSC1x1x2" in offered(fake.prompt)), (False, True))
+check("LUMI zna zasto", "TV is off the list for now" in fake.prompt, True)
+later(5)
+brain.decide(state(clock="15:01"))   # preuzima njen odgovor (pusta ga)
+later(15)
+brain.decide(state(clock="18:10"))
+wait(brain)
+check("posle 4 sata igre TV je opet na spisku", ("tvSurfaceLOW1x1" in offered(fake.prompt), "TV is off the list" in fake.prompt), (True, False))
+
+brain, fake = make()
+brain.tv_at = 2 * 1440 + 14 * 60          # TV u 14:00, dan 2
+brain.decide(state(clock="15:00", needs={"fun": 10}, options=[TV, SHOWER, TOILET]))
+wait(brain)
+check("zabava kriticna, a druge zabave nema: TV ostaje", "tvSurfaceLOW1x1" in offered(fake.prompt), True)
+brain, fake = make()
+brain.tv_at = 2 * 1440 + 14 * 60
+brain.decide(state(clock="15:00", needs={"fun": 10}, options=[TV, BOOK, SHOWER, TOILET]))
+wait(brain)
+check("zabava kriticna, ali ima knjiga: TV ne", ("tvSurfaceLOW1x1" in offered(fake.prompt), "bookcaseWallSC1x1x2" in offered(fake.prompt)), (False, True))
+brain, fake = make()
+brain.tv_at = 2 * 1440 + 14 * 60
+brain.decide(state(clock="15:00", options=[TV]))
+wait(brain)
+check("samo TV na spisku: ostaje (spisak ne sme da bude prazan)", "tvSurfaceLOW1x1" in offered(fake.prompt), True)
+
 print("\n== greske i granice ==")
 request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
 brain, fake = make()
@@ -379,6 +484,69 @@ wait(brain)
 later(25)
 _, _, _ = brain.decide(state())
 check("odgovor zakasnio (20+ s): baca se", (brain.pending, brain.history), (None, type(brain.history)(maxlen=brain.history.maxlen)))
+print("\n== cena sa kesom ==")
+brain, fake = make()
+fake.cache_read, fake.cache_write = 1500, 0
+turn(brain, state())
+# 2000 * 0.10 + 30 * 0.50 + 1500 * 0.10 * 0.1 = 200 + 15 + 15 = 230 -> $0.000230
+check("2000/30/1500/0", (brain.player.input_tokens, brain.player.output_tokens, brain.player.cache_read_tokens,
+                         brain.player.cache_write_tokens, round(brain.player.cost(), 9)), (2000, 30, 1500, 0, 0.00023))
+brain.player.cache_read_tokens, brain.player.cache_write_tokens = 0, 1000
+# 200 + 15 + 1000 * 0.10 * 1.25 = 340 -> $0.000340
+check("upis u kes kosta 1.25 cene ulaza", round(brain.player.cost(), 9), 0.00034)
+
+print("\n== odbijen odgovor (refusal) ==")
+brain, fake = make()
+fake.stop_reason = "refusal"
+_, (command, _, msgs) = turn(brain, state())
+check("odbijeno: poruka, nista se ne zadaje", (command, "LUMI je odbila ovaj potez (refusal) - nova proba za 30 s." in msgs), (None, True))
+check("nije 'nerazumljiv odgovor'", any("nije razumljiv" in m for m in msgs), False)
+later(10)
+brain.decide(state())
+check("pre 30 s ne pita ponovo", len(fake.calls), 1)
+later(25)
+fake.stop_reason = "end_turn"
+brain.decide(state())
+wait(brain)
+check("posle 30 s pita", len(fake.calls), 2)
+
+print("\n== nerazumljiv ili odbijen odgovor ne zaglavljuje LUMI ==")
+try:
+    LumiTurn.model_validate_json("I can't help with that.")
+except ValidationError as exc:
+    refusal_text_error = exc
+logging.disable(logging.CRITICAL)  # log.exception iz pozadinske niti bi zasuo ispis testa
+for label, error in (("odbijanje sa tekstom / presecen JSON (ValidationError)", refusal_text_error),
+                     ("bilo koji izuzetak", RuntimeError("boom"))):
+    brain, fake = make()
+    fake.error = error
+    first, (command, _, msgs) = turn(brain, state())
+    check(label + ": nema izuzetka, nista se ne zadaje", (command, "nova proba za 30 s" in " ".join(msgs)), (None, True))
+    check(label + ": pitanje je zatvoreno", (brain.asked, brain.player.waiting), (None, False))
+    later(10)
+    brain.decide(state())
+    check(label + ": pre 30 s ne pita", len(fake.calls), 1)
+    fake.error = None
+    later(25)
+    brain.decide(state())
+    wait(brain)
+    check(label + ": posle 30 s pita opet (nije zaglavljena)", len(fake.calls), 2)
+    later(5)
+    _, _, msgs = brain.decide(state())
+    check(label + ": i njen potez ide", brain.pending is not None or any(m.startswith("LUMI:") for m in msgs), True)
+logging.disable(logging.NOTSET)
+
+print("\n== cena prati model ==")
+tokens = (2000, 30, 1500, 1000)
+new_player, old_player = LumiPlayer(None, model="claude-haiku-5-5"), LumiPlayer(None, model="claude-haiku-4-5")
+for player in (new_player, old_player):
+    (player.input_tokens, player.output_tokens, player.cache_read_tokens, player.cache_write_tokens) = tokens
+check("Haiku 4.5 kosta 10x vise od 5.5 za iste tokene", round(old_player.cost() / new_player.cost(), 6), 10.0)
+check("nepoznat model se racuna kao 5.5", LumiPlayer(None, model="neki-novi").model in lumi.PRICES, False)
+unknown = LumiPlayer(None, model="neki-novi")
+(unknown.input_tokens, unknown.output_tokens, unknown.cache_read_tokens, unknown.cache_write_tokens) = tokens
+check("cena nepoznatog modela", unknown.cost(), new_player.cost())
+
 lumi.MAX_CALLS_PER_HOUR, lumi.COST_REPORT_EVERY = 2, 2
 brain, fake = make()
 all_msgs = []
@@ -388,20 +556,79 @@ for _ in range(4):
     brain.pending = None
     later(20)
 check("najvise 2 pitanja na sat", len(fake.calls), 2)
-check("ispis troska", any(m.startswith("LUMI trosak: 2 poteza, 4000 + 60 tokena, ~$0.00") for m in all_msgs), True)
+check("ispis troska (sa kesom)", any(m.startswith("LUMI trosak: 2 poteza, 4000 + 60 tokena (kes: 3000 procitano, 0 upisano), ~$0.00")
+                                       for m in all_msgs), True)
 lumi.MAX_CALLS_PER_HOUR, lumi.COST_REPORT_EVERY = 240, 25
+
+print("\n== prozor igre: poseban poziv, isti kesirani sistem ==")
+window_log = Path(tempfile.mkdtemp(prefix="lumi-window-"))
+brain, fake = make(window_log)
+player = brain.player
+brain.decide(state())  # potez je upravo pitan
+wait(brain)
+check("potez je pitan sad: za potez jos ne, za prozor da", (player.can_ask(NOW[0]), player.can_ask_window(NOW[0])), (False, True))
+player.ask_window("window prompt", [], ["14:05", 2], NOW[0])
+check("dok prozor ceka, drugi prozor ne", player.can_ask_window(NOW[0]), False)
+futures.wait([player._window_future], timeout=5)
+picked = player.take_window(NOW[0] + 2, [])
+call = fake.calls[-1]
+check("format i duzina odgovora", (call["output_format"].__name__, call["max_tokens"], call["thinking"]),
+      ("LumiPick", 150, {"type": "disabled"}))
+check("isti sistemski blok kao potez, sa kesom", (call["system"] == fake.calls[0]["system"], call["system"][0]["cache_control"]),
+      (True, {"type": "ephemeral"}))
+check("poruka je pitanje o prozoru", call["messages"], [{"role": "user", "content": "window prompt"}])
+check("odgovor je LumiPick", (type(picked["turn"]).__name__, picked["turn"].choice, picked["turn"].say),
+      ("LumiPick", 2, "Mac and cheese, obviously."))
+check("tokeni se broje kao i za potez", (player.calls, player.input_tokens, player.cache_read_tokens), (1, 2000, 1500))
+check("pitanje za potez je jos otvoreno, prozor je preuzet", (player.waiting, player.can_ask_window(NOW[0])), (True, True))
+player.log_turn(picked, "window", "Mac and cheese, obviously.", ["Mac and Cheese"], None)
+entry = json.loads(next(window_log.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
+check("u logu je broj kao korak", (entry["kind"], entry["steps"], entry["did"]), ("window", [2], ["Mac and Cheese"]))
+player.ask_window("late", [], None, NOW[0])
+futures.wait([player._window_future], timeout=5)
+check("odgovor za prozor stariji od 10 s se baca", player.take_window(NOW[0] + 11, []), {"failed": "zakasnio"})
+fake.error = anthropic.APIConnectionError(request=httpx2.Request("POST", "https://api.anthropic.com/v1/messages"))
+player.ask_window("down", [], None, NOW[0])
+futures.wait([player._window_future], timeout=5)
+failed = player.take_window(NOW[0], [])
+check("greska mreze: failed + down", (failed.get("down"), "failed" in failed), (True, True))
+check("posle greske prozor ceka pauzu", player.can_ask_window(NOW[0] + 10), False)
+check("pauza prolazi", player.can_ask_window(NOW[0] + 31), True)
 
 print("\n== bot salje modu njen potez ==")
 bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
 bot.brain, fake = make()
-fake.steps = [2, 3]
+fake.steps = [3, 2]
 bot.on_state({"state": state()})
 wait(bot.brain)
 later(5)
 reply = bot.on_state({"state": state()})
 check("odgovor modu: radnje redom + lista se trazi stalno", ([a["id"] for a in reply["actions"]], reply["batch"], reply["want_options"], reply["ok"]),
-      (["2:20:0", "3:30"], 1, True, True))
-check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-4-5): svaki potez je njen - prvo kaze, pa uradi.")
+      (["3:30", "2:20:0"], 1, True, True))
+check("opis mozga", sims_bot.describe_brain(bot.brain), "Igra LUMI (claude-haiku-5-5): svaki potez je njen - prvo kaze, pa uradi.")
+
+print("\n== bot i prozori igre ==")
+rules_reply = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").on_state({"state": state()})
+check("pravila: odgovor kao danas, bez 'windows'", ("windows" in rules_reply, "window_plan" in rules_reply), (False, False))
+check("bot sa pravilima nema WindowLead", sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").windows, None)
+window_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+window_bot.brain, window_fake = make()
+window_bot.windows = WindowLead(window_bot.brain, None, clock=lambda: NOW[0])
+reply = window_bot.on_state({"state": state(options=None)})
+check("LUMI bot: odgovor ima windows", reply.get("windows"), True)
+picker = {"id": 41, "type": "picker", "kind": "UiObjectPicker", "cancel_id": 2, "choices": [], "open_seconds": 0.1,
+          "rows": [{"id": 3, "enabled": True, "sim": "Mila"}, {"id": 4, "enabled": True, "sim": "Zoe"}]}
+wait(window_bot.brain)
+window_fake.calls.clear()
+reply = window_bot.on_state({"state": state(window=picker)})
+if window_bot.brain.player._window_future is not None:  # odgovor je mozda vec preuzet
+    futures.wait([window_bot.brain.player._window_future], timeout=5)
+reply = window_bot.on_state({"state": state(window=picker)})
+check("prozor u stanju: odgovor nosi plan sa LUMI-inim izborom", (reply["windows"], reply.get("window_plan")),
+      (True, {"id": 41, "response": "ok", "picks": [4], "text": None}))
+check("poruke bota o prozoru", [m for m in window_bot._messages if m.startswith(("PROZOR", "LUMI:", "  -> prozor"))],
+      ['PROZOR 41 (picker, UiObjectPicker): "" - 2 izbora', 'LUMI: "Mac and cheese, obviously."', "  -> prozor: Zoe"])
+check("jedan poziv za prozor", [c["output_format"].__name__ for c in window_fake.calls], ["LumiPick"])
 
 print("\n== brzina igre, kao kad igra covek ==")
 check("budan kod kuce: brzina 2", reply["speed"], "SPEED2")
@@ -416,6 +643,201 @@ check("dok LUMI radi, modu se ne salje 'hold'", "hold" in bot.on_state({"state":
 bot.brain.down_since = NOW[0] - 100
 check("LUMI ne odgovara: mod dobija 'hold' sa tekstom obavestenja", bot.on_state({"state": state()}).get("hold"),
       "LUMI is not answering, so the game is paused. It resumes when she is back.")
+
+print("\n== mod kuca dok igra stoji: bez poziva mozga ==")
+decide_calls = []
+real_decide = rules_bot.brain.decide
+rules_bot.brain.decide = lambda s: decide_calls.append(s) or real_decide(s)
+knock = {"state": {"knock": True, "features": ["world", "reload_mod", "knock"], "game_running": True}}
+check("pravila: odgovor na kucanje (mod koji zna za reload_mod dobija i njega: igra stoji, a upravo tada treba)", rules_bot.on_state(knock), {"ok": True, "action": None, "want_options": False, "reload_mod": True})
+check("pravila: decide nije pozvan", decide_calls, [])
+rules_bot.on_state({"state": state()})
+check("obicno stanje i dalje ide u mozak", len(decide_calls), 1)
+lumi_calls = len(window_fake.calls)
+check("LUMI: isti odgovor", window_bot.on_state(knock), {"ok": True, "action": None, "want_options": False, "reload_mod": True})
+check("LUMI ne trosi poziv na kucanje", len(window_fake.calls), lumi_calls)
+
+print("\n== bot i radnje klikom ==")
+
+
+class FakeActionHands:
+    """Ruke koje samo pamte posao za radnju (nista se ne pomera)."""
+
+    def __init__(self):
+        self.jobs = []
+
+    def start(self, job):
+        pass
+
+    def start_click(self, job, events, done):
+        self.jobs.append(job)
+
+
+def hands_batch(batch, status="waiting"):
+    return {"batch": batch, "current": 0, "items": [
+        {"index": 0, "id": "2:20:0", "label": "Cereal", "status": status, "step": None, "attempt": 0, "why": None,
+         "interaction": None, "target": {"id": 101, "type": "object_fridge", "name": "Fridge", "level": 0}}]}
+
+
+def action_bot_with(steps, **needs):
+    new = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+    new.brain, new_fake = make()
+    new_fake.steps = steps
+    new.windows = WindowLead(new.brain, None, clock=lambda: NOW[0])
+    new.actions = ActionLead(FakeActionHands(), clock=lambda: NOW[0])
+    new.on_state({"state": state(**needs)})
+    wait(new.brain)
+    later(5)
+    return new
+
+
+action_bot = action_bot_with([2])
+reply = action_bot.on_state({"state": state(), "mod_version": "0.9", "seq": 1})
+check("odgovor sa radnjama nosi hands i rok od 15 s", (reply["hands"], reply["hands_max_seconds"], [a["id"] for a in reply["actions"]]),
+      (True, 15.0, ["2:20:0"]))
+check("grupa ima broj, a 'action' za stariji mod ostaje", (reply["batch"], reply["action"]["id"]), (1, "2:20:0"))
+check("jos nema posla za ruke (mod nije javio hands_batch)", action_bot.actions.hands.jobs, [])
+reply = action_bot.on_state({"state": state(hands_batch=hands_batch(1)), "mod_version": "0.9", "seq": 2})
+check("mod javio radnju: ruke dobijaju posao", [(j.batch, j.index, j.label) for j in action_bot.actions.hands.jobs], [(1, 0, "Cereal")])
+check("odgovor modu nosi hands_job i pie_seen", (reply["hands_job"]["do"], reply["pie_seen"]), ("wait", 0))
+check("prozori i dalje rade", reply["windows"], True)
+later(2)
+reply = action_bot.on_state({"state": state(last_batch={"batch": 1, "results": [
+    {"id": "2:20:0", "label": "Cereal", "ok": True, "result": "u redu od igraca", "by": "hands"}]}), "mod_version": "0.9", "seq": 3})
+check("kraj grupe: poruke u ispisu bota", [m for m in action_bot._messages if m.startswith(("  -> Cereal", "Radnje"))],
+      ["  -> Cereal: rukama", "Radnje: 1 rukama, 0 mod"])
+check("posle kraja nema naloga", "hands_job" in reply, False)
+
+hunger_bot = action_bot_with([1], needs={"hunger": 5})
+reply = hunger_bot.on_state({"state": state(needs={"hunger": 5})})
+check("opasnost (glad ispod 10): rok ruku 8 s", (reply["hands"], reply["hands_max_seconds"]), (True, 8.0))
+
+fire_bot = action_bot_with([1], fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])
+reply = fire_bot.on_state({"state": state(fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])})
+check("pozar: radnja bez ruku (mod ubacuje odmah)", ("actions" in reply, "hands" in reply), (True, False))
+
+rules_hands = FakeActionHands()
+rules_with_hands = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules", hands=rules_hands)
+rules_reply = rules_with_hands.on_state({"state": state()})
+check("--brain rules: nema ActionLead ni hands u odgovoru", (rules_with_hands.actions, "hands" in rules_reply), (None, False))
+no_hands_bot = action_bot_with([2])
+no_hands_bot.actions = None
+check("bez ruku (--no-hands): odgovor kao pre ruku", "hands" in no_hands_bot.on_state({"state": state()}), False)
+knock_reply = action_bot.on_state({"state": {"knock": True, "features": ["world", "reload_mod", "knock"], "game_running": True}})
+check("kucanje se i dalje odbija pre svega (bez radnji i ruku)", knock_reply, {"ok": True, "action": None, "want_options": False, "reload_mod": True})
+plain_knock = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules").on_state({"state": {"knock": True, "game_running": True}})
+check("kucanje starog moda (bez feature-a): kao pre", plain_knock, {"ok": True, "action": None, "want_options": False})
+
+print("\n== lako stanje dok ruke rade ==")
+light_bot = action_bot_with([2])
+light_bot.on_state({"state": state(), "mod_version": "0.9", "seq": 1})   # LUMI-ina grupa 1
+light_bot._latest = None
+decided = []
+real_light_decide = light_bot.brain.decide
+light_bot.brain.decide = lambda s: decided.append(s) or real_light_decide(s)
+light_state = {"light": True, "game_running": True, "name": "Lumi Lovelace", "time": ["10:00", 1], "speed": "SPEED3",
+               "errors": [], "features": ["world", "reload_mod", "knock", "hands_actions"], "hands_batch": hands_batch(1)}
+reply = light_bot.on_state({"state": light_state, "mod_version": "0.9", "seq": 2})
+check("lako stanje: ruke ipak dobijaju posao", [(j.batch, j.index, j.label) for j in light_bot.actions.hands.jobs], [(1, 0, "Cereal")])
+check("lako stanje: nalog ide modu", reply["hands_job"]["do"], "wait")
+check("lako stanje: brzina se ne dira (nema sta Sim radi, pa bi bila pogresna)", "speed" in reply, False)
+check("lako stanje: LUMI-in tok ga ne vidi", decided, [])
+check("lako stanje: lista radnji se trazi kao posle poslednjeg celog stanja", reply["want_options"], True)
+check("lako stanje ne ide u ispis stanja (nema 'radi: nista' na 0.5 s)", light_bot._latest, None)
+light_bot.on_state({"state": state(), "mod_version": "0.9", "seq": 3})
+check("celo stanje i dalje ide u ispis i u mozak", (light_bot._latest is not None, len(decided)), (True, 1))
+
+print("\n== greska u ruci ne baca LUMI-in potez ==")
+broken_bot = action_bot_with([2])
+
+
+def explode(*args, **kwargs):
+    raise RuntimeError("ruke su se pokvarile")
+
+
+broken_bot.actions.on_state = explode
+broken_bot.windows.on_state = explode
+reply = broken_bot.on_state({"state": state()})
+check("ActionLead i WindowLead bacaju: odgovor sa radnjama ipak ide", ([a["id"] for a in reply["actions"]], reply["ok"], "hands_job" in reply),
+      (["2:20:0"], True, False))
+check("greska je u logu", sum(1 for level, text in LOG_RECORDS.lines if level == logging.ERROR), 2)
+
+print("\n== brojevi grupa posle restarta bota ==")
+saved_key = os.environ.get("ANTHROPIC_API_KEY")
+os.environ["ANTHROPIC_API_KEY"] = "test-key-nikad-se-ne-koristi"
+try:
+    session_brain = sims_bot.make_brain("lumi", Path(tempfile.mkdtemp(prefix="simsbot-turns-")))
+finally:
+    if saved_key is None:
+        del os.environ["ANTHROPIC_API_KEY"]
+    else:
+        os.environ["ANTHROPIC_API_KEY"] = saved_key
+check("LUMI mozak: grupe ne krecu od 0 (stari last_batch ne zavrsava novu grupu)", session_brain.batch >= 1000 and session_brain.batch % 1000 == 0, True)
+
+print("\n== osvezavanje moda (reload_mod) ==")
+reload_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+clock_now = [100.0]
+reload_bot.clock = lambda: clock_now[0]
+check("mod bez 'reload_mod' u features: nikad", "reload_mod" in reload_bot.on_state({"state": state()}), False)
+clock_now[0] += 30
+featured = state(features=["world", "reload_mod"])
+check("prvo stanje sa feature-om: reload_mod", reload_bot.on_state({"state": featured}).get("reload_mod"), True)
+clock_now[0] += 4
+check("4 s posle: i dalje", reload_bot.on_state({"state": featured}).get("reload_mod"), True)
+clock_now[0] += 2
+check("6 s posle: vise ne (nema kucanja lumi.reload)", "reload_mod" in reload_bot.on_state({"state": featured}), False)
+check("LUMI bot takodje trazi osvezavanje, a samo uz feature",
+      ("reload_mod" in action_bot_with([2]).on_state({"state": state()}), action_bot_with([2]).on_state({"state": featured}).get("reload_mod")),
+      (False, True))
+
+print("\n== na pocetku LUMI ceka da ruke krenu (igrac pusti mis) ==")
+
+
+class StartingHands(FakeActionHands):
+    """Ruke koje na pocetku cekaju miran mis dok test ne kaze da su krenule."""
+
+    def __init__(self):
+        super().__init__()
+        self.ready = False
+
+    def started(self):
+        return self.ready
+
+
+def waiting_bot(hands):
+    new = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-turns-")), "rules")
+    new.brain, new_fake = make()
+    new_fake.steps = [2]
+    new.clock = lambda: NOW[0]
+    new.windows = WindowLead(new.brain, None, clock=lambda: NOW[0])
+    new.actions = ActionLead(hands, clock=lambda: NOW[0])
+    return new, new_fake
+
+
+start_hands = StartingHands()
+start_bot, start_fake = waiting_bot(start_hands)
+asked = len(start_fake.calls)
+reply = start_bot.on_state({"state": state()})
+later(5)
+reply = start_bot.on_state({"state": state()})
+check("ruke cekaju: LUMI se ne pita i nema radnji", (len(start_fake.calls) - asked, "actions" in reply, reply["ok"]), (0, False, True))
+start_hands.ready = True
+start_bot.on_state({"state": state()})
+wait(start_bot.brain)
+later(5)
+reply = start_bot.on_state({"state": state()})
+check("ruke krenule: LUMI igra", [a["id"] for a in reply.get("actions") or []], ["2:20:0"])
+start_hands.ready = False   # igrac kasnije pomeri mis: bot vise ne ceka (radnje preuzima mod, kao do sada)
+check("posle prvog polaska bot vise ne ceka ruke", start_bot._hands_started(), True)
+
+late_hands = StartingHands()
+late_bot, late_fake = waiting_bot(late_hands)
+asked = len(late_fake.calls)
+late_bot.on_state({"state": state()})
+later(sims_bot.START_WAIT_MAX_SECONDS + 1)
+late_bot.on_state({"state": state()})
+wait(late_bot.brain)
+check("ruke ne krenu ni posle 60 s: LUMI ipak krece (mod ubacuje)", (late_bot._started, len(late_fake.calls) - asked >= 1), (True, True))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
