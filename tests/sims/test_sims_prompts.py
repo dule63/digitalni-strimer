@@ -56,6 +56,8 @@ brain = Brain(api_key="test")  # klijent se ne koristi: zovu se samo funkcije ko
 
 golden("chat_reply.txt", brain._build_prompt("mile", "lumi jel ti se svidja igra?", CONTEXT))
 golden("chat_reply_empty.txt", brain._build_prompt("mile", "lumi jel ti se svidja igra?", []))
+golden("chat_reply_game.txt", brain._build_prompt("mile", "sta kuvas?", CONTEXT,
+       game="In The Sims 4 you play Andrew Ivanov. Right now: Cook Mac and Cheese. Mood: Happy (1/3)."))
 golden("chat_idle.txt", brain._build_idle_prompt("ask chat a question", CONTEXT, 95.4))
 golden("chat_event.txt", brain._build_event_prompt("new follower: kuma", CONTEXT))
 
@@ -88,6 +90,9 @@ golden("sims_turn_full.txt", build_turn_prompt(
     why="Andrew is free: nothing running, nothing queued. Decide what happens next.",
     notes=["Social is empty.", "School starts in 1 h 35 min (16:00)."],
     happened=["Mila came home.", "The phone rang."]))
+golden("sims_turn_chat.txt", build_turn_prompt(
+    FULL_STATE, FULL_OPTIONS, FULL_HISTORY, strings=None, chat=["mile: cook something!", "ana: lumi hi"]))
+check("bez chata pise da je tih", "Chat is quiet right now." in build_turn_prompt(FULL_STATE, FULL_OPTIONS, FULL_HISTORY), True)
 golden("sims_turn_minimal.txt", build_turn_prompt({"name": "Andrew Lewandowski"}, [], [], strings=None))
 
 # ---------------------------------------------------------------- prozori igre

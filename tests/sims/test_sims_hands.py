@@ -255,6 +255,20 @@ except HandsStopped as exc:
     stopped = str(exc)
 check("posle zavrsenog posla skok odmah posle klika ne vazi", stopped, "igrac je pomerio mis")
 
+print("\n== prekidac korisnika: ruke staju dok je ukljucen ==")
+hands = Hands(FakeBackend(Clock()), random.Random(3))
+check("bez prekidaca ruke smeju", hands.ready(), None)
+hands.operator_hold = True
+check("prekidac zaustavlja ruke", hands.ready(), "zaustavio korisnik")
+try:
+    hands.move_to(1500, 900)
+    stopped = None
+except HandsStopped as exc:
+    stopped = str(exc)
+check("pokret za vreme prekidaca staje", stopped, "zaustavio korisnik")
+hands.operator_hold = False
+check("posle prekidaca ruke opet smeju", hands.ready(), None)
+
 print("\n== pauza igraca: staje, nastavlja posle 10 s mira ==")
 clock = Clock()
 backend = FakeBackend(clock)

@@ -19,7 +19,7 @@ from config import LOG_DIR, REPO_ROOT
 
 from . import screen, windows
 from .idle import Idler, SimFollow
-from .input import PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend
+from .input import OPERATOR_STOP, PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend
 from .pie import (ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, TWO_TRIES_MIN_SECONDS, ClickMemory, Failure,
                   PieHands, wait_still)
 from .windows import HandsWorker, Outcome, Task, WindowHands
@@ -491,6 +491,9 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
         return outcome
     except HandsStopped as exc:
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "stale ruke")) for t in tries]
+        if str(exc) == OPERATOR_STOP:
+            # Prekidac korisnika: igra stoji, pa mod ne sme da ubaci radnju (giveup); posle nastavka je ruke rade ponovo.
+            return Outcome(False, OPERATOR_STOP, steps, stopped=True)
         outcome = _give_up(events, job, max(len(tries), 1), str(exc), steps, stopped=True)
         if tries:
             # Da se vidi sta je pomerilo kursor (proba 2026-10-28: "igrac" usred menija za kuvanje).
@@ -558,6 +561,13 @@ class BotHands:
             log.info("Ruke stoje: igrac koristi mis")
         else:
             log.info("Ruke nastavljaju posle %d s mira", PLAYER_QUIET_SECONDS)
+
+    def hold(self, on: bool) -> None:
+        """Prekidac korisnika: True zaustavi ruke (i usred pokreta), False ih pusti dalje."""
+        if on == self.hands.operator_hold:
+            return
+        self.hands.operator_hold = on
+        log.info("Ruke stoje: prekidac korisnika" if on else "Ruke nastavljaju: prekidac korisnika")
 
     def started(self) -> bool:
         """True kad ruke nisu u pauzi igraca (na pocetku: kad se mis smiri, a igra je u prvom planu)."""

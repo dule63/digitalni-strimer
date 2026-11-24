@@ -56,7 +56,7 @@ class FakeMessages:
         self.release.wait(10)
         if self.error is not None:
             raise self.error
-        turn = self.pick if kwargs["output_format"] is LumiPick else LumiTurn(say="Hm.", steps=[])
+        turn = self.pick if kwargs["output_format"] is LumiPick else LumiTurn(steps=[], names=[], say="Hm.")
         return SimpleNamespace(parsed_output=turn, stop_reason="end_turn",
                                usage=SimpleNamespace(input_tokens=900, output_tokens=25,
                                                      cache_read_input_tokens=1500, cache_creation_input_tokens=0))

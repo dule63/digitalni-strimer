@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,27 @@ log = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 150  # namerno malo: odgovori se izgovaraju naglas, kratki su
+# Ovim odgovorom LUMI preskace poruku koja joj se ne svidja (chat_reply.v2): nista se ne izgovara.
+SKIP_WORD = "SKIP"
+NO_GAME = "You are not playing a game right now."
+_SKIP_RE = re.compile(r"\W*(skip)\b(.*)", re.I | re.S)
+
+
+def is_skip(text: str) -> bool:
+    """Da li je odgovor preskakanje (nista se ne izgovara).
+
+    Odgovor pocinje recju SKIP (posle znakova kao ** ` " ( ), pa: velikim slovima i bilo sta iza
+    ('SKIP boring', 'SKIP\\n\\nThis repeats.'), ili bilo kako napisano bez reci iza ('skip.', 'Skip!')
+    ili sa razlogom posle crte, dvotacke, zareza, tacke-zareza ili zagrade ('skip - boring').
+    'Skip school? Never.' i 'Skipping rope...' su obicne recenice.
+    """
+    match = _SKIP_RE.match(text or "")
+    if match is None:
+        return False
+    word, rest = match.group(1), match.group(2).strip()
+    if word.isupper():
+        return True
+    return not re.search(r"\w", rest) or rest[:1] in ("-", ",", ":", ";", "(", "–", "—")
 
 
 class Brain:
@@ -41,8 +63,9 @@ class Brain:
             lines.append(f"{msg.user}: {msg.text}")
         return "\n".join(lines)
 
-    def _build_prompt(self, target_user: str, target_text: str, context) -> str:
-        return render("chat_reply", history=self._history(context), user=target_user, text=target_text)
+    def _build_prompt(self, target_user: str, target_text: str, context, game: str = "") -> str:
+        on_screen = f"On screen right now: {game}" if game else NO_GAME
+        return render("chat_reply", game=on_screen, history=self._history(context), user=target_user, text=target_text)
 
     def _build_idle_prompt(self, move: str, context, quiet_seconds: float) -> str:
         return render("chat_idle", history=self._history(context), seconds=int(quiet_seconds), move=move)
@@ -50,9 +73,12 @@ class Brain:
     def _build_event_prompt(self, description: str, context) -> str:
         return render("chat_event", history=self._history(context), description=description)
 
-    async def respond(self, target_user: str, target_text: str, context) -> str | None:
-        """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti."""
-        return await self._complete("reply", self._build_prompt(target_user, target_text, context))
+    async def respond(self, target_user: str, target_text: str, context, game: str = "") -> str | None:
+        """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti (i kad LUMI kaze SKIP).
+
+        game: kratak opis onoga sto je sad na ekranu (simsbot/notes.py), prazno kad LUMI ne igra.
+        """
+        return await self._complete("reply", self._build_prompt(target_user, target_text, context, game))
 
     async def idle(self, move: str, context, quiet_seconds: float) -> str | None:
         """LUMI sama zapocinje nesto dok chat cuti."""
@@ -99,6 +125,9 @@ class Brain:
             return None
 
         text = "".join(b.text for b in response.content if b.type == "text")
+        if is_skip(text):
+            self._log_call(kind + "-skip", response.usage, ms, 0)
+            return None
         text = safety.clean_for_speech(text)
         self._log_call(kind, response.usage, ms, len(text))
 

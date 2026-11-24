@@ -25,6 +25,7 @@ from simsbot.hands import jobs as jobs_module  # noqa: E402
 from simsbot.hands import pie  # noqa: E402
 from simsbot.hands.input import KEYS, Hands  # noqa: E402
 from simsbot.hands.jobs import ClickJob, ModEvents, run_click_job  # noqa: E402
+from simsbot.hands.input import OPERATOR_STOP  # noqa: E402
 from simsbot.hands.windows import Outcome  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPlayer, LumiTurn  # noqa: E402
@@ -71,6 +72,7 @@ def make_env(name, objs=None, labels=("Have a Quick Meal: Cereal (fridge)",), ta
     backend = WorldBackend(clock, world)
     ENVS.append(backend)
     hands = Hands(backend, random.Random(seed))
+    backend.hands = hands
     events = ModEvents()
     commands = []
     original = events.command
@@ -264,6 +266,13 @@ check("slika i trag: sta je pomerilo kursor (gde smo ga ostavili, gde je bio)",
       (saved, json.loads(next(env.out.glob("*.json")).read_text(encoding="utf-8"))["tries"][-1]["jump"] is not None
        if saved else None), ([".json", ".png"], True))
 check("nalog giveup ostaje modu", env.events.reply_fields()["hands_job"]["do"], "giveup")
+
+env = make_env("operator")
+env.backend.operator_at = 40   # posle 40 pomeraja korisnik pritisne Ctrl+Alt+P
+outcome = run(env)
+check("prekidac korisnika: ruke stanu, stale", (outcome.ok, outcome.stopped, outcome.why), (False, True, OPERATOR_STOP))
+check("prekidac korisnika: bez giveup naloga (mod ne sme da ubaci radnju dok igra stoji)",
+      [c for c in env.commands if c[1] == "giveup"], [])
 
 env = make_env("late", wrong_object_world(), hover=False)
 close_menu = env.pie.close
@@ -775,6 +784,17 @@ lead.on_state({"hands_batch": hb(batch=6)}, [])
 check("grupa koje mod nema 20 s se zaboravlja", hands.jobs, [])
 
 hands = FakeHands()
+lead = lead_with(hands)
+lead.mark(dict(ACTIONS, batch=9), {}, False, False)
+lead.on_state({"hands_batch": hb(batch=9)}, [])
+hands.dones[0](Outcome(False, OPERATOR_STOP, stopped=True))
+lead.on_state({"hands_batch": hb(batch=9)}, [])
+check("posle prekidaca ista radnja ponovo ide rukama", (len(hands.jobs), hands.jobs[-1].index), (2, 0))
+hands.dones[1](Outcome(False, "igrac koristi mis", stopped=True))
+lead.on_state({"hands_batch": hb(batch=9)}, [])
+check("druga stala ruka (igrac): bez novog posla, kao do sada", len(hands.jobs), 2)
+
+hands = FakeHands()
 hands.fail = RuntimeError("nema ruku")
 lead = lead_with(hands)
 lead.mark(dict(ACTIONS, batch=8), {}, False, False)
@@ -802,7 +822,7 @@ class FakeMessages:
         self.say, self.steps = "Cereal.", [1]
 
     def parse(self, **kwargs):
-        return SimpleNamespace(parsed_output=LumiTurn(say=self.say, steps=list(self.steps)), stop_reason="end_turn",
+        return SimpleNamespace(parsed_output=LumiTurn(steps=list(self.steps), names=[], say=self.say), stop_reason="end_turn",
                                usage=SimpleNamespace(input_tokens=100, output_tokens=10, cache_read_input_tokens=0,
                                                      cache_creation_input_tokens=0))
 

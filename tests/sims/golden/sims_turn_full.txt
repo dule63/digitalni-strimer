@@ -18,6 +18,8 @@ Your recent turns, oldest first:
 - 13:40 "Ajde da vidimo sta ima u frizideru." -> Grab a snack (Fridge)
 - 13:55 (said nothing) -> left them to it
 
+Chat is quiet right now.
+
 Why you are up: Andrew is free: nothing running, nothing queued. Decide what happens next.
 Keep in mind:
 - Social is empty.
@@ -28,4 +30,5 @@ What Andrew can do right now (nearest first):
 2. Grab a snack (Fridge, 4.8 m)
 3. Take a shower (Shower)
 
-Say your line, then give the steps.
+Pick the steps first and copy each one's name from the list, then say your line about the first one.
+Do not start your line the way your recent lines started, and do not reuse their phrases or jokes.

@@ -174,14 +174,37 @@ for piece in ("Your Sim: Andrew Lewandowski.", "Schedule: School 08:00-15:00, st
               'Why you are up: Andrew just started "Watch News (TV)" on their own.',
               "Keep in mind:\n- Hunger is low (20).",
               "2. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01, 4.8 m)",
-              "Say your line, then give the steps."):
+              "Pick the steps first and copy each one's name from the list"):
     check("u pitanju: " + piece[:44].replace("\n", " "), piece in prompt, True)
 check("pasivni deo radnje nije 'red'", "Still queued" in prompt, False)
 wake = build_turn_prompt(state(doing=["bed sleep"]), lead.wake_options(), [], None, "why")
 check("budjenje kao jedina stavka", "1. Wake up now" in wake, True)
 check("bez liste: samo reakcija", "There is no list this time: you can only react (no steps)." in build_turn_prompt(state(), [], [], None, "why"), True)
-turn = LumiTurn(say="Okay, breakfast.", steps=[2, 3])
-check("format poteza", (turn.say, turn.steps, sorted(LumiTurn.model_json_schema()["required"])), ("Okay, breakfast.", [2, 3], ["say", "steps"]))
+turn = LumiTurn(steps=[2, 3], names=["a", "b"], say="Okay, breakfast.")
+check("format poteza", (turn.say, turn.steps, sorted(LumiTurn.model_json_schema()["required"])),
+      ("Okay, breakfast.", [2, 3], ["names", "say", "steps"]))
+check("prvo koraci i imena, pa recenica (proba 24.11: rekla WC, zadala tus)", list(LumiTurn.model_fields), ["steps", "names", "say"])
+
+print("\n== broj iz liste se proverava imenom ==")
+from simsbot.lead import resolve_steps  # noqa: E402
+LABELS = ["Watch TV (TV)", "Grab a Snack (Fridge)", "Take Shower (Shower Stall)"]
+check("ime i broj se slazu", resolve_steps([3], ["Take Shower (Shower Stall)"], LABELS), ([3], [], True))
+check("bez imena: brojevi kao do sada (bez ponavljanja, u opsegu)", resolve_steps([2, 2, 9], [], LABELS), ([2], [], True))
+fixed = resolve_steps([1], ["Take Shower (Shower Stall)"], LABELS)
+check("pogresan broj, tacno ime: ide po imenu", (fixed[0], len(fixed[1]), fixed[2]), ([3], 1, True))
+check("ime prepisano sa razdaljinom iz liste", resolve_steps([3], ["Take Shower (Shower Stall, 1.7 m)"], LABELS)[0], [3])
+check("velika/mala slova i razmaci ne smetaju", resolve_steps([1], ["take shower  (shower stall)"], LABELS)[0], [3])
+check("samo radnja bez predmeta, jedina takva", resolve_steps([1], ["Take Shower"], LABELS)[0], [3])
+gone = resolve_steps([1], ["Fly to the Moon (Rocket)"], LABELS)
+check("imena nema u listi: korak se baca, recenica ne odgovara", (gone[0], len(gone[1]), gone[2]), ([], 1, False))
+check("drugi korak bez para: prvi ostaje, recenica odgovara",
+      resolve_steps([3, 1], ["Take Shower (Shower Stall)", "Fly (Rocket)"], LABELS), ([3], resolve_steps([3, 1], ["Take Shower (Shower Stall)", "Fly (Rocket)"], LABELS)[1], True))
+check("vise imena nego brojeva: visak se ne gleda", resolve_steps([3], ["Take Shower (Shower Stall)", "Watch TV (TV)"], LABELS)[0], [3])
+check("manje imena: broj bez imena ostaje", resolve_steps([3, 1], ["Take Shower (Shower Stall)"], LABELS)[0], [3, 1])
+check("dve iste stavke: broj na jednu od njih ostaje",
+      resolve_steps([3], ["Cook (Fridge)"], ["Watch TV (TV)", "Cook (Fridge)", "Cook (Fridge)"])[0], [3])
+check("dve iste stavke, pogresan broj: prva (najbliza)",
+      resolve_steps([1], ["Cook (Fridge)"], ["Watch TV (TV)", "Cook (Fridge)", "Cook (Fridge)"])[0], [2])
 
 print("\n== cistiji spisak ==")
 
@@ -410,7 +433,7 @@ print("\n== posle svakog jela tanjir u sudoperu, i nista posle tanjira u istom r
 
 def answer(brain, moment, steps):
     """LUMI-in odgovor na potez (bez API-ja)."""
-    result = {"turn": LumiTurn(say="Okay.", steps=steps), "shown": moment.shown}
+    result = {"turn": LumiTurn(steps=steps, names=[], say="Okay."), "shown": moment.shown}
     return brain._apply({"moment": moment, "happened": []}, result, state(options=brain.options),
                         ["sim-stand"], [], 1000.0, [])
 

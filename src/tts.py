@@ -14,11 +14,14 @@ import sounddevice as sd
 log = logging.getLogger(__name__)
 
 API_URL = "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/stream"
-MODEL_ID = "eleven_flash_v2_5"
+MODEL_ID = "eleven_flash_v2_5"   # podrazumevani model; VOICE_MODEL u .env ga menja
 # Simli avatar trazi PCM16, 16 kHz, mono - isti zvuk ide i u zvucnike i u avatar.
 SAMPLE_RATE = 16000
 BYTES_PER_SECOND = SAMPLE_RATE * 2  # PCM16 mono: 2 bajta po uzorku
 OUTPUT_FORMAT = f"pcm_{SAMPLE_RATE}"
+# Brzina govora (ElevenLabs dozvoljava 0.7-1.2); na probi 24.11. 1.0 i 0.9 brzo, 0.7 sporo, 0.8 taman.
+DEFAULT_SPEED = 0.8
+DEFAULT_STABILITY = 0.5
 
 
 class VoiceError(Exception):
@@ -26,9 +29,13 @@ class VoiceError(Exception):
 
 
 class Voice:
-    def __init__(self, api_key: str, voice_id: str) -> None:
+    def __init__(self, api_key: str, voice_id: str, speed: float = DEFAULT_SPEED, model: str = MODEL_ID,
+                 stability: float = DEFAULT_STABILITY) -> None:
         self.api_key = api_key
         self.voice_id = voice_id
+        self.speed = speed
+        self.model = model
+        self.stability = stability
         self.client = httpx.AsyncClient(timeout=20)
         self.characters_sent = 0
         self.calls = 0
@@ -45,11 +52,11 @@ class Voice:
                 },
                 json={
                     "text": text,
-                    "model_id": MODEL_ID,
+                    "model_id": self.model,
                     "voice_settings": {
-                        "stability": 0.5,
+                        "stability": self.stability,
                         "similarity_boost": 0.75,
-                        "speed": 1.0,
+                        "speed": self.speed,
                     },
                 },
             )

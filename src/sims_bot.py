@@ -10,7 +10,12 @@ simsbot/hands/); mod zna njen plan i sam preda izbor ako ruke zakasne ili zakazu
 --no-hands: LUMI i dalje bira, ali mod predaje izbor bez kursora.
 
 Pokretanje (iz foldera projekta, pre ili posle igre - svejedno):
-    .venv\\Scripts\\python.exe src\\sims_bot.py
+    .venv\\Scripts\\python.exe src\\sims_bot.py                       # samo igra, LUMI se ne cuje
+    .venv\\Scripts\\python.exe src\\sims_bot.py --stream              # strim: Twitch chat, glas, avatar (.env)
+    .venv\\Scripts\\python.exe src\\sims_bot.py --fake-chat tests\\sample-chat.jsonl   # proba: chat iz fajla
+
+Na strimu (--stream / --fake-chat) jedna LUMI igra i govori (stage.py): chat ima prednost, recenice
+iz igre idu istim glasom. Prekidac: Ctrl+Alt+P zaustavi ruke i pauzira igru, Ctrl+Alt+R pusti dalje.
 
 Ne radi zajedno sa scripts/hands_probe.py: oba slusaju isti port (8770).
 """
@@ -35,6 +40,7 @@ from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
 from simsbot.lumi import MODEL, LumiPlayer
 from simsbot.monitor import StateMonitor
+from simsbot.notes import game_summary
 from simsbot.rules import RuleBrain
 from simsbot.server import StateServer
 from simsbot.strings import GameStrings
@@ -48,6 +54,8 @@ SILENCE_SECONDS = 15.0
 RELOAD_MOD_SECONDS = 5.0
 # Na pocetku LUMI ne odlucuje dok ruke ne krenu (igrac pusti mis, igra u prvom planu); najduze ovoliko.
 START_WAIT_MAX_SECONDS = 60.0
+# Obavestenje u igri dok prekidac korisnika (Ctrl+Alt+P) drzi pauzu.
+OPERATOR_HOLD_TEXT = "Short break - back in a moment."
 
 
 def lumi_plays(kind: str) -> bool:
@@ -78,6 +86,12 @@ class SimsBot:
                  hands=None) -> None:
         """`hands`: bilo sta sa start(job) i start_click(...) - u botu BotHands (pravi kursor), u testovima lazne ruke ili nista."""
         self.brain = make_brain(brain, log_dir, strings)
+        self.hands = hands
+        # Strim (attach_stage): kuda idu LUMI-ine recenice i opis igre; prekidac korisnika.
+        self.stage = None
+        self._stage_loop: asyncio.AbstractEventLoop | None = None
+        self.operator_hold = False
+        self._lumi_down_said = False
         self.windows = WindowLead(self.brain, hands) if isinstance(self.brain, LumiLead) else None
         self.actions = ActionLead(hands) if isinstance(self.brain, LumiLead) and hands is not None else None
         self.clock = time.monotonic
@@ -98,6 +112,12 @@ class SimsBot:
         # LUMI (Claude) razmislja u pozadini, pa njen potez ide u odgovoru na
         # neko od sledecih stanja. Pravila (--brain rules) odgovaraju odmah.
         state = payload.get("state") or {}
+        if self.operator_hold:
+            # Prekidac korisnika: igra stoji (mod je drzi dok odgovor nosi 'hold'), niko nista ne zadaje.
+            reply = {"ok": True, "action": None, "want_options": False, "hold": OPERATOR_HOLD_TEXT}
+            if self.windows is not None:
+                reply["windows"] = True   # prozor koji iskoci ceka LUMI posle pauze (mod mu tada ne gasi rok)
+            return reply
         if state.get("knock"):
             # Mod kuca dok igra stoji: samo potvrda, LUMI ne trosi pozive.
             reply = {"ok": True, "action": None, "want_options": False}
@@ -114,6 +134,8 @@ class SimsBot:
         else:
             result, want_options, messages = self.brain.decide(state)
             self._want_options = want_options
+        if not light:
+            self._tell_stage(state)   # i dok ruke cekaju miran mis: chat mora da zna da LUMI igra
         # Obicne radnje: ruke ih zadaju klikom, mod ih ubacuje tek kad ruke zakazu (ActionLead).
         # Greska u ruci ne sme da baci LUMI-in potez: bez ruku mod sam zadaje radnju / predaje izbor.
         action_reply = {}
@@ -155,6 +177,44 @@ class SimsBot:
         if self._reload_wanted(state):
             reply["reload_mod"] = True  # mod ucita noviju razvojnu kopiju (build.py --install) ako postoji
         return reply
+
+    # ------------------------------------------------------------ strim
+
+    def attach_stage(self, stage, loop: asyncio.AbstractEventLoop) -> None:
+        """LUMI-ine recenice idu u stage.say_game, a chat iz stage.recent_chat u njen potez."""
+        self.stage, self._stage_loop = stage, loop
+        if isinstance(self.brain, LumiLead):
+            self.brain.on_say = lambda say, kind: loop.call_soon_threadsafe(stage.say_game, say, time.monotonic())
+            self.brain.chat_feed = stage.recent_chat
+
+    def set_operator_hold(self, on: bool) -> None:
+        """Prekidac korisnika (nit precica): ruke staju i igra se pauzira, ili obrnuto."""
+        if on == self.operator_hold:
+            return
+        self.operator_hold = on
+        log.info("Prekidac: igra i ruke STOJE (Ctrl+Alt+R za nastavak)." if on else "Prekidac: igra i ruke nastavljaju.")
+        hold = getattr(self.hands, "hold", None)
+        if hold is not None:
+            hold(on)
+        self._to_stage("say_canned", "pause" if on else "resume")
+
+    def _to_stage(self, method: str, *args) -> None:
+        if self.stage is not None and self._stage_loop is not None:
+            self._stage_loop.call_soon_threadsafe(getattr(self.stage, method), *args)
+
+    def _tell_stage(self, state: dict) -> None:
+        """Opis igre za odgovore chatu; jednom 'lumi_down' kad LUMI prestane da odgovara."""
+        if self.stage is None:
+            return
+        try:
+            self._to_stage("set_game", game_summary(state, list(getattr(self.brain, "history", []))))
+            hold = getattr(self.brain, "hold", None)
+            down = bool(hold()) if hold is not None else False
+            if down and not self._lumi_down_said:
+                self._to_stage("say_canned", "lumi_down")
+            self._lumi_down_said = down
+        except Exception:
+            log.exception("Stanje igre nije poslato na strim.")
 
     def _hands_started(self) -> bool:
         """False dok ruke na pocetku cekaju miran mis (BotHands.started); posle prvog True uvek True."""
@@ -215,6 +275,37 @@ class SimsBot:
                 connected = False
 
 
+def start_stream(bot: SimsBot, fake_chat: Path | None):
+    """Stage (jedna LUMI: chat, glas, avatar), chat sa Twitcha ili iz fajla i precice za prekidac."""
+    from config import load_config
+    from simsbot.fake_chat import play_fake_chat
+    from simsbot.hotkeys import PAUSE_HOTKEY, RESUME_HOTKEY, Hotkeys
+    from stage import Stage
+    from twitch_chat import run_chat
+
+    config = load_config()
+    stage = Stage(config)
+    bot.attach_stage(stage, asyncio.get_running_loop())
+    stage.start()
+    chat = play_fake_chat(fake_chat, stage) if fake_chat is not None else run_chat(config, stage)
+    task = asyncio.create_task(chat, name="chat")
+    task.add_done_callback(_chat_ended)
+    if sys.platform == "win32":
+        Hotkeys({PAUSE_HOTKEY: lambda: bot.set_operator_hold(True),
+                 RESUME_HOTKEY: lambda: bot.set_operator_hold(False)}).start()
+    log.info("Strim: %s. Prekidac: Ctrl+Alt+P pauza, Ctrl+Alt+R nastavak.",
+             "lazni chat iz %s" % fake_chat if fake_chat is not None else "Twitch chat")
+    return stage, task
+
+
+def _chat_ended(task: asyncio.Task) -> None:
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:
+        log.error("Chat je prestao da radi (%s) - LUMI i dalje igra, ali ne cita chat.", error)
+
+
 async def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
     parser = argparse.ArgumentParser(description="Sims bot")
@@ -224,7 +315,13 @@ async def main() -> None:
     parser.add_argument("--brain", choices=("lumi", "rules"), default="lumi", help=argparse.SUPPRESS)
     parser.add_argument("--no-hands", action="store_true",
                         help="LUMI bira u prozorima, mod predaje bez kursora")
+    parser.add_argument("--stream", action="store_true",
+                        help="strim: Twitch chat, glas i avatar iz .env - LUMI igra i prica sa chatom")
+    parser.add_argument("--fake-chat", type=Path, metavar="FAJL",
+                        help="kao --stream, ali chat stize iz snimljenog fajla (proba bez Twitcha)")
     args = parser.parse_args()
+    if args.fake_chat is not None:
+        os.environ["TWITCH_MOCK"] = "1"   # Twitch kljucevi tada nisu potrebni
     port = args.port
 
     strings = GameStrings(REPO_ROOT / "cache")
@@ -240,10 +337,21 @@ async def main() -> None:
     if bot.windows is not None:
         log.info("Ruke: ukljucene (prozori i radnje kursorom; mod preuzima posle 2 neuspeha ili 15 s)." if hands is not None
                  else "Ruke: iskljucene (--no-hands) - prozore i radnje bira LUMI, predaje mod.")
+    stage, chat_task = None, None
+    if args.stream or args.fake_chat is not None:
+        stage, chat_task = start_stream(bot, args.fake_chat)
     try:
         await bot.run()
     finally:
         server.stop()
+        if chat_task is not None:
+            chat_task.cancel()
+            await asyncio.gather(chat_task, return_exceptions=True)
+        if stage is not None:
+            summary = stage.summary()
+            if summary:
+                log.info("Potroseno na strimu: %s", summary)
+            await stage.aclose()
 
 
 if __name__ == "__main__":

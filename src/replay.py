@@ -74,7 +74,8 @@ async def main() -> None:
 
     voice = None
     if config.can_speak:
-        voice = Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id)
+        voice = Voice(api_key=config.elevenlabs_key, voice_id=config.elevenlabs_voice_id, speed=config.voice_speed,
+                  model=config.voice_model, stability=config.voice_stability)
         print("(glas ukljucen - ELEVENLABS_API_KEY je postavljen)")
 
     avatar = None

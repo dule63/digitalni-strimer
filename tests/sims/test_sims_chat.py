@@ -83,5 +83,44 @@ check("tokeni: ulaz, izlaz, citanje, upis", rows[0]["tokens"], [1000, 20, 3000, 
 check("model i duzina odgovora", (rows[0]["model"], rows[0]["chars"]), ("claude-haiku-5-5", len("Pa, ti ne pitaj.")))
 check("polja reda", sorted(rows[0]), ["chars", "kind", "model", "ms", "tokens", "ts"])
 
+print("\n== LUMI sme da preskoci poruku (SKIP) i zna sta je u igri ==")
+
+
+class SayThis(FakeMessages):
+    """Claude koji kaze zadati tekst."""
+
+    def __init__(self, text):
+        super().__init__()
+        self.text = text
+
+    async def create(self, **kwargs):
+        response = await super().create(**kwargs)
+        response.content = [SimpleNamespace(type="text", text=self.text)]
+        return response
+
+
+def run_respond(raw, game=""):
+    picky = Brain(api_key="test", log_dir=skip_dir)
+    picky.client = SimpleNamespace(messages=SayThis(raw))
+    answer = asyncio.run(picky.respond("mile", "lumi jel ti se svidja igra?", context, game=game))
+    return answer, picky.client.messages.calls[-1]
+
+
+skip_dir = Path(tempfile.mkdtemp(prefix="brain-skip-"))
+for raw in ("SKIP", "skip", "SKIP.", '"SKIP"', "SKIP - boring", "  Skip!  ", "SKIP: dull"):
+    check("preskace: %r" % raw, run_respond(raw)[0], None)
+for raw in ("**SKIP**", "`SKIP`", "SKIP\n\nThis repeats.", "SKIP.\nReason: boring", "SKIP (boring)", "SKIP boring",
+            "(SKIP)", "“SKIP”", "SKIP;"):
+    check("preskace i ovo: %r" % raw, run_respond(raw)[0], None)
+check("rec skip u recenici nije preskakanje", run_respond("Skip school? Never.")[0], "Skip school? Never.")
+check("skip na kraju recenice nije preskakanje", run_respond("Nobody gets to skip leg day.")[0], "Nobody gets to skip leg day.")
+check("skipping je rec, ne preskakanje", run_respond("Skipping rope is cardio.")[0], "Skipping rope is cardio.")
+_, call = run_respond("ok", game="In The Sims 4 you play Andrew Ivanov. Right now: Cook Mac and Cheese.")
+check("opis igre ide u pitanje", "Andrew Ivanov" in call["messages"][0]["content"], True)
+_, call = run_respond("ok")
+check("bez igre pise da ne igra", "You are not playing a game right now." in call["messages"][0]["content"], True)
+kinds = [json.loads(line)["kind"] for f in skip_dir.glob("brain-*.jsonl") for line in f.read_text(encoding="utf-8").splitlines()]
+check("preskakanje se loguje kao reply-skip", kinds[:7], ["reply-skip"] * 7)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

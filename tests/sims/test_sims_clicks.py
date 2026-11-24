@@ -622,6 +622,19 @@ check("greska u logu", "Grupa radnji za ruke nije obradjena" in log_text(), True
 check("cuvar skinut", game_api._WORLD_EVENTS["guard"], None)
 
 ticker.time = REAL_TIME
+
+print("\n-- prekidac korisnika (igra zadrzana): grupa ceka, mod ne ubacuje --")
+reset()
+start([TOILET])
+T._held = "lumi"   # bot je poslao 'hold' (Ctrl+Alt+P), igra stoji
+for _ in range(20):
+    tick(1.0, heard=False)
+check("20 s pauze: nista nije ubaceno, grupa ceka", (fg.PUSHED, T._hands is not None), ([], True))
+T._held = None
+tick(2, heard=False)
+check("posle pauze rokovi teku ispocetka: 2 s jos nije kasno", (fg.PUSHED, T._hands is not None), ([], True))
+tick(2, heard=False)
+check("posle pauze tisina opet vazi", [p[:2] for p in fg.PUSHED], [("toilet_Use_Sitting", 103)])
 game_api.fire_count = REAL_FIRE
 T.bridge.connected = None
 

@@ -763,7 +763,9 @@ class Ticker:
         """Na 0.1 s dok grupa postoji: odgovor bota, potvrda, rokovi, a na 0.5 s lako stanje botu."""
         hands = self._hands
         dt, hands["tick_at"] = max(0.0, now - hands["tick_at"]), now
-        if self._window is not None:  # vreme dok je otvoren prozor igre se ne broji
+        # Vreme dok je otvoren prozor igre, ili dok bot drzi igru (prekidac korisnika, LUMI ne odgovara),
+        # se ne broji: inace bi mod ubacio radnju u red dok igra stoji.
+        if self._window is not None or self._held:
             hands["started"] += dt
             hands["heard"] += dt
             hands["begun"] += dt
@@ -936,7 +938,10 @@ class Ticker:
         if self._window is not window:
             return
         limit = WINDOW_MAX_SECONDS if window["test"] else WINDOW_BOT_MAX_SECONDS
-        if now - window["opened"] >= limit:
+        dt, window["tick_at"] = max(0.0, now - window.get("tick_at", now)), now
+        if self._held:
+            window["opened"] += dt   # dok bot drzi igru (prekidac korisnika), rok prozora stoji
+        elif now - window["opened"] >= limit:
             self._expire(window, "istekao rok")
             return
         if not window["test"] and self.bridge.connected is False:

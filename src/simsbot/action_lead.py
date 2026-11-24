@@ -11,6 +11,7 @@ import logging
 import threading
 import time
 
+from simsbot.hands.input import OPERATOR_STOP
 from simsbot.hands.jobs import ClickJob, ModEvents
 from simsbot.hands.windows import Outcome
 
@@ -80,6 +81,10 @@ class ActionLead:
                 self.events.clear_command()
             return
         group["seen_at"] = now
+        # Ruke je zaustavio prekidac korisnika: posle nastavka ista radnja ponovo ide rukama.
+        for index, done in list(group["jobs"].items()):
+            if done.outcome is not None and done.outcome.stopped and done.outcome.why == OPERATOR_STOP:
+                del group["jobs"][index]
         item = next((i for i in batch.get("items") or [] if isinstance(i, dict) and i.get("index") == batch.get("current")), None)
         if (item is None or item.get("status") != "waiting" or not isinstance(item.get("index"), int)
                 or item["index"] in group["jobs"] or not isinstance(item.get("target"), dict) or not item["target"]):

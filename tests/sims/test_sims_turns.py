@@ -58,6 +58,7 @@ class FakeMessages:
     def __init__(self):
         self.calls = []
         self.say, self.steps = "Reading, obviously.", [4]
+        self.names = []   # prepisana imena koraka (prazno = samo brojevi)
         self.error = None
         self.stop_reason = "end_turn"
         self.cache_read, self.cache_write = 1500, 0
@@ -70,7 +71,7 @@ class FakeMessages:
         if kwargs["output_format"] is LumiPick:
             turn = None if self.stop_reason == "refusal" else self.pick
         else:
-            turn = None if self.stop_reason == "refusal" else LumiTurn(say=self.say, steps=list(self.steps))
+            turn = None if self.stop_reason == "refusal" else LumiTurn(steps=list(self.steps), names=list(self.names), say=self.say)
         return SimpleNamespace(parsed_output=turn, stop_reason=self.stop_reason,
                                usage=SimpleNamespace(input_tokens=2000, output_tokens=30,
                                                      cache_read_input_tokens=self.cache_read,
@@ -161,6 +162,18 @@ check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], comman
 entry = json.loads(next(log_dir.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
 check("potez u logu", (entry["kind"], entry["say"], entry["steps"], len(entry["did"]), entry["tokens"]),
       ("free", "A shower, then breakfast.", [3, 2], 2, [2000, 30, 1500, 0]))
+
+print("\n== pogresan broj: ide po prepisanom imenu (proba 24.11) ==")
+name_brain, name_fake = make()
+name_fake.say, name_fake.steps = "Shower first.", [2]
+name_fake.names = ["shower TakeShower (ShowerSC1x1 01, 1.7 m)"]
+_, (name_cmd, _, name_msgs) = turn(name_brain, state())
+check("broj 2 je uzina, ime je tus: ide tus", [a["id"] for a in name_cmd["actions"]], ["3:30"])
+check("ispravka je u ispisu", any("ide 3" in m for m in name_msgs), True)
+bad_brain, bad_fake = make()
+bad_fake.say, bad_fake.steps, bad_fake.names = "Rocket time.", [2], ["Fly to the Moon (Rocket)"]
+_, (bad_cmd, _, bad_msgs) = turn(bad_brain, state())
+check("imena nema u listi: nista se ne zadaje i LUMI cuti", (bad_cmd, bad_msgs[0]), (None, "LUMI: (cuti)"))
 
 print("\n== potvrda igre i sledeci potez ==")
 later(5)
@@ -838,6 +851,38 @@ later(sims_bot.START_WAIT_MAX_SECONDS + 1)
 late_bot.on_state({"state": state()})
 wait(late_bot.brain)
 check("ruke ne krenu ni posle 60 s: LUMI ipak krece (mod ubacuje)", (late_bot._started, len(late_fake.calls) - asked >= 1), (True, True))
+
+print("\n== LUMI-ine recenice idu napolje, chat ulazi u potez, opis igre za chat ==")
+from simsbot.notes import game_summary  # noqa: E402
+brain, fake = make()
+said = []
+brain.on_say = lambda say, kind: said.append((say, kind))
+brain.chat_feed = lambda: ["mile: cook something!"]
+fake.say, fake.steps = "Dinner time.", [2]
+turn(brain, state())
+check("recenica iz poteza ide napolje", said[-1:], [("Dinner time.", "free")])
+check("chat je usao u pitanje", "- mile: cook something!" in fake.prompt, True)
+brain.note_window(state(), "Ooh, pasta.", "picked Pasta")
+check("recenica iz prozora ide napolje", said[-1], ("Ooh, pasta.", "window"))
+brain.note_window(state(), "", "picked Pasta")
+check("prazna recenica ne ide napolje", len(said), 2)
+later(400)
+brain.on_say = lambda say, kind: 1 / 0
+fake.say, fake.steps = "Shower first.", [3]
+(_, _, _), (command, _, _) = turn(brain, state())
+check("pukla kuka ne rusi potez", (brain.history[-1]["say"], bool(command and command.get("actions"))), ("Shower first.", True))
+brain2, fake2 = make()
+fake2.say, fake2.steps = "Reading.", [4]
+turn(brain2, state())
+check("bez chat_feed: chat je tih", "Chat is quiet right now." in fake2.prompt, True)
+check("opis igre", game_summary({"name": "Andrew Ivanov", "doing": ["Cook Mac and Cheese"], "mood": ["Happy", 1],
+                                 "time": ["18:05", 3]}, [{"say": "Dinner time."}, {"say": ""}]),
+      'In The Sims 4 you play Andrew Ivanov. Right now: Cook Mac and Cheese. Mood: Happy (1/3). '
+      'Game time 18:05, day 3. Your last lines in the game: "Dinner time."')
+check("opis igre: samo poslednje 3 recenice", game_summary({"name": "A B"}, [{"say": s} for s in "abcd"]),
+      'In The Sims 4 you play A B. Your last lines in the game: "b" / "c" / "d"')
+check("opis igre: Sim ne radi nista", game_summary({"name": "A B", "doing": ["sim-stand"]}, []),
+      "In The Sims 4 you play A B. Right now: nothing - just standing around.")
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

@@ -48,6 +48,8 @@ class FakeBackend:
         self.events = []
         self.drift_at = None   # posle ovoliko pomeraja "igrac" pomeri mis
         self.leave_at = None   # posle ovoliko pomeraja igra vise nije u prvom planu
+        self.operator_at = None  # posle ovoliko pomeraja korisnik ukljuci prekidac (hands.operator_hold)
+        self.hands = None        # make_env ga postavi, da lazni prekidac zna cije ruke drzi
         self.moves = 0
         self.released = []     # pusteni tasteri (scan kodovi)
 
@@ -70,6 +72,8 @@ class FakeBackend:
             self.pos = (x + 80, y + 50)
         if self.leave_at is not None and self.moves == self.leave_at:
             self.exe = "opera.exe"
+        if self.operator_at is not None and self.moves == self.operator_at and self.hands is not None:
+            self.hands.operator_hold = True
 
     def button(self, down):
         self.events.append(("down" if down else "up",) + self.pos)

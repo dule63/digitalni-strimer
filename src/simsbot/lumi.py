@@ -67,14 +67,22 @@ def tokens_cost(model: str, tokens_in: int, tokens_out: int, cache_read: int = 0
 
 
 class LumiTurn(BaseModel):
-    """Jedan LUMI-in potez: prvo kaze, pa uradi."""
+    """Jedan LUMI-in potez: izgovori se pre radnje, ali se pise posle izbora.
 
-    say: str = Field(description=(
-        "What LUMI says out loud right before it happens. One short line, at most 12 words, "
-        "about the first step. Empty string when it is not worth a comment."))
+    Polja idu redom kojim ih model pise: prvo brojevi, pa prepisana imena, pa recenica o njima. Na probi
+    24.11. recenica je bila prva ("Bathroom now"), a brojevi posle nje su pogodili tus i knjigu.
+    """
+
     steps: list[int] = Field(description=(
         "Numbers of the actions to do next, in order - like queuing clicks. One to three numbers. "
         "Empty list = leave the Sim doing what they are doing."))
+    names: list[str] = Field(description=(
+        "The same steps again, each copied word for word from the list, in the same order. "
+        "Empty list when there are no steps."))
+    say: str = Field(description=(
+        "What LUMI says out loud right before it happens. One short line, at most 12 words, "
+        "about the first step you chose above. Do not reuse phrases from your recent lines. "
+        "Empty string when it is not worth a comment."))
 
 
 class LumiPick(BaseModel):

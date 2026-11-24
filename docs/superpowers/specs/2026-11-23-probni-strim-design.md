@@ -182,7 +182,11 @@ Twitch), ne pokreće se drugi proces koji prepričava.
   Dok LUMI priča, ništa drugo ne počinje; rečenica iz igre koja je zakasnila (radnja je
   već prošla) se baca umesto da se izgovori kasno.
 - **Prvo chat.** Kad selektor ima poruku, LUMI odgovara pre sledeće rečenice o igri.
-  Poruka ne čeka duže od nekoliko sekundi posle kraja tekuće rečenice *(moja procena: ≤ 5 s)*.
+  Poruka ne čeka duže od ~15 s *(izmena 24.11. posle probe: sa ≤ 5 s LUMI je odgovarala
+  „instant“ i na svaku poruku)*. LUMI poruku prvo „pročita“ (3–7 s, duža duže), a posle
+  odgovora chatu pravi pauzu od 8–15 s; tada se poruke skupljaju i bira se najzanimljivija.
+  Rečenice o igri smeju i u toj pauzi. Odgovor je obično jedna kratka rečenica; glas na
+  brzini 0.9 (`VOICE_SPEED` u `.env`).
 - **Sama bira temu.** Mozak za chat sme da odluči da poruku preskoči (tema joj se ne
   sviđa, dosadna je, ponavlja se) i tada ne kaže ništa o njoj — sledeća rečenica je o
   igri. Bezbednosni filter (`safety.py`) ostaje ispred svega.

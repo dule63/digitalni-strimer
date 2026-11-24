@@ -66,6 +66,8 @@ WOBBLE_MAX_PX = 12                  # ...najvise ovoliko piksela
 WOBBLE_WAVES = (2, 3)               # pola-talasa preko pokreta: 1-2 promene zakrivljenosti
 # Igrac uzme mis: ruke cekaju ovoliko sekundi mira pre nego sto nastave.
 PLAYER_QUIET_SECONDS = 10.0
+# Razlog kad ruke stoje zbog prekidaca korisnika (Ctrl+Alt+P): mod tada ne preuzima radnju.
+OPERATOR_STOP = "zaustavio korisnik"
 # Dok se drzi taster (kamera), mis i prvi plan se proveravaju na ovoliko.
 HOLD_STEP_SECONDS = 0.05
 
@@ -300,6 +302,8 @@ class Hands:
         self.bounds = None
         # Pauza igraca: tudji pokret misa zaustavlja ruke dok mis ne miruje PLAYER_QUIET_SECONDS.
         self._player_pause = False
+        # Prekidac korisnika (Ctrl+Alt+P na strimu): dok je ukljucen, ruke ne rade nista.
+        self.operator_hold = False
         self._player_at: tuple[int, int] | None = None  # gde smo poslednji put videli kursor u pauzi
         self._player_since = 0.0                        # od kada kursor miruje
         # Zove se sa True kad pauza pocne i sa False kad se zavrsi.
@@ -312,6 +316,8 @@ class Hands:
 
     def ready(self) -> str | None:
         """None = ruke smeju da rade; inace razlog zasto ne."""
+        if self.operator_hold:
+            return OPERATOR_STOP
         if self.watch():
             return "igrac koristi mis"
         exe = self.backend.foreground_exe()
