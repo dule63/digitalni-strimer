@@ -69,10 +69,14 @@ def tokens_cost(model: str, tokens_in: int, tokens_out: int, cache_read: int = 0
 class LumiTurn(BaseModel):
     """Jedan LUMI-in potez: izgovori se pre radnje, ali se pise posle izbora.
 
-    Polja idu redom kojim ih model pise: prvo brojevi, pa prepisana imena, pa recenica o njima. Na probi
-    24.11. recenica je bila prva ("Bathroom now"), a brojevi posle nje su pogodili tus i knjigu.
+    Polja idu redom kojim ih model pise: razlog (za nju, ne izgovara se), brojevi, prepisana imena, pa
+    recenica o njima. Proba 24.11: recenica je bila prva ("Bathroom now"), a brojevi posle nje su pogodili
+    tus i knjigu. Proba 26.11: brojevi su bili prvi, bez razmisljanja - u 23:33 sa energijom 33 dva TV programa.
     """
 
+    why: str = Field(description=(
+        "One short private sentence, not spoken: what matters most for your Sim right now and what you will do. "
+        "Look at the needs, the time and the notes."))
     steps: list[int] = Field(description=(
         "Numbers of the actions to do next, in order - like queuing clicks. One to three numbers. "
         "Empty list = leave the Sim doing what they are doing."))
@@ -299,7 +303,9 @@ class LumiPlayer:
             "game_time": result.get("game_time"),
             "kind": kind,
             "say": say,
+            "why": getattr(turn, "why", None) if turn else None,
             "steps": (list(turn.steps) if hasattr(turn, "steps") else [turn.choice]) if turn else None,
+            "names": list(getattr(turn, "names", None) or []) if turn else None,
             "did": did,
             "note": note,
             "tokens": result.get("usage"),

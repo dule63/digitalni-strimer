@@ -59,6 +59,7 @@ class FakeMessages:
         self.calls = []
         self.say, self.steps = "Reading, obviously.", [4]
         self.names = []   # prepisana imena koraka (prazno = samo brojevi)
+        self.why = "Andrew is free."
         self.error = None
         self.stop_reason = "end_turn"
         self.cache_read, self.cache_write = 1500, 0
@@ -71,7 +72,7 @@ class FakeMessages:
         if kwargs["output_format"] is LumiPick:
             turn = None if self.stop_reason == "refusal" else self.pick
         else:
-            turn = None if self.stop_reason == "refusal" else LumiTurn(steps=list(self.steps), names=list(self.names), say=self.say)
+            turn = None if self.stop_reason == "refusal" else LumiTurn(why=self.why, steps=list(self.steps), names=list(self.names), say=self.say)
         return SimpleNamespace(parsed_output=turn, stop_reason=self.stop_reason,
                                usage=SimpleNamespace(input_tokens=2000, output_tokens=30,
                                                      cache_read_input_tokens=self.cache_read,
@@ -162,6 +163,7 @@ check("grupa ima broj; stari mod dobija prvu radnju", (command2["batch"], comman
 entry = json.loads(next(log_dir.glob("sims-lumi-*.jsonl")).read_text(encoding="utf-8").splitlines()[-1])
 check("potez u logu", (entry["kind"], entry["say"], entry["steps"], len(entry["did"]), entry["tokens"]),
       ("free", "A shower, then breakfast.", [3, 2], 2, [2000, 30, 1500, 0]))
+check("u logu je i razlog i prepisana imena (da se vidi zasto je izabrala)", (entry["why"], entry["names"]), ("Andrew is free.", []))
 
 print("\n== pogresan broj: ide po prepisanom imenu (proba 24.11) ==")
 name_brain, name_fake = make()
@@ -174,6 +176,22 @@ bad_brain, bad_fake = make()
 bad_fake.say, bad_fake.steps, bad_fake.names = "Rocket time.", [2], ["Fly to the Moon (Rocket)"]
 _, (bad_cmd, _, bad_msgs) = turn(bad_brain, state())
 check("imena nema u listi: nista se ne zadaje i LUMI cuti", (bad_cmd, bad_msgs[0]), (None, "LUMI: (cuti)"))
+
+print("\n== LUMI izabere krevet, a WC je ispod 60: prvo WC (proba 26.11: legla sa 36, budna sa 7) ==")
+BED = {"id": "6:60", "action": "bed sleep", "object": "bedSingleSC 01", "distance": 5.4}
+bed_brain, bed_fake = make()
+bed_fake.say, bed_fake.steps = "Bed, now.", [6]
+_, (bed_cmd, _, bed_msgs) = turn(bed_brain, state(needs={"bladder": 36, "energy": 40}, options=OPTIONS + [BED]))
+check("WC pa krevet", [a["id"] for a in bed_cmd["actions"]], ["5:50", "6:60"])
+check("u ispisu zasto", any("WC je na 36" in m for m in bed_msgs), True)
+ok_brain, ok_fake = make()
+ok_fake.say, ok_fake.steps = "Bed, now.", [6]
+_, (ok_cmd, _, _) = turn(ok_brain, state(needs={"bladder": 70, "energy": 40}, options=OPTIONS + [BED]))
+check("WC 70: samo krevet", [a["id"] for a in ok_cmd["actions"]], ["6:60"])
+wc_brain, wc_fake = make()
+wc_fake.say, wc_fake.steps = "Toilet, then bed.", [5, 6]
+_, (wc_cmd, _, _) = turn(wc_brain, state(needs={"bladder": 36, "energy": 40}, options=OPTIONS + [BED]))
+check("vec je izabrala WC: ne dodaje se drugi", [a["id"] for a in wc_cmd["actions"]], ["5:50", "6:60"])
 
 print("\n== potvrda igre i sledeci potez ==")
 later(5)

@@ -57,7 +57,9 @@ LOW_BELOW = 35
 VERY_LOW_BELOW = 20
 # Ivica opasnosti: ispod ovoga lista se suzava na ono sto potrebu resava.
 # Glad na nuli ubija Sima, WC na nuli je nezgoda, energija na nuli je padanje u nesvest.
-EDGE_BELOW = {"hunger": 10, "bladder": 5, "energy": 5}
+# WC 20 (proba 24.11: sa WC 19 i gladi 25 kuvala je jaja ~sat igre): ispod 20 u listi je samo WC,
+# osim ako je druga potreba niza i na svojoj ivici.
+EDGE_BELOW = {"hunger": 10, "bladder": 20, "energy": 5}
 # Raspored: od kada se skola/posao pominje u napomenama, kada se LUMI pita da
 # probudi Sima i od kada je budjenje jedini izbor.
 SCHEDULE_NOTE_MINUTES = 180
@@ -83,6 +85,9 @@ DISH_SKIP_GAME_MINUTES = 60
 BEDTIME_FROM_HOUR = 23
 BEDTIME_ENERGY_BELOW = 80
 BED_PREP_BELOW = {"bladder": 60, "hygiene": 50}
+# Sigurnosna mreza (proba 26.11: u 23:33 sa energijom 33 gledala TV, legla u 3:52): nocu (od BEDTIME_FROM_HOUR
+# do NIGHT_TO_HOUR), kad je energija ispod NIGHT_BED_ENERGY_BELOW, u listi su samo krevet i WC/tus pre njega.
+NIGHT_BED_ENERGY_BELOW = 35
 # Kucni posao (odluka korisnika 2026-10-27): dok su glad, WC, energija i higijena na TASK_NEED_FLOOR ili vise,
 # popravke idu pre svega, a zapoceto se zavrsava; ispod toga Sim resi potrebu, pa se vraca na posao.
 TASK_NEED_FLOOR = 20
@@ -169,6 +174,8 @@ def _need_notes(needs: dict, hour: int | None = None) -> list[str]:
                 # Kao covek: nocu se spava u krevetu, danju je dremka dovoljna.
                 note += (" It is night: that means the bed (Sleep), not a nap." if is_night(hour)
                          else " It is daytime: a nap is fine, a full sleep now would wreck the night.")
+            if need == "bladder":
+                note += " The toilet is quick: do it before anything long like cooking."
             notes.append(note)
     return notes
 
@@ -331,6 +338,16 @@ def guard(state: dict, options: list[dict], mess_since: int | None = None) -> Gu
             if fixes:
                 return Guard(fixes, notes, f"{need.capitalize()} is at {value}. This cannot wait - "
                                            "the list only has what fixes it.")
+    hour = game_hour(state)
+    late = hour is not None and (hour >= BEDTIME_FROM_HOUR or hour < NIGHT_TO_HOUR)
+    energy = needs.get("energy", 100)
+    beds = [o for o in shown if is_bed_sleep(o)]
+    if late and energy < NIGHT_BED_ENERGY_BELOW and beds:
+        prep = [o for need, below in BED_PREP_BELOW.items() if needs.get(need, 100) < below
+                for o in options_for_need(shown, need)]
+        clock = (state.get("time") or ["late"])[0]
+        return Guard(prep + beds, notes, f"It is {clock} at night and energy is {energy}. Bed now - "
+                                         "toilet or a shower first only if they need it.")
     return Guard(shown, notes)
 
 
@@ -402,12 +419,21 @@ def _action_part(text: str) -> str:
     return _same_text(text).split("(")[0].strip()
 
 
+def _fits(name: str, label: str) -> bool:
+    """Prepisano ime odgovara stavci: isto, ista radnja, ili je ime deo stavke (npr. samo predmet)."""
+    name_text, label_text = _same_text(name), _same_text(label)
+    if not name_text:
+        return False
+    return name_text == label_text or _action_part(name) == _action_part(label) or name_text in label_text
+
+
 def resolve_steps(steps: list[int], names: list[str], labels: list[str]) -> tuple[list[int], list[str], bool]:
     """Brojevi koraka provereni prepisanim imenima: (brojevi, napomene za ispis, da li recenica jos odgovara).
 
-    Broj cije ime se slaze ostaje. Ako se ne slaze, vazi ime: prva stavka sa tim imenom (ili samo sa tom
-    radnjom, ako je jedina). Ime kojeg nema u listi baca korak; ako je to prvi korak, recenica (pisana o
-    njemu) vise ne odgovara onome sto ce se videti. Bez imena: brojevi kao do sada.
+    Broj ostaje kad mu ime pase: isto ime, ista radnja, ili je ime deo stavke (proba 24.11: prepisala je
+    samo predmet "Go(ne) Fish(ing) Sign" i bila ucutkana). Ako ne pase, vazi ime: prva stavka sa tim imenom,
+    ili jedina stavka sa tom radnjom ili tim delom imena. Ime kojeg nema u listi baca korak; ako je to prvi
+    korak, recenica (pisana o njemu) vise ne odgovara onome sto ce se videti. Bez imena: brojevi kao do sada.
     """
     numbers: list[int] = []
     notes: list[str] = []
@@ -415,12 +441,10 @@ def resolve_steps(steps: list[int], names: list[str], labels: list[str]) -> tupl
     for index, number in enumerate(steps):
         name = names[index] if index < len(names) else None
         valid = 1 <= number <= len(labels)
-        if name is not None and not (valid and _same_text(labels[number - 1]) == _same_text(name)):
+        if name is not None and not (valid and _fits(name, labels[number - 1])):
             full = [i + 1 for i, label in enumerate(labels) if _same_text(label) == _same_text(name)]
-            action = [i + 1 for i, label in enumerate(labels) if _action_part(label) == _action_part(name)]
-            found = full[0] if full else (action[0] if len(action) == 1 else None)
-            if valid and found is None and _action_part(labels[number - 1]) == _action_part(name):
-                found = number
+            loose = [i + 1 for i, label in enumerate(labels) if _fits(name, label)]
+            found = full[0] if full else (loose[0] if len(loose) == 1 else None)
             was = f'"{labels[number - 1]}"' if valid else "van liste"
             if found is None:
                 notes.append(f'broj {number} je {was}, a ime "{name}" nije u listi - korak se ne zadaje')
@@ -1003,6 +1027,7 @@ class LumiLead:
             messages.append("  -> pusta ga da nastavi")
             return self._done(result, moment, clock, say, [], None)
 
+        chosen = self._toilet_before_bed(chosen, shown, state, messages)
         texts = [self.describe(option) for option in chosen]
         for order, text in enumerate(texts, 1):
             messages.append(f"  -> {order}. {text}" if len(texts) > 1 else f"  -> {text}")
@@ -1036,6 +1061,22 @@ class LumiLead:
         self._done(result, moment, clock, say, texts, "; ".join(texts), note)
         # 'action' je za stariji mod koji ne zna za vise radnji odjednom.
         return {"batch": self.batch, "actions": actions, "action": actions[0]}
+
+    @staticmethod
+    def _toilet_before_bed(chosen: list[dict], shown: list[dict], state: dict, messages: list[str]) -> list[dict]:
+        """Izabrala je krevet, a WC je ispod BED_PREP_BELOW: prvo WC (proba 26.11: legla sa 36, budna sa 7)."""
+        bladder = (state.get("needs") or {}).get("bladder", 100)
+        if bladder >= BED_PREP_BELOW["bladder"] or not any(is_bed_sleep(o) for o in chosen):
+            return chosen
+        toilets = options_for_need(shown, "bladder")
+        if not toilets or any(o in toilets for o in chosen):
+            return chosen
+        messages.append(f"  (pre kreveta WC: WC je na {bladder})")
+        chosen = [toilets[0]] + chosen
+        while len(chosen) > MAX_STEPS:   # visak ide sa kraja, ali krevet ostaje
+            extra = next(i for i in range(len(chosen) - 1, 0, -1) if not is_bed_sleep(chosen[i]))
+            chosen.pop(extra)
+        return chosen
 
     def _done(self, result: dict, moment: Moment, clock: str, say: str, did: list[str],
               summary: str | None, note: str | None = None) -> None:

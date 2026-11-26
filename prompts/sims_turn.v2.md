@@ -21,6 +21,8 @@ Polja (menjaj tekst, ne imena polja; kod ih popunjava):
 Verzija 2 (2026-11-24): dodat $chat. Posle probe 24.11: LUMI prvo bira korake i prepisuje
 njihova imena (LumiTurn: steps, names, say - lead.resolve_steps proverava broj imenom), pa
 tek onda pise recenicu; i ne ponavlja pocetak i izraze svojih poslednjih recenica.
+Posle probe 26.11: pre koraka pise kratak razlog za sebe (why), jer je bez njega birala brojeve
+bez razmisljanja (u 23:33 sa energijom 33 dva TV programa).
 
 Razmaci su deo teksta: $happened i $history nose svoje prazne redove, pa izmedju
 $state i "Why you are up" uvek ostane tacno jedan prazan red.
@@ -37,5 +39,6 @@ Why you are up: $why$notes
 
 $options
 
-Pick the steps first and copy each one's name from the list, then say your line about the first one.
+First write why: one private sentence on what matters most right now (it is not spoken).
+Then pick the steps and copy each one's name from the list, then say your line about the first one.
 Do not start your line the way your recent lines started, and do not reuse their phrases or jokes.

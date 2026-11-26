@@ -822,7 +822,7 @@ class FakeMessages:
         self.say, self.steps = "Cereal.", [1]
 
     def parse(self, **kwargs):
-        return SimpleNamespace(parsed_output=LumiTurn(steps=list(self.steps), names=[], say=self.say), stop_reason="end_turn",
+        return SimpleNamespace(parsed_output=LumiTurn(why="", steps=list(self.steps), names=[], say=self.say), stop_reason="end_turn",
                                usage=SimpleNamespace(input_tokens=100, output_tokens=10, cache_read_input_tokens=0,
                                                      cache_creation_input_tokens=0))
 

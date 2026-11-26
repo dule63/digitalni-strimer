@@ -125,8 +125,32 @@ g = lead.guard(state(needs={"hunger": 10}), HOME)
 check("glad 10: jos nije ivica", g.forced, None)
 g = lead.guard(state(needs={"bladder": 3}), HOME)
 check("WC 3: samo WC", ids(g.shown), ["5:50"])
+g = lead.guard(state(needs={"bladder": 19, "hunger": 25}), HOME)
+check("proba 24.11: WC 19 i glad 25 - samo WC (kuvala je jaja)", ids(g.shown), ["5:50"])
+g = lead.guard(state(needs={"bladder": 20}), HOME)
+check("WC 20: jos nije ivica", g.forced, None)
+g = lead.guard(state(needs={"bladder": 15, "hunger": 8}), HOME)
+check("WC 15 i glad 8: prvo glad (niza)", ids(g.shown), ["2:20:0"])
+g = lead.guard(state(needs={"bladder": 12, "hunger": 15}), HOME)
+check("WC 12 i glad 15: glad nije na ivici - WC", ids(g.shown), ["5:50"])
+g = lead.guard(state(needs={"bladder": 30, "hunger": 40}), HOME)
+check("WC nizak: napomena da je WC brz i ide pre dugog",
+      "Bladder is low (30). The toilet is quick: do it before anything long like cooking." in g.notes, True)
 g = lead.guard(state(needs={"energy": 2, "hunger": 9}), HOME)
 check("dve ivice: prvo niza (energija)", ids(g.shown), ["6:60"])
+g = lead.guard(state(needs={"energy": 33, "bladder": 50}, time=["23:33", 2]), HOME)
+check("proba 26.11: 23:33, energija 33 - samo WC pa krevet (gledala je TV)", (ids(g.shown), (g.forced or "")[:12]),
+      (["5:50", "6:60"], "It is 23:33 "))
+g = lead.guard(state(needs={"energy": 33, "hygiene": 40}, time=["02:10", 3]), HOME)
+check("posle ponoci, prljav: tus pa krevet", ids(g.shown), ["3:30", "6:60"])
+g = lead.guard(state(needs={"energy": 33}, time=["14:00", 2]), HOME)
+check("danju energija 33: lista se ne suzava (dremka je izbor)", g.forced, None)
+g = lead.guard(state(needs={"energy": 40}, time=["23:33", 2]), HOME)
+check("nocu energija 40: jos nije sigurnosna mreza (krevet je kucni posao)", g.forced, None)
+g = lead.guard(state(needs={"energy": 30, "hunger": 8}, time=["23:33", 2]), HOME)
+check("nocu energija 30, glad 8: prvo glad (ivica)", ids(g.shown), ["2:20:0"])
+g = lead.guard(state(needs={"energy": 30}, time=["23:33", 2]), [TV, SNACK])
+check("nocu bez kreveta u listi: nista se ne suzava", g.forced, None)
 g = lead.guard(state(needs={"hygiene": 0}), HOME)
 check("higijena 0 nije ivica (niko ne umire od toga)", g.forced, None)
 g = lead.guard(state(needs={"hunger": 5}), [TV, SHOWER])
@@ -174,16 +198,17 @@ for piece in ("Your Sim: Andrew Lewandowski.", "Schedule: School 08:00-15:00, st
               'Why you are up: Andrew just started "Watch News (TV)" on their own.',
               "Keep in mind:\n- Hunger is low (20).",
               "2. fridge GrabSnack PieMenu: Food Snack Cereal (fridgeLOW 01, 4.8 m)",
-              "Pick the steps first and copy each one's name from the list"):
+              "First write why: one private sentence"):
     check("u pitanju: " + piece[:44].replace("\n", " "), piece in prompt, True)
 check("pasivni deo radnje nije 'red'", "Still queued" in prompt, False)
 wake = build_turn_prompt(state(doing=["bed sleep"]), lead.wake_options(), [], None, "why")
 check("budjenje kao jedina stavka", "1. Wake up now" in wake, True)
 check("bez liste: samo reakcija", "There is no list this time: you can only react (no steps)." in build_turn_prompt(state(), [], [], None, "why"), True)
-turn = LumiTurn(steps=[2, 3], names=["a", "b"], say="Okay, breakfast.")
+turn = LumiTurn(why="Hungry.", steps=[2, 3], names=["a", "b"], say="Okay, breakfast.")
 check("format poteza", (turn.say, turn.steps, sorted(LumiTurn.model_json_schema()["required"])),
-      ("Okay, breakfast.", [2, 3], ["names", "say", "steps"]))
-check("prvo koraci i imena, pa recenica (proba 24.11: rekla WC, zadala tus)", list(LumiTurn.model_fields), ["steps", "names", "say"])
+      ("Okay, breakfast.", [2, 3], ["names", "say", "steps", "why"]))
+check("prvo razlog, pa koraci i imena, pa recenica (proba 26.11: brojevi bez razmisljanja - TV u 23:33)",
+      list(LumiTurn.model_fields), ["why", "steps", "names", "say"])
 
 print("\n== broj iz liste se proverava imenom ==")
 from simsbot.lead import resolve_steps  # noqa: E402
@@ -205,6 +230,15 @@ check("dve iste stavke: broj na jednu od njih ostaje",
       resolve_steps([3], ["Cook (Fridge)"], ["Watch TV (TV)", "Cook (Fridge)", "Cook (Fridge)"])[0], [3])
 check("dve iste stavke, pogresan broj: prva (najbliza)",
       resolve_steps([1], ["Cook (Fridge)"], ["Watch TV (TV)", "Cook (Fridge)", "Cook (Fridge)"])[0], [2])
+FISH = ["Go Fishing (Go(ne) Fish(ing) Sign, fishing)", "Watch TV (TV)", "Use (The Ambassador, toilet)"]
+check("proba 24.11: prepisan samo predmet, broj tacan - korak ostaje (bila je ucutkana)",
+      resolve_steps([1], ["Go(ne) Fish(ing) Sign"], FISH), ([1], [], True))
+check("samo predmet, pogresan broj, predmet jedinstven: ide po predmetu",
+      resolve_steps([2], ["Go(ne) Fish(ing) Sign"], FISH)[0], [1])
+check("deo imena koji pase na vise stavki, pogresan broj: korak se baca",
+      resolve_steps([2], ["Use"], ["Use (The Ambassador, toilet)", "Watch TV (TV)", "Use (Sink)"])[0], [])
+check("deo imena koji pase na stavku pod tim brojem: ostaje",
+      resolve_steps([1], ["Use"], ["Use (The Ambassador, toilet)", "Watch TV (TV)", "Use (Sink)"])[0], [1])
 
 print("\n== cistiji spisak ==")
 
@@ -424,7 +458,7 @@ brain.task = CLEAN_WC
 moment = brain._moment(state(options=HOME + DIRTY), ["sim-stand"], [], False, 1000.0)
 check("posle potrebe: nazad na WC", (moment.key, ids(moment.shown)), ("task", ["70:1"]))
 moment = brain._moment(state(needs={"bladder": 15}, options=HOME + PLATES), ["sim-stand"], [], False, 1000.0)
-check("potreba ispod 20 ide pre tanjira", moment.kind, "free")
+check("potreba ispod 20 ide pre tanjira (WC 15 je od 26.11. ivica: samo WC)", (moment.kind, ids(moment.shown)), ("edge", ["5:50"]))
 moment = brain._moment(state(options=HOME + PLATES), ["seating Sit", "tv-watch-comedy"], ["watch-passive"], False, 1000.0)
 check("gleda TV, a tanjiri stoje: prekida se zbog tanjira", (moment.kind, moment.key), ("chore", "dishes"))
 
@@ -433,7 +467,7 @@ print("\n== posle svakog jela tanjir u sudoperu, i nista posle tanjira u istom r
 
 def answer(brain, moment, steps):
     """LUMI-in odgovor na potez (bez API-ja)."""
-    result = {"turn": LumiTurn(steps=steps, names=[], say="Okay."), "shown": moment.shown}
+    result = {"turn": LumiTurn(why="", steps=steps, names=[], say="Okay."), "shown": moment.shown}
     return brain._apply({"moment": moment, "happened": []}, result, state(options=brain.options),
                         ["sim-stand"], [], 1000.0, [])
 
