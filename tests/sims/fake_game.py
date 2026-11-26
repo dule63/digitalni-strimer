@@ -253,14 +253,22 @@ def register(*affs):
 
 
 class GameObject:
-    def __init__(self, oid, cls_name, position, affs, hidden=False, definition_name=None):
+    def __init__(self, oid, cls_name, position, affs, hidden=False, definition_name=None, states=None, on_lot=True):
         self.id, self.position, self._super_affordances, self._hidden = oid, position, register(*affs), hidden
         self.level = 0
         self.definition = types.SimpleNamespace(name=definition_name) if definition_name else None
+        self._on_lot = on_lot
+        if states:
+            # Kao state_component._states u igri: stanje -> vrednost (klase tuning-a, imaju __name__).
+            self.state_component = types.SimpleNamespace(
+                _states={type(state, (), {}): type(value, (), {}) for state, value in states.items()})
         self.__class__ = type(cls_name, (GameObject,), {})
 
     def is_hidden(self):
         return self._hidden
+
+    def is_on_active_lot(self):
+        return self._on_lot
 
 
 class FakeAOP:

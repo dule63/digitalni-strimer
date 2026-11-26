@@ -39,6 +39,7 @@ from simsbot.hands.input import PLAYER_QUIET_SECONDS
 from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
 from simsbot.lumi import MODEL, LumiPlayer
+from simsbot import situations
 from simsbot.monitor import StateMonitor
 from simsbot.notes import game_summary
 from simsbot.rules import RuleBrain
@@ -163,6 +164,8 @@ class SimsBot:
         if self._loop is not None:
             self._loop.call_soon_threadsafe(self._wake.set)
         reply = {"ok": True, "action": None, "want_options": want_options}
+        if situations.QUIET_STATES:
+            reply["quiet_states"] = list(situations.QUIET_STATES)   # mod salje 'house' samo uz ovaj spisak (korak B)
         if isinstance(self.brain, LumiLead):
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
             reply.update(window_reply)  # 'windows', 'window_plan', 'window'

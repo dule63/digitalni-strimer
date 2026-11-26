@@ -240,5 +240,80 @@ check("tanjir na spisku sa Clean Up; zbirna koja ni posle testa ne sme i obicna 
 fg.OBJECTS.remove(PLATE)
 fg.FakeSim.test_super_affordance = real_test
 
+print("\n== korak B: stanje kuce iz igre (house) ==")
+NEAR_STOVE_ID, FAR_STOVE_ID, FAR_AWAY_ID = 1700, 1701, 1702
+NEAR_STOVE = fg.GameObject(NEAR_STOVE_ID, "object_stoveMinor", fg.pos(0.3, 0.3), [fg.aff("stoveMinor_Cook", 7950)],
+                           states={"Test_State": "Test_Ok"})
+FAR_STOVE = fg.GameObject(FAR_STOVE_ID, "object_stoveMinor", fg.pos(8.0, 4.0),
+                          [fg.aff("stoveMinor_Cook", 7950), fg.aff("stoveMinor_Repair", 7951)],
+                          states={"Test_State": "Test_Broken"})
+FAR_AWAY = fg.GameObject(FAR_AWAY_ID, "object_trashcanOutdoor", fg.pos(30.0, 20.0), [fg.aff("trashcan_Empty", 7952)],
+                         states={"Test_State": "Test_Broken"})
+OFF_LOT = fg.GameObject(1703, "object_neighborThing", fg.pos(1.0, 1.0), [fg.aff("neighbor_Touch", 7953)],
+                        states={"Test_State": "Test_Broken"}, on_lot=False)
+STATE_OBJECTS = [NEAR_STOVE, FAR_STOVE, FAR_AWAY, OFF_LOT]
+fg.OBJECTS.extend(STATE_OBJECTS)
+
+
+def scan(quiet):
+    found = game_api.OptionScan(fg.LUMI_SIM, quiet=quiet)
+    while not found.step(budget_seconds=None):
+        pass
+    return found
+
+
+def house_of(found):
+    return found.house
+
+
+def options_of(found):
+    return found.options
+
+
+def has_options(found, oid):
+    return any(o["id"].startswith("%d:" % oid) for o in options_of(found))
+
+
+check("bez spiska obicnih stanja: nema house", house_of(scan(quiet=None)), [])
+check("prazan spisak je kao bez spiska", house_of(scan(quiet=())), [])
+found = scan(quiet=("Test_Ok",))
+check("dalji pokvaren sporet je u house", sorted(h["id"] for h in house_of(found)),
+      sorted([str(FAR_STOVE_ID), str(FAR_AWAY_ID)]))
+row = next(h for h in house_of(found) if h["id"] == str(FAR_STOVE_ID))
+check("red u house", {k: v for k, v in row.items() if k != "distance"},
+      {"id": str(FAR_STOVE_ID), "object": "stoveMinor", "obj_type": "object_stoveMinor", "states": ["Test_Broken"]})
+check("radnje daljeg sporeta su na spisku", has_options(found, FAR_STOVE_ID), True)
+check("i blizi isti sporet ostaje", has_options(found, NEAR_STOVE_ID), True)
+check("obicno stanje nije u house", [h["id"] for h in house_of(scan(quiet=("Test_Ok", "Test_Broken")))], [])
+check("'$' = tacno ime: Test_Ok$ ne pokriva Test_Broken",
+      sorted(h["id"] for h in house_of(scan(quiet=("Test_Ok$",)))), sorted([str(FAR_STOVE_ID), str(FAR_AWAY_ID)]))
+check("'$' = tacno ime: Test_Ok$ pokriva Test_Ok", any(h["id"] == str(NEAR_STOVE_ID) for h in house_of(scan(quiet=("Test_Ok$",)))),
+      False)
+check("pokvaren predmet van 25 m se ipak pregleda", has_options(found, FAR_AWAY_ID), True)
+check("predmet van placa nije u house", any(h["id"] == "1703" for h in house_of(found)), False)
+decor = [fg.GameObject(2000 + i, "object_bulk%03d" % i, fg.pos(0.1 + i * 0.01, 0.1), [fg.aff("bulk%03d_Look" % i, 8000 + i)])
+         for i in range(100)]
+fg.OBJECTS.extend(decor)
+check("vise od 80 predmeta: pokvaren ostaje", has_options(scan(quiet=("Test_Ok",)), FAR_STOVE_ID), True)
+for obj in decor + STATE_OBJECTS:
+    fg.OBJECTS.remove(obj)
+odd = [fg.GameObject(3000 + i, "object_lampOdd", fg.pos(2.0 + i * 0.1, 3.0), [fg.aff("lampOdd_Touch", 8500)],
+                     states={"Test_State": "Test_Weird"}) for i in range(40)]
+fg.OBJECTS.extend(odd)
+found = scan(quiet=("Test_Ok",))
+scanned = {o["id"].split(":")[0] for o in found.options if o["id"].startswith("3")}
+# +1: obican pregled okoline i dalje pregleda jedan predmet te vrste (prvi van ogranicenja).
+check("40 predmeta u cudnom stanju: svi su u house, pregleda se najvise 30 najblizih (+1 obican)",
+      (len(found.house), len(scanned), "3000" in scanned, "3039" in scanned),
+      (40, game_api.MAX_UNUSUAL_OBJECTS + 1, True, False))
+for obj in odd:
+    fg.OBJECTS.remove(obj)
+
+print("\n== korak B: bot salje spisak obicnih stanja ==")
+T._handle_reply({"want_options": True, "quiet_states": ["Test_Ok"]})
+check("mod zapamti spisak", T.quiet_states, ("Test_Ok",))
+T._handle_reply({"want_options": True})
+check("odgovor bez spiska ne brise zapamceni", T.quiet_states, ("Test_Ok",))
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

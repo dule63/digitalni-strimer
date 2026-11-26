@@ -299,8 +299,13 @@ def object_kind(technical_object: str) -> str:
 
 
 def _readable(text: str | None) -> str | None:
-    """Tekst koji ima bar jedno slovo - ne samo '…' od tokena."""
-    return text if text and re.search(r"[^\W\d_]", text) else None
+    """Tekst koji ima bar jedno slovo - ne samo '…' od tokena - i nije oznaka za programere.
+
+    Proba 2026-11-24: bara u igri ima ime '** DEBUG **', pa je brisanje bare izgledalo kao 'Mop (** DEBUG **)'.
+    """
+    if not text or "DEBUG" in text.upper():
+        return None
+    return text if re.search(r"[^\W\d_]", text) else None
 
 
 if __name__ == "__main__":

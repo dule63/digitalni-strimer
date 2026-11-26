@@ -593,5 +593,137 @@ brain.options = HOME + [SALAD]
 answer(brain, lead.Moment("free", "why", [SALAD, TV], []), [1])
 check("izabrano jelo se pamti", list(brain.meals), ["GardenSalad"])
 
+print("\n== korak B: blokirano sa razlogom ne ide LUMI-ju ==")
+TV_UNLOCK = {"id": "1:15", "action": "television Unlocking UnlockFor Everyone", "object": "tvSurfaceLOW1x1 01",
+             "distance": 1.8}
+brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+moment = brain._moment(state(options=HOME + [TV_UNLOCK]), ["sim-stand"], [], False, 1000.0)
+check("zakljucavanje TV-a nije na spisku", "1:15" in ids(moment.shown), False)
+
+print("\n== korak B: kucni red iz kataloga, rezerva za nepoznato, domaci ==")
+import dataclasses  # noqa: E402
+
+from simsbot import situations  # noqa: E402
+
+FIX_TOILET = {"id": "34:1", "action": "object Repair Toilet", "object": "toiletC 02", "distance": 1.2}
+CLEAN_WC = {"id": "35:1", "action": "toilet Clean", "object": "toiletC 03", "distance": 1.5}
+TRASH_CAN = {"id": "36:1", "action": "trashcan Empty Trash", "object": "trashcanIndoor 01", "distance": 2.5}
+LAMP_TOUCH = {"id": "44:1", "action": "lamp Touch", "object": "lampTable 01", "distance": 2.0}
+HOMEWORK = {"id": "45:1", "action": "homework DoHomework", "object": "Homework Teen", "distance": 0.5}
+ODD_LAMP = {"id": "44", "object": "lampTable 01", "obj_type": "object_lamp", "states": ["Test_Weird"]}
+BROKEN_FAR = {"id": "30", "object": "sinkPedC 01", "obj_type": "object_sink", "states": ["Test_Broken"]}
+
+
+def new_brain():
+    return lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), clock=lambda: 1000.0)
+
+
+def moment_for(house=(), options=(), brain=None, **fields):
+    brain = brain or new_brain()
+    brain.options = list(options)
+    return brain._moment(state(options=list(options), house=list(house), **fields), ["sim-stand"], [], False, 1000.0)
+
+
+def second_moment_key(house=(), options=(), **fields):
+    brain = new_brain()
+    first = moment_for(house, options, brain, **fields)
+    brain._mark(first, state(options=list(options), house=list(house), **fields), 1000.0)
+    second = moment_for(house, options, brain, **fields)
+    return second.key if second is not None else None
+
+
+def order_walk():
+    """Sve situacije odjednom: kljuc poteza, pa se njegove radnje sklone - i tako redom."""
+    brain = new_brain()
+    brain.meal_step, brain.task = "eat", FIX_TOILET
+    options = [MEAL, FIX_TOILET, FIX_SINK, LAMP_TOUCH, CLEAN_WC] + PLATES + [TRASH_CAN, PUDDLE, HOMEWORK, BED]
+    fields = {"time": ["17:00", 2], "jobs": school(), "house": [ODD_LAMP]}
+    keys = []
+    for _ in range(15):
+        moment = moment_for(fields["house"], options, brain, **{k: v for k, v in fields.items() if k != "house"})
+        if moment is None or moment.kind != "chore":
+            if fields["time"][0] == "17:00":
+                fields.update(time=["23:30", 2], needs={"energy": 60})
+                continue
+            break
+        keys.append(moment.key)
+        if fields["time"][0] == "23:30":
+            break
+        brain._mark(moment, state(options=options, **fields), 1000.0)
+        if moment.key == "meal-clean":
+            brain.meal_step = None          # kao posle LUMI-inog izbora (_apply)
+            continue
+        if keys.count("task") == 1 and moment.key == "task":
+            brain.task = CLEAN_WC           # popravka gotova, sledi zapoceto ciscenje
+        options = [o for o in options if o not in moment.shown]
+    return keys
+
+
+check("ceo kucni red iz kataloga", order_walk(),
+      ["meal-eat", "task", "repair", "unknown:44:Test_Weird", "task", "meal-clean", "dishes", "cleaning", "puddles",
+       "homework", "bed"])
+moment = moment_for(house=[ODD_LAMP], options=PLATES[:1] + [LAMP_TOUCH])
+check("nepoznato posle popravki, pre tanjira", moment.key, "unknown:44:Test_Weird")
+check("rezerva vidi sve sto igra nudi na predmetu", ids(moment.shown), ["44:1"])
+moment = moment_for(house=[ODD_LAMP], options=[LAMP_TOUCH])
+check("rezerva nije prinudna", (moment.key, moment.must), ("unknown:44:Test_Weird", False))
+check("rezerva se pita jednom", second_moment_key(house=[ODD_LAMP], options=PLATES[:1] + [LAMP_TOUCH]), "dishes")
+moment = moment_for(house=[ODD_LAMP], options=[TV])
+check("predmet nestao: nema poteza sa praznim spiskom", moment.kind != "chore", True)
+saved_catalog = situations.CATALOG
+situations.CATALOG = tuple(dataclasses.replace(s, states=("Test_Broken",)) if s.key == "repair" else s
+                           for s in situations.CATALOG)
+check("pokvaren dalji predmet iz house ide u popravku",
+      ids(moment_for(house=[BROKEN_FAR], options=[FIX_SINK, TV]).shown), ["30:1"])
+situations.CATALOG = saved_catalog
+moment = moment_for(options=[HOMEWORK, TV], time=["17:00", 2], jobs=school())
+check("domaci na skolski dan pre 21h", (moment.key, ids(moment.shown)), ("homework", ["45:1"]))
+check("domaci jednom dnevno", second_moment_key(options=[HOMEWORK, TV], time=["17:00", 2], jobs=school()), None)
+check("domaci posle 21h ne", moment_for(options=[HOMEWORK, TV], time=["21:30", 2], jobs=school()).kind, "free")
+check("domaci kad je slobodan dan ne",
+      moment_for(options=[HOMEWORK, TV], time=["17:00", 2], jobs=school(day_off=True)).kind, "free")
+brain = new_brain()
+messages = []
+brain.decide(state(options=[LAMP_TOUCH], house=[ODD_LAMP]))
+brain.asked = None
+brain.notices.clear()
+moment_for(house=[ODD_LAMP], options=[LAMP_TOUCH], brain=brain)
+moment_for(house=[ODD_LAMP], options=[LAMP_TOUCH], brain=brain)
+check("upozorenje 'fali unos' jednom", brain.unknown_warned, {("object_lamp", "Test_Weird")})
+
+print("\n== korak B: pokvaren predmet bez bezbednog izlaza ==")
+
+
+def no_exit_moment():
+    """Dva poteza sa pokvarenim TV-om (samo opasna popravka, Handiness 1): (koliko napomena 'no safe way', bilo 'repair')."""
+    brain = new_brain()
+    notes, repair = 0, False
+    for _ in range(2):
+        moment = moment_for(options=HOME + [FIX_TV], brain=brain, skills={"Handiness": 1})
+        notes += sum("no safe way" in note for note in moment.notes)
+        repair = repair or moment.key == "repair"
+        brain._mark(moment, state(options=HOME + [FIX_TV]), 1000.0)   # LUMI je odgovorila na potez
+    return notes, repair
+
+
+check("bez izlaza: jedna napomena, nema poteza za popravku", no_exit_moment(), (1, False))
+
+print("\n== korak B: popravke posle zavrsnog pregleda ==")
+ODD_TV = {"id": "1", "object": "tvSurfaceLOW1x1 01", "obj_type": "object_tv", "states": ["Test_Weird"]}
+moment = moment_for(house=[ODD_TV], options=[FIX_TV, TV], skills={"Handiness": 1})
+check("rezerva ne nudi opasnu popravku", (moment.key, "1:11" in ids(moment.shown)), ("unknown:1:Test_Weird", False))
+moment = moment_for(options=[HOMEWORK, BED, TV], time=["00:30", 3], jobs=school(), needs={"energy": 50})
+check("posle ponoci krevet, ne domaci", moment.key, "bed")
+brain = new_brain()
+busy = brain._moment(state(options=HOME + [FIX_TV], skills={"Handiness": 1}), ["shower TakeShower"], [], False, 1000.0)
+idle = moment_for(options=HOME + [FIX_TV], brain=brain, skills={"Handiness": 1})
+check("napomena 'no safe way' ne propada dok je Sim zauzet",
+      (busy is None or not any("no safe way" in n for n in busy.notes), any("no safe way" in n for n in idle.notes)),
+      (True, True))
+ODD_LAMP2 = dict(ODD_LAMP, id="46")
+LAMP2_TOUCH = dict(LAMP_TOUCH, id="46:1")
+check("deset istih lampi: jedan rezervni potez",
+      second_moment_key(house=[ODD_LAMP, ODD_LAMP2], options=PLATES[:1] + [LAMP_TOUCH, LAMP2_TOUCH]), "dishes")
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

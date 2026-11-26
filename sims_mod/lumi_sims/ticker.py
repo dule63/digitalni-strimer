@@ -88,6 +88,9 @@ class Ticker:
         self.want_options = True
         self._scan = None   # lista u izradi (game_api.OptionScan)
         self._ready = None  # gotova lista, ide uz sledece stanje
+        self.quiet_states = None  # spisak obicnih stanja predmeta (prefiksi) iz kataloga bota (korak B)
+        self.coverage = None      # izvestaj pokrivenosti u izradi (game_api.CoverageScan, lumi.coverage)
+        self.coverage_path = None # gde se upisuje kad je gotov
         # Bot sme da zada samo radnju koja je bila u poslednjoj poslatoj listi.
         self.offered = {}
         self.last_action = None
@@ -184,9 +187,11 @@ class Ticker:
         try:
             snap = snapshot.build()
             if self._ready is not None and snap.get("game_running"):
-                options, stats, pairs = self._ready
+                options, stats, pairs, house = self._ready
                 self._ready = None  # sledeci tik pocinje novu listu
                 snap["options"], snap["options_stats"] = options, stats
+                snap["house"] = house
+                snap["house_quiet"] = len(self.quiet_states or ())
                 game_api.offer_pairs(pairs)
                 self.offered = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
             self.bridge.offer(self._attach(snap))
@@ -306,6 +311,32 @@ class Ticker:
         finally:
             self.test_window = False
 
+    def start_coverage(self, sim_info, path):
+        """lumi.coverage: izvestaj se pravi u delovima uz listu radnji, pa se upise u path."""
+        self.coverage = game_api.CoverageScan(sim_info)
+        self.coverage_path = path
+
+    def _coverage_step(self):
+        scan = self.coverage
+        if scan is None:
+            return
+        try:
+            finished = scan.step()
+        except Exception:
+            log.exception("Izvestaj pokrivenosti nije uspeo.")
+            self.coverage = None
+            return
+        if not finished:
+            return
+        self.coverage = None
+        try:
+            with open(self.coverage_path, "w", encoding="utf-8") as fh:
+                json.dump(scan.data, fh, ensure_ascii=False, indent=1, default=str)
+            log.info("lumi.coverage: %s (%s)", self.coverage_path, scan.data["stats"])
+            game_api.notify("LUMI", "Izvestaj pokrivenosti je upisan.")
+        except Exception:
+            log.exception("Izvestaj pokrivenosti nije upisan.")
+
     def _scan_tick(self):
         if self._reload_due and self._hands is None and self._window is None and self._world is None:
             # Osvezavanje ceka dok grupa radnji, prozor ili proba rade (svi imaju rok) - inace bi se izgubili.
@@ -351,6 +382,7 @@ class Ticker:
             except Exception:
                 log.exception("Provera dok igra stoji nije uspela.")
             return
+        self._coverage_step()   # lumi.coverage: deo izvestaja (~15 ms), samo cita
         try:
             self._advance_scan()
         except Exception:
@@ -368,9 +400,9 @@ class Ticker:
             sim_info = game_api.active_sim_info()
             if sim_info is None:
                 return
-            self._scan = game_api.OptionScan(sim_info)
+            self._scan = game_api.OptionScan(sim_info, quiet=self.quiet_states)
         if self._scan.step():
-            self._ready = (self._scan.options, self._scan.stats, self._scan.pairs)
+            self._ready = (self._scan.options, self._scan.stats, self._scan.pairs, self._scan.house)
             self._scan = None
 
     def _handle_reply(self, reply):
@@ -378,6 +410,8 @@ class Ticker:
             return
         self.want_options = bool(reply.get("want_options", True))
         self.visible_windows = bool(reply.get("windows"))
+        if reply.get("quiet_states"):
+            self.quiet_states = tuple(str(prefix) for prefix in reply["quiet_states"])
         if reply.get("window_plan"):
             self._plan_window(reply["window_plan"])
         if reply.get("window"):
@@ -826,7 +860,7 @@ class Ticker:
         game_api.want_menu_item(None)
         if item["interrupt"]:  # zabavu (TV...) zaustavlja mod tek sada, kao pre ubacivanja
             try:
-                stopped = game_api.stop_leisure(sim_info)
+                stopped = game_api.stop_leisure(sim_info, keep={guid, row["guid"]})
             except Exception:
                 stopped = []
                 log.exception("Zabava nije zaustavljena.")

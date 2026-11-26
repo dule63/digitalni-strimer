@@ -431,5 +431,18 @@ check("brzina, model i stabilnost idu u ElevenLabs",
 plain = tts.Voice(api_key="k", voice_id="v")
 check("podrazumevano: 0.8, flash, 0.5", (plain.speed, plain.model, plain.stability), (0.8, "eleven_flash_v2_5", 0.5))
 
+print_("\n== korak B: spisak obicnih stanja ide modu ==")
+from simsbot import situations  # noqa: E402
+
+quiet_bot = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-quiet-")), "rules")
+saved_quiet = situations.QUIET_STATES
+situations.QUIET_STATES = ("Lighting_", "Test_Ok")
+check("odgovor nosi spisak obicnih stanja", quiet_bot.on_state({"state": dict(FULL_STATE)}).get("quiet_states"),
+      ["Lighting_", "Test_Ok"])
+situations.QUIET_STATES = ()
+check("prazan spisak se ne salje (mod tada ne salje house)",
+      "quiet_states" in quiet_bot.on_state({"state": dict(FULL_STATE)}), False)
+situations.QUIET_STATES = saved_quiet
+
 print_("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

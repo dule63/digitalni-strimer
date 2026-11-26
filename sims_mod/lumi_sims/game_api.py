@@ -387,19 +387,28 @@ def _is_aggregate(affordance):
     return "AggregateSuperInteraction" in _base_names(affordance)
 
 
-def _allowed(affordance):
+def blocked_reason(affordance):
+    """Zasto mod radnju nikad ne nudi (za izvestaj pokrivenosti), ili None."""
     # Zbirnoj radnji se ovo pita posle testa (_scan_affordance), kao u meniju igre (ChoiceMenu.add_aop): pre testa
     # stoji odgovor od poslednje provere igre (proba 2026-10-28: tanjiri na stolu ispali sa spiska).
     if not _is_aggregate(affordance) and not getattr(affordance, "allow_user_directed", True):
-        return False
+        return "not user directed"
     if getattr(affordance, "cheat", False) or getattr(affordance, "debug", False):
-        return False
+        return "cheat/debug"
     name = affordance.__name__
-    if name_words(name) & BLOCKED_WORDS:
-        return False
-    if any(phrase in name.lower() for phrase in BLOCKED_PHRASES):
-        return False
-    return not needs_player_choice(affordance)
+    found = sorted(name_words(name) & BLOCKED_WORDS)
+    if found:
+        return "blocked word: %s" % found[0]
+    phrase = next((phrase for phrase in BLOCKED_PHRASES if phrase in name.lower()), None)
+    if phrase:
+        return "blocked phrase: %s" % phrase
+    if needs_player_choice(affordance):
+        return "picker window"
+    return None
+
+
+def _allowed(affordance):
+    return blocked_reason(affordance) is None
 
 
 # Stavke menija iz poslednje liste: id -> AffordanceObjectPair (AOP). AOP je
@@ -550,6 +559,46 @@ def _nearby_objects(sim):
     return nearby
 
 
+HOUSE_OBJECTS_PER_STEP = 20  # pregled stanja svih predmeta na placu: toliko predmeta po koraku generatora
+# Predmeti u neobicnom stanju se pregledaju uvek, ali najvise ovoliko najblizih (pregled 2026-11-26: ako spisak
+# obicnih stanja propusti cestu vrednost, sve lampe bi se pregledale na svakoj listi).
+MAX_UNUSUAL_OBJECTS = 30
+
+
+def state_values(obj):
+    """Imena trenutnih vrednosti stanja predmeta (state_component._states), prazno kad ih nema."""
+    comp = getattr(obj, "state_component", None)
+    table = getattr(comp, "_states", None) if comp is not None else None
+    if not isinstance(table, dict):
+        return []
+    try:
+        return [getattr(value, "__name__", str(value)) for value in table.values()]
+    except Exception:
+        return []
+
+
+def _quiet_match(value, prefixes, exact):
+    low = value.lower()
+    return low in exact or low.startswith(prefixes)
+
+
+def unusual_states(obj, quiet):
+    """Vrednosti stanja van spiska obicnih (bot ga salje: prefiksi, a '$' na kraju = tacno ime)."""
+    prefixes = tuple(prefix.lower() for prefix in quiet if not prefix.endswith("$"))
+    exact = frozenset(prefix[:-1].lower() for prefix in quiet if prefix.endswith("$"))
+    return [value for value in state_values(obj) if not _quiet_match(value, prefixes, exact)]
+
+
+def _on_active_lot(obj):
+    test = getattr(obj, "is_on_active_lot", None)
+    if not callable(test):
+        return False
+    try:
+        return bool(test())
+    except Exception:
+        return False
+
+
 class OptionScan:
     """Radnje koje Sim sada moze da uradi, pravljene u delovima.
 
@@ -563,11 +612,13 @@ class OptionScan:
     igra ne cuva reference izmedju tikova.
     """
 
-    def __init__(self, sim_info):
+    def __init__(self, sim_info, quiet=None):
         import time
 
         self.options = []
         self.pairs = {}
+        self.house = []   # predmeti na placu u neobicnom stanju (korak B); prazno bez spiska obicnih stanja
+        self._quiet = tuple(quiet) if quiet else None
         self.done = False
         self.stats = {"nearby": 0, "checked": 0, "tested": 0, "from_menu": 0,
                       "ms": 0, "steps": 0, "max_step_ms": 0}
@@ -607,26 +658,63 @@ class OptionScan:
             self.stats["seconds"] = round(time.monotonic() - self._started, 1)
         return self.done
 
+    def _house(self, sim):
+        """Generator: stanja svih predmeta na placu. Neobicni ulaze u self.house; vraca ih (udaljenost, predmet)."""
+        unusual = []
+        for index, obj in enumerate(list(services.object_manager().get_all())):
+            if index and index % HOUSE_OBJECTS_PER_STEP == 0:
+                yield
+            if obj is sim or getattr(obj, "is_sim", False) or not _on_active_lot(obj):
+                continue
+            try:
+                if obj.is_hidden():
+                    continue
+                found = unusual_states(obj, self._quiet)
+                if not found:
+                    continue
+                distance = _distance(sim, obj)
+                self.house.append({"id": str(obj.id), "object": object_name(obj), "obj_type": _target_type(obj),
+                                   "states": found, "distance": round(distance, 1)})
+                unusual.append((distance, obj))
+            except Exception:
+                continue  # predmet je nestao izmedju dva tika
+        unusual.sort(key=lambda pair: pair[0])
+        self._unusual = unusual[:MAX_UNUSUAL_OBJECTS]
+
     def _scan(self, sim, context, nearby):
-        """Generator: jedan korak = jedna radnja jednog predmeta."""
+        """Generator: jedan korak = jedna radnja jednog predmeta.
+
+        Sa spiskom obicnih stanja (korak B) prvo pregleda stanja svih predmeta na placu: predmet u neobicnom
+        stanju se pregleda uvek - i kad je iste vrste kao vec pregledan, i van SEARCH_RADIUS, i preko MAX_OBJECTS.
+        """
         stats = self.stats
         seen_types = set()
         food_seen = 0
-        for distance, obj in nearby:
-            if stats["checked"] >= MAX_OBJECTS:
-                return
+        self._unusual = []
+        if self._quiet:
+            for _ in self._house(sim):
+                yield
+        special = {id(obj) for _, obj in self._unusual}
+        order = list(self._unusual) + [pair for pair in nearby if id(pair[1]) not in special]
+        for distance, obj in order:
+            always = id(obj) in special
+            if stats["checked"] >= MAX_OBJECTS and not always:
+                continue
             try:
                 kind = type(obj).__name__
                 name = object_name(obj)
                 if name.lower().startswith("food"):
                     # Tanjiri hrane svaki posebno: svez obrok i prljav tanjir istog
                     # recepta su iste vrste, a samo svez ima "pojedi".
-                    if food_seen >= MAX_FOOD_OBJECTS:
-                        continue
-                    food_seen += 1
+                    if not always:
+                        if food_seen >= MAX_FOOD_OBJECTS:
+                            continue
+                        food_seen += 1
                     tags = food_tags(obj)
                     if tags:
                         name = "%s (%s)" % (name, ", ".join(tags))  # npr. 'Food Cereal (spoiled)'
+                elif always:
+                    pass    # ne broji se u vrste: obican predmet iste vrste se pregleda i dalje
                 elif kind in seen_types:
                     continue
                 else:
@@ -636,7 +724,8 @@ class OptionScan:
                 continue  # predmet je nestao izmedju dva tika
             if not allowed:
                 continue
-            stats["checked"] += 1
+            if not always:
+                stats["checked"] += 1
             for affordance in allowed:
                 yield
                 stats["tested"] += 1
@@ -719,12 +808,151 @@ def available_actions(sim_info):
     return scan.options, scan.stats
 
 
+# ---------------------------------------------------------------- izvestaj pokrivenosti (lumi.coverage, korak B)
+#
+# Samo cita: sve radnje na svim predmetima na placu, na Simovima i na telefonu, i sva stanja predmeta (sa svim
+# mogucim vrednostima). Ne testira radnje, ne zadaje, ne pauzira - radi u delovima kao OptionScan.
+
+COVERAGE_OBJECTS_PER_STEP = 5
+
+
+def _state_names(obj):
+    """[(ime stanja, ime trenutne vrednosti, [sve moguce vrednosti])] za predmet."""
+    comp = getattr(obj, "state_component", None)
+    table = getattr(comp, "_states", None) if comp is not None else None
+    if not isinstance(table, dict):
+        return []
+    rows = []
+    for state, value in table.items():
+        everything = getattr(state, "values", None)
+        try:
+            everything = everything() if callable(everything) else everything
+            names = [getattr(v, "__name__", str(v)) for v in (everything or ())]
+        except Exception:
+            names = []
+        rows.append((getattr(state, "__name__", str(state)), getattr(value, "__name__", str(value)), names))
+    return rows
+
+
+class CoverageScan:
+    """Izvestaj pokrivenosti u delovima; data je gotov recnik kad step() vrati True."""
+
+    def __init__(self, sim_info):
+        import time
+
+        self.done = False
+        self.data = {"objects": [], "sims": [], "phone": [], "states": {}, "errors": {},
+                     "stats": {"objects": 0, "actions": 0, "steps": 0, "max_step_ms": 0, "ms": 0}}
+        self._busy = 0.0
+        self._started = time.monotonic()
+        self._sim = sim_info.get_sim_instance()
+        if self._sim is None:
+            self.data["errors"]["sim"] = "Sim nije na lotu"
+            self.done = True
+            self._work = iter(())
+            return
+        self._context = _context(self._sim)
+        self._work = self._run()
+
+    def step(self, budget_seconds=SCAN_STEP_SECONDS):
+        import time
+
+        if self.done:
+            return True
+        started = time.perf_counter()
+        while True:
+            try:
+                next(self._work)
+            except StopIteration:
+                self.done = True
+                break
+            except Exception as exc:
+                self.data["errors"]["scan"] = "%s: %s" % (type(exc).__name__, str(exc)[:200])
+                self.done = True
+                break
+            if budget_seconds is not None and time.perf_counter() - started >= budget_seconds:
+                break
+        spent = time.perf_counter() - started
+        self._busy += spent
+        stats = self.data["stats"]
+        stats["steps"] += 1
+        stats["ms"] = int(self._busy * 1000)
+        stats["max_step_ms"] = max(stats["max_step_ms"], int(spent * 1000))
+        if self.done:
+            stats["seconds"] = round(time.monotonic() - self._started, 1)
+        return self.done
+
+    def _row(self, obj, affordance, **extra):
+        row = {"action": _clean_name(affordance.__name__), "object": object_name(obj), "obj_type": _target_type(obj),
+               "kind": (_base_names(affordance) or [""])[0], "mod_blocked": blocked_reason(affordance)}
+        for field, key in (("name_key", _loc_hash(getattr(affordance, "display_name", None))),
+                           ("object_key", object_name_key(obj))):
+            if key:
+                row[field] = key
+        row.update(extra)
+        self.data["stats"]["actions"] += 1
+        return row
+
+    def _run(self):
+        sim, context, data = self._sim, self._context, self.data
+        seen_types = set()
+        for index, obj in enumerate(list(services.object_manager().get_all())):
+            if index % COVERAGE_OBJECTS_PER_STEP == 0:
+                yield
+            if obj is sim or getattr(obj, "is_sim", False) or not _on_active_lot(obj):
+                continue
+            try:
+                states = _state_names(obj)
+                for state, value, everything in states:
+                    entry = data["states"].setdefault(state, {"now": [], "all": everything})
+                    if value not in entry["now"]:
+                        entry["now"].append(value)
+                kind = type(obj).__name__
+                special = bool(states) and any(value != (everything or [value])[0] for _, value, everything in states)
+                if kind in seen_types and not special:
+                    continue
+                seen_types.add(kind)
+                data["stats"]["objects"] += 1
+                for affordance in _affordances(obj, context):
+                    data["objects"].append(self._row(obj, affordance))
+            except Exception as exc:
+                data["errors"]["object %s" % getattr(obj, "id", "?")] = str(exc)[:200]
+        yield
+        try:
+            others = [s.get_sim_instance() if hasattr(s, "get_sim_instance") else s
+                      for s in services.sim_info_manager().instanced_sims_gen()]
+        except Exception as exc:
+            others = []
+            data["errors"]["sims"] = str(exc)[:200]
+        targets = [(sim, "self")] + [(other, "other") for other in others if other is not None and other is not sim]
+        for target, who in targets:
+            yield
+            try:
+                for affordance in _affordances(target, context):
+                    data["sims"].append(self._row(target, affordance, target=who))
+            except Exception as exc:
+                data["errors"]["sim %s" % who] = str(exc)[:200]
+        yield
+        try:
+            for aop in sim.potential_phone_interactions(context):
+                affordance = getattr(aop, "affordance", None)
+                if affordance is not None:
+                    data["phone"].append(self._row(sim, affordance, source="phone"))
+        except Exception as exc:
+            data["errors"]["phone"] = str(exc)[:200]
+
+
 # Radnje koje se nikad ne prekidaju da bi se ubacila druga (spavanje ima
 # posebno budjenje). Namerno siroko - bolje ne prekinuti nego prekinuti jelo.
-ESSENTIAL_WORDS = (
-    "sleep", "nap", "snack", "eat", "meal", "cook", "toilet", "shower", "bath",
-    "work", "career", "school", "homework", "travel",
-)
+# CELE reci imena (name_words): ranije je 'eat' kao deo teksta cuvao i 'seating' (sedenje uz jelo) - to
+# ostaje namerno ('seating', 'sit'). Kucni poslovi (tanjir, ciscenje, popravka) se ne prekidaju: proba
+# 2026-11-26 - stop_leisure je otkazao bas tanjir koji su ruke upravo stavile u red.
+ESSENTIAL_WORDS = frozenset((
+    "sleep", "sleeping", "nap", "napping", "snack", "eat", "eating", "meal", "cook", "cooking", "consume", "food",
+    "toilet", "shower", "bath", "bathe", "bathtub", "work", "career", "school", "homework", "travel",
+    "cleanup", "dish", "dishes", "clean", "repair", "unclog", "mop", "puddle", "trash", "collect",
+    "seating", "sit",
+))
 
 
 def _running_and_queued(sim):
@@ -734,18 +962,51 @@ def _running_and_queued(sim):
     return items
 
 
-def _stop_leisure(sim):
+# TV je zabava i kad kanal ima 'cooking' u imenu ('tv WatchCooking'): bez ovoga tanjir opet ceka iza TV-a.
+LEISURE_FIRST_WORDS = frozenset(("tv", "television", "watch"))
+
+
+def _is_leisure(interaction):
+    found = name_words(interaction.affordance.__name__)
+    return bool(found & LEISURE_FIRST_WORDS) or not found & ESSENTIAL_WORDS
+
+
+def _keeps(keep):
+    """keep moze biti jedan guid64 ili vise njih (ruke: trazena radnja i ona koja je stvarno u redu)."""
+    if keep is None:
+        return frozenset()
+    if isinstance(keep, (set, frozenset, list, tuple)):
+        return frozenset(keep)
+    return frozenset((keep,))
+
+
+def _guid(interaction):
+    guid = getattr(interaction, "guid64", None)
+    return guid if guid is not None else getattr(getattr(interaction, "affordance", None), "guid64", None)
+
+
+def _stop_leisure(sim, keep=None):
     """Zaustavlja zabavu (TV, knjiga...) kao klik na X - da nova radnja krene odmah.
 
-    Bez ovoga igra novu radnju samo stavi u red iza TV-a, pa Sim gleda dalje.
+    Bez ovoga igra novu radnju samo stavi u red iza TV-a, pa Sim gleda dalje. Otkazuje i zabavu koja
+    ceka u redu ISPRED nove radnje (keep = guid64 nove radnje; nje nema u redu - onda sve iz reda),
+    a samu novu radnju nikad.
     """
     from interactions.interaction_finisher import FinishingType
 
+    kept = _keeps(keep)
+    queued = list(tuple(sim.queue)) if getattr(sim, "queue", None) is not None else []
+    if kept:
+        at = next((i for i, item in enumerate(queued) if _guid(item) in kept), None)
+        if at is not None:
+            queued = queued[:at]
     stopped = []
-    for interaction in tuple(sim.si_state):
-        name = interaction.affordance.__name__
-        if any(word in name.lower() for word in ESSENTIAL_WORDS):
+    for interaction in list(tuple(sim.si_state)) + queued:
+        if _guid(interaction) in kept:
             continue
+        if not _is_leisure(interaction):
+            continue
+        name = interaction.affordance.__name__
         interaction.cancel(FinishingType.USER_CANCEL, "LUMI Sims bot")
         stopped.append(_clean_name(name))
     return stopped
@@ -782,7 +1043,7 @@ def push_action(sim_info, option_id, interrupt=False):
     test = sim.test_super_affordance(affordance, obj, context, picked_object=obj)
     if not test:
         return False, "igra ne dozvoljava: %s" % (getattr(test, "reason", None) or test)
-    stopped = _stop_leisure(sim) if interrupt else []
+    stopped = _stop_leisure(sim, keep=affordance.guid64) if interrupt else []
     result = sim.push_super_affordance(affordance, obj, context, picked_object=obj)
     note = (" (zaustavljeno: %s)" % ", ".join(stopped)) if stopped else ""
     return bool(result), str(result) + note
@@ -797,7 +1058,7 @@ def _execute_pair(sim, pair, interrupt):
     test = pair.test(context)
     if not test:
         return False, "igra ne dozvoljava: %s" % (getattr(test, "reason", None) or test)
-    stopped = _stop_leisure(sim) if interrupt else []
+    stopped = _stop_leisure(sim, keep=affordance.guid64) if interrupt else []
     result = pair.test_and_execute(context)
     note = (" (zaustavljeno: %s)" % ", ".join(stopped)) if stopped else ""
     return bool(result), str(result) + note
@@ -874,12 +1135,12 @@ def push_held(sim_info, option_id, pair, interrupt=False):
     return _execute_pair(sim, pair, interrupt)
 
 
-def stop_leisure(sim_info):
-    """Zaustavlja zabavu (TV...) posle radnje koju su ruke stavile u red. Vraca imena zaustavljenih."""
+def stop_leisure(sim_info, keep=None):
+    """Zaustavlja zabavu (TV...) posle radnje koju su ruke stavile u red (keep = njen guid64). Vraca imena."""
     sim = sim_info.get_sim_instance()
     if sim is None or sim.si_state is None:
         return []
-    return _stop_leisure(sim)
+    return _stop_leisure(sim, keep)
 
 
 def queued_actions(sim_info):

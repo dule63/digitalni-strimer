@@ -101,6 +101,43 @@ check("igra je dobila otkazivanje", [c[0] for c in fg.CANCELLED], ["tv_WatchKids
 check("stop_leisure: Sim van placa", game_api.stop_leisure(fg.SimInfo("Ne", "Postoji")), [])
 drain_queue()
 
+print("\n-- stop_leisure: tanjir iza TV-a (proba 2026-11-26) --")
+
+
+class Running:
+    """Radnja koja radi (si_state), sa guid64 kao u igri."""
+
+    def __init__(self, name, guid):
+        self.affordance = type(name, (), {"guid64": guid})
+        self.guid64 = guid
+
+    def cancel(self, finishing_type, reason):
+        fg.CANCELLED.append((self.affordance.__name__, finishing_type, reason))
+
+
+PLATE_GUID = 13161
+running = [Running("tv-watch-romance", 13100), Running("seating_Sit", 13101), Running("cleanup_Dishes_Aggregate", PLATE_GUID)]
+real_si_state = fg.FakeSim.si_state
+fg.FakeSim.si_state = property(lambda self: list(running))
+fg.CANCELLED.clear()
+fg.SIM_INSTANCE.queue.append(fg.QueuedInteraction(fg.aff("tv-watch-sports", 13170), None, "pie"))
+fg.SIM_INSTANCE.queue.append(fg.QueuedInteraction(fg.aff("cleanup_Dishes_Aggregate", PLATE_GUID), None, "pie"))
+stopped = game_api.stop_leisure(SIM_INFO, keep=PLATE_GUID)
+check("tanjir u redu se ne otkazuje sam", "cleanup Dishes Aggregate" not in stopped, True)
+check("TV koji ceka u redu se otkazuje", "tv-watch-sports" in stopped, True)
+check("TV koji radi se otkazuje", "tv-watch-romance" in stopped, True)
+check("sedenje uz jelo ostaje (cela rec, ne 'eat' u 'seating')", "seating Sit" in stopped, False)
+check("tanjir ostaje u redu", [q.affordance.__name__ for q in fg.SIM_INSTANCE.queue], ["cleanup_Dishes_Aggregate"])
+print("\n-- stop_leisure: posle zavrsnog pregleda --")
+running[:] = [Running("tv_WatchCooking", 13102)]
+fg.CANCELLED.clear()
+fg.SIM_INSTANCE.queue.append(fg.QueuedInteraction(fg.aff("book_Read", 13180), None, "pie"))
+stopped = game_api.stop_leisure(SIM_INFO, keep={PLATE_GUID, 13180})
+check("kanal o kuvanju je zabava (TV se zaustavlja)", "tv WatchCooking" in stopped, True)
+check("ruke: u redu je druga radnja nego trazena - ni ona se ne otkazuje", "book Read" in stopped, False)
+fg.FakeSim.si_state = real_si_state
+drain_queue()
+
 
 def menu_for(target_id, ref):
     del EVENTS[:]
