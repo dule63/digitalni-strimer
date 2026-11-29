@@ -35,10 +35,12 @@ import anthropic
 from config import LOG_DIR, REPO_ROOT
 from simsbot import DEFAULT_PORT
 from simsbot.action_lead import ActionLead
+from simsbot.key_lead import KeyLead
 from simsbot.hands.input import PLAYER_QUIET_SECONDS
 from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
 from simsbot.lumi import MODEL, LumiPlayer
+from simsbot.memory import LifeMemory
 from simsbot import situations
 from simsbot.monitor import StateMonitor
 from simsbot.notes import game_summary
@@ -70,7 +72,8 @@ def make_brain(kind: str, log_dir: Path, strings: GameStrings | None = None) -> 
     if not lumi_plays(kind):
         return RuleBrain()
     client = anthropic.Anthropic(api_key=key, timeout=20.0, max_retries=1)
-    brain = LumiLead(LumiPlayer(client, log_dir=log_dir, strings=strings))
+    brain = LumiLead(LumiPlayer(client, log_dir=log_dir, strings=strings),
+                     memory=LifeMemory(REPO_ROOT / "cache" / "lumi_life.json"))
     # Brojevi grupa kreci od vremena pokretanja: stari last_batch iz moda posle restarta bota ne moze da zavrsi novu grupu.
     brain.batch = int(time.time()) % 1_000_000 * 1000
     return brain
@@ -82,11 +85,23 @@ def describe_brain(brain: "RuleBrain | LumiLead") -> str:
     return "Igraju samo pravila (nema ANTHROPIC_API_KEY ili je zadato --brain rules)."
 
 
+# Sim koga LUMI igra na strimu (sejvovi LUMI test / LUMI strim); SIMS_PLAY_AS u .env ili --sim ga menja.
+DEFAULT_PLAY_AS = "Ervin Rogers"
+PLAY_AS_HELP_SECONDS = 15.0   # plumbob i dalje nije prebacen: uputstvo igracu
+
+
 class SimsBot:
     def __init__(self, log_dir: Path = LOG_DIR, brain: str = "lumi", strings: GameStrings | None = None,
-                 hands=None) -> None:
-        """`hands`: bilo sta sa start(job) i start_click(...) - u botu BotHands (pravi kursor), u testovima lazne ruke ili nista."""
+                 hands=None, play_as: str | None = None) -> None:
+        """`hands`: bilo sta sa start(job) i start_click(...) - u botu BotHands (pravi kursor), u testovima lazne ruke ili nista.
+
+        `play_as`: Sim koga LUMI igra (ime i prezime). Dok je plumbob na drugom Simu iz istog domacinstva, LUMI
+        ne igra, a mod prebacuje plumbob; sejv bez tog Sima se igra normalno.
+        """
         self.brain = make_brain(brain, log_dir, strings)
+        self.play_as = play_as
+        self._wrong_since: float | None = None   # od kada je plumbob na pogresnom Simu
+        self._wrong_told = False
         self.hands = hands
         # Strim (attach_stage): kuda idu LUMI-ine recenice i opis igre; prekidac korisnika.
         self.stage = None
@@ -95,6 +110,9 @@ class SimsBot:
         self._lumi_down_said = False
         self.windows = WindowLead(self.brain, hands) if isinstance(self.brain, LumiLead) else None
         self.actions = ActionLead(hands) if isinstance(self.brain, LumiLead) and hands is not None else None
+        # Dan D: brzina i pauza tasterom (rezerva: mod, kao pre). Bez ruku sve ide kao do sada.
+        self.keys = (KeyLead(hands, stopped=self._keys_stopped)
+                     if isinstance(self.brain, LumiLead) and hasattr(hands, "start_keys") else None)
         self.clock = time.monotonic
         self._reload_since: float | None = None
         self._started = False                  # ruke su jednom krenule (ili ih nema) - posle toga se vise ne ceka
@@ -122,6 +140,12 @@ class SimsBot:
         if state.get("knock"):
             # Mod kuca dok igra stoji: samo potvrda, LUMI ne trosi pozive.
             reply = {"ok": True, "action": None, "want_options": False}
+            if self.keys is not None:
+                # Bez ovoga mod ne bi saznao da je pauza od tastera P njegova (held=lumi).
+                try:
+                    reply.update(self.keys.on_state(state, None, self.brain.hold()))
+                except Exception:
+                    log.exception("Tasteri (KeyLead) nisu obradili kucanje.")
             if self._reload_wanted(state):
                 reply["reload_mod"] = True   # igra stoji, a upravo tada mod treba da se osvezi
             return reply
@@ -130,11 +154,21 @@ class SimsBot:
         light = bool(state.get("light"))
         # Na pocetku (igrac jos drzi mis posle pokretanja bota) LUMI ceka ruke - inace bi mod ubacio
         # njen prvi potez bez kursora. Samo jednom: kasnije pomeren mis i dalje predaje radnje modu.
+        wrong_sim = None if light else self._wrong_sim(state)
         if light or not self._hands_started():
             result, want_options, messages = None, self._want_options, []
+        elif wrong_sim is not None:
+            result, want_options, messages = None, False, wrong_sim
         else:
             result, want_options, messages = self.brain.decide(state)
             self._want_options = want_options
+            # Dan D: panel ide u red ruku pre klika radnje (kao igrac koji prvo pogleda, pa uradi).
+            look = self.brain.take_look() if self.keys is not None and hasattr(self.brain, "take_look") else None
+            if look:
+                try:
+                    self.keys.look(look)
+                except Exception:
+                    log.exception("Panel nije otvoren.")
         if not light:
             self._tell_stage(state)   # i dok ruke cekaju miran mis: chat mora da zna da LUMI igra
         # Obicne radnje: ruke ih zadaju klikom, mod ih ubacuje tek kad ruke zakazu (ActionLead).
@@ -170,16 +204,49 @@ class SimsBot:
             reply.update(result or {})  # 'actions' (do 3 radnje redom) ili 'action' (budjenje)
             reply.update(window_reply)  # 'windows', 'window_plan', 'window'
             reply.update(action_reply)  # 'hands_job', 'pie_seen' dok ruke rade na radnji
-            if not light:
-                reply["speed"] = self.brain.speed(state)
             hold = self.brain.hold()
-            if hold:
-                reply["hold"] = hold  # LUMI ne odgovara - mod drzi igru na pauzi
+            keys_reply = None
+            if self.keys is not None:
+                try:
+                    keys_reply = self.keys.on_state(state, None if light else self.brain.speed(state), hold)
+                except Exception:
+                    log.exception("Tasteri (KeyLead) nisu obradili stanje - brzinu drzi mod.")
+            if keys_reply is not None:
+                reply.update(keys_reply)   # 'keys' (bot pritiska tastere) ili rezerva: 'speed', 'hold', 'unpause'
+            else:
+                if not light:
+                    reply["speed"] = self.brain.speed(state)
+                if hold:
+                    reply["hold"] = hold  # LUMI ne odgovara - mod drzi igru na pauzi
         else:
             reply["action"] = result
+        if wrong_sim is not None:
+            reply["play_as"] = self.play_as   # mod prebacuje plumbob (game_api.switch_active_sim)
         if self._reload_wanted(state):
             reply["reload_mod"] = True  # mod ucita noviju razvojnu kopiju (build.py --install) ako postoji
         return reply
+
+    def _keys_stopped(self) -> bool:
+        """Tasteri stoje: prekidac korisnika, ili ruke jos cekaju miran mis (proba 29.11.: to se brojalo kao neuspeh)."""
+        started = getattr(self.hands, "started", None)
+        return self.operator_hold or (started is not None and not started())
+
+    def _wrong_sim(self, state: dict) -> list[str] | None:
+        """Poruke kad je plumbob na drugom Simu iz domacinstva (LUMI tada ne igra), inace None."""
+        name = state.get("name")
+        if (not self.play_as or not name or name == self.play_as
+                or self.play_as not in (state.get("household") or [])):
+            self._wrong_since, self._wrong_told = None, False
+            return None
+        now = self.clock()
+        messages = []
+        if self._wrong_since is None:
+            self._wrong_since = now
+            messages.append(f"Igra vodi {name}, a LUMI igra {self.play_as} - mod prebacuje plumbob.")
+        elif now - self._wrong_since >= PLAY_AS_HELP_SECONDS and not self._wrong_told:
+            self._wrong_told = True
+            messages.append(f"Plumbob nije prebacen ({self.play_as} je mozda van kuce) - klikni njegov portret dole levo.")
+        return messages
 
     # ------------------------------------------------------------ strim
 
@@ -320,6 +387,8 @@ async def main() -> None:
                         help="LUMI bira u prozorima, mod predaje bez kursora")
     parser.add_argument("--stream", action="store_true",
                         help="strim: Twitch chat, glas i avatar iz .env - LUMI igra i prica sa chatom")
+    parser.add_argument("--sim", default=os.getenv("SIMS_PLAY_AS", DEFAULT_PLAY_AS), metavar="IME",
+                        help=f"Sim koga LUMI igra (podrazumevano {DEFAULT_PLAY_AS}; prazno = ko god je izabran)")
     parser.add_argument("--fake-chat", type=Path, metavar="FAJL",
                         help="kao --stream, ali chat stize iz snimljenog fajla (proba bez Twitcha)")
     args = parser.parse_args()
@@ -332,7 +401,7 @@ async def main() -> None:
     hands = None
     if lumi_plays(args.brain) and not args.no_hands and sys.platform == "win32":
         hands = BotHands(LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S"), strings=strings)
-    bot = SimsBot(args.log_dir, args.brain, strings, hands)
+    bot = SimsBot(args.log_dir, args.brain, strings, hands, play_as=args.sim.strip() or None)
     server = StateServer(port, bot.on_state)
     server.start()
     log.info("Sims bot slusa na 127.0.0.1:%d. Pokreni Sims i ucitaj sejv. Ctrl+C za kraj.", port)

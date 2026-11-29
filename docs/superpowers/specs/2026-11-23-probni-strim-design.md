@@ -93,8 +93,9 @@ katalog iz cilja 2 mora da bude spreman (nova situacija = novi unos, ne nova arh
 | uto 1.12. | **Probni strim** | — |
 
 Redosled po važnosti, ako nešto kasni (odluka korisnika 23.11.): A → B → C → D (prvo
-promašaji, pa tastatura). Navike igrača (paneli, okretanje i zum kamere, bezopasne
-greške) dolaze tek ako ostane vremena i prve otpadaju. Korak E se ne preskače.
+promašaji, pa tastatura sa panelima, pa ikonica telefona). Navike igrača (okretanje i zum
+kamere, bezopasne greške) dolaze tek ako ostane vremena i prve otpadaju. Paneli tasterima
+više nisu navika nego obavezan deo koraka D (odluka korisnika 26.11.). Korak E se ne preskače.
 
 ## Kućni red (zaključan 24.11.)
 
@@ -359,7 +360,28 @@ zaobilaze. Ocenu daje korisnik gledajući igru.
 **Tastatura:** po `docs/superpowers/specs/2026-10-28-tastatura-design.md` i planu
 `docs/superpowers/plans/2026-10-28-tastatura.md` (prebačeni na ovu granu): kamera `W A S D`,
 brzina `1 2 3` i pauza `P` tasterom uz proveru iz stanja i rezervu moda, `Enter` na Sima.
-Paneli (`O R L J G I Y`) i okretanje/zum spadaju u navike igrača — samo ako ostane vremena.
+Okretanje i zum kamere spadaju u navike igrača — samo ako ostane vremena.
+
+**Paneli tasterima — obavezan deo koraka D (odluka korisnika 26.11.).** Izvode se po odeljku
+„Paneli“ iz dizajna tastature: `O` potrebe, `R` odnosi, `L` veštine, `J` karijera,
+`G` aspiracija, `I` inventar, `Y` osobine. Panel se uvek otvara tasterom, nikad klikom na
+jezičak (taster ne može da promaši). Odnosi i aspiracija stižu iz koraka C, pa su `R` i `G`
+od tada na spisku. Izmena u odnosu na dizajn od 28.10.: panel se **koristi aktivno i uvek
+komentariše**.
+- LUMI otvara panel otprilike jednom u 3–5 mirnih poteza (`free`, `own`, `long`, `event`),
+  nikad u hitnom potezu ni za vreme požara *(moja procena)*.
+- Kad je panel otvoren, LUMI-in `say` mora da kaže nešto što u panelu stvarno piše (veština
+  koja raste, odnos sa nekim, cilj iz aspiracije, šta joj se ne sviđa u potrebama). Ako
+  odgovor to nema, panel se ne otvara u tom potezu.
+- Događaj iz igre sam predloži panel: nov nivo veštine → `L`, promena odnosa → `R`, cilj ili
+  etapa aspiracije → `G`, posao ili škola → `J`.
+- Posle 3–8 s ruke vrate jezičak na potrebe tasterom `O`, kao igrač.
+
+**Ikonica telefona rukama (odluka korisnika 26.11.):** u koraku C radnju telefona ubacuje mod.
+U koraku D, posle promašaja i tastature, ruke uče ikonicu telefona dole levo: traže je po
+sačuvanoj slici, kliknu i proveravaju da se otvorio baš meni telefona (mod to vidi). Ako
+meni nije otvoren, radnju preuzima mod, bez drugog klika naslepo. Ako ne stane 28.11.,
+radi se 30.11.
 
 ## E — Generalna proba i spremnost za strim
 

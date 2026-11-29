@@ -61,11 +61,11 @@ check("bara se brise, ime bez DEBUG", option_text(MOP, strings_with({0xB14F53FC:
 check("TV zakljucavanje je blokirano", situations.blocked_reason(TV_UNLOCK) is not None, True)
 check("debug tekst je blokiran", situations.blocked_reason(TV, text="Fix Me (** DEBUG **)") is not None, True)
 check("obicna radnja nije blokirana", situations.blocked_reason(TV), None)
+# lumi.coverage 29.11: 5 nepoznatih radnji.
+for action in ("Add To World", "Put Away Item", "stereo LoudNoisesTurnOff"):
+    check("blokirano: %s" % action, situations.blocked_reason({"action": action, "object": "Food PBJ"}) is not None, True)
 
 print("\n== katalog ==")
-check("red iz specifikacije", situations.HOUSE_ORDER,
-      ("meal-eat", "task-repair", "repair", "unknown", "task", "meal-clean", "dishes", "cleaning", "puddles",
-       "homework", "bed"))
 check("svaki unos ima poznatu oblast", all(s.area in situations.AREAS for s in situations.CATALOG), True)
 check("kljucevi su jedinstveni", len({s.key for s in situations.CATALOG}), len(situations.CATALOG))
 check("oblast za bare", situations.area_of(MOP), "kuca")
@@ -79,6 +79,9 @@ check("nalaz iz stanja: poznato", [(f.thing, f.situation and f.situation.key) fo
 check("nalaz iz stanja: nepoznato", [f.situation for f in situations.findings(HOUSE_ODD)], [None])
 check("obicno stanje nije nalaz", situations.findings(HOUSE_QUIET), [])
 check("bez house nema nalaza", situations.findings({}), [])
+PUDDLE_INSIDE = {"house": [{"id": "70", "object": "Puddle Small", "obj_type": "Puddle", "states": ["Puddle_State_Inside"]}]}
+check("Puddle_State_Inside -> puddles (dan D)", [f.situation and f.situation.key for f in situations.findings(PUDDLE_INSIDE)],
+      ["puddles"])
 check("radnje na predmetu", ids(situations.options_on("30", [FIX_STOVE_FAR, TV])), ["30:1"])
 
 print("\n== opasno ostaje zasticeno, ali nikad bez izlaza ==")
@@ -146,6 +149,71 @@ done = subprocess.run([sys.executable, str(REPO / "scripts" / "coverage_report.p
                       capture_output=True, text=True)
 check("izlazni kod sa nepoznatim", done.returncode, 1)
 situations.QUIET_STATES = ("Test_Ok",)
+
+print("\n== korak C: drustvo i telefon ==")
+from simsbot import rules  # noqa: E402
+
+GREET_MIA = {"id": "902:1:0", "action": "social Greet Neighbor", "object": "Mia Moon", "target": "other",
+             "person": "902", "obj_type": "sim"}
+WELCOME = {"id": "902:2:0", "action": "door Welcome", "object": "Mia Moon", "target": "other", "person": "902"}
+GO_AWAY = {"id": "902:3", "action": "social GoAway Neighbor", "object": "Mia Moon", "target": "other", "person": "902"}
+ASK_TO_LEAVE = {"id": "902:4", "action": "ask toLeaveLot", "object": "Mia Moon", "target": "other", "person": "902"}
+GOODBYE = {"id": "902:5:0", "action": "mixer social SayGoodbye", "object": "Mia Moon", "target": "other",
+           "person": "902", "category": "7001"}
+CHAT_DAVID = {"id": "901:9501:3", "action": "mixer social Chat targeted Friendly", "object": "David Rogers",
+              "target": "other", "person": "901", "obj_type": "sim", "category": "7001"}
+PHONE_CHAT = {"id": "phone:1:0", "action": "phone Picker Chat", "object": "phone", "source": "phone"}
+PHONE_INVITE = {"id": "phone:2:1", "action": "phone Picker Invite Over", "object": "phone", "source": "phone"}
+PHONE_TAKE_PTO = {"id": "phone:3:2", "action": "phone TakePTO HighSchool", "object": "phone", "source": "phone"}
+PHONE_ASK_ON_DATE = {"id": "phone:4:3", "action": "Travel DummyInteractions Phone AskOnDate Teen", "object": "phone",
+                     "source": "phone"}
+PHONE_SERVICES = {"id": "phone:5:4", "action": "phone PickServices Start Services", "object": "phone",
+                  "source": "phone"}
+PHONE_PAY_BILLS = {"id": "phone:6:5", "action": "phone PayBills", "object": "phone", "source": "phone"}
+EXTINGUISH_DAVID = {"id": "901:7:0", "action": "fire ExtinguishSim", "object": "David Rogers", "target": "other",
+                    "person": "901"}
+DAYDREAM = {"id": "800:8", "action": "sim Daydream", "object": "Ervin Rogers", "target": "self", "obj_type": "sim"}
+check("red iz specifikacije", situations.HOUSE_ORDER,
+      ("door", "talk", "meal-eat", "task-repair", "repair", "unknown", "task", "meal-clean", "dishes", "cleaning",
+       "puddles", "homework", "bed"))
+check("prvo vrata, razgovor, ispracaj, pa poziv za sto (proba 29.11.)", situations.FIRST_ORDER, ("door", "talk", "guest-leave", "meal-call"))
+check("kucni poslovi bez prvih", situations.HOUSE_CHORES[:2], ("meal-eat", "task-repair"))
+check("pozdrav na vratima", [situations.is_greeting(o) for o in (GREET_MIA, WELCOME, GO_AWAY, CHAT_DAVID)],
+      [True, True, True, False])
+check("odlazak je ispracaj", [situations.is_goodbye(o) for o in (ASK_TO_LEAVE, GOODBYE, GO_AWAY, CHAT_DAVID)],
+      [True, True, True, False])
+check("telefon i Simovi su za drustvo", [situations.is_social_need(o) for o in (PHONE_CHAT, PHONE_INVITE, CHAT_DAVID,
+                                                                                 PHONE_PAY_BILLS, DAYDREAM)],
+      [True, True, True, False, False])
+check("telefon: godisnji odmor blokiran", situations.blocked_reason(PHONE_TAKE_PTO) is not None, True)
+check("telefon: izlazak blokiran", situations.blocked_reason(PHONE_ASK_ON_DATE) is not None, True)
+check("telefon: chat nije blokiran", situations.blocked_reason(PHONE_CHAT), None)
+check("telefon: majstor", situations.is_phone_service(PHONE_SERVICES), True)
+check("pokvaren TV bez izlaza: telefon-majstor je izlaz",
+      situations.safe_exits([FIX_TV, PHONE_SERVICES], {"Handiness": 1}), ([PHONE_SERVICES], []))
+check("telefon-majstor je jedini izlaz za TV", situations.phone_exits([FIX_TV, PHONE_SERVICES], {"Handiness": 1}),
+      ["tv"])
+check("sa majstorom na TV-u telefon ne treba", situations.phone_exits([FIX_TV, HIRE_TV, PHONE_SERVICES], {}), [])
+check("racuni preko telefona", situations.situation("bills").solves(PHONE_PAY_BILLS), True)
+check("gasenje Sima je pozar", rules.fire_action_kind(EXTINGUISH_DAVID), "extinguish")
+check("mikser je druzenje", situations.area_of(CHAT_DAVID), "druzenje")
+check("telefon je telefon", situations.area_of(PHONE_CHAT), "telefon")
+check("social vise nije 'later'", situations.situation("social").handled_by, "guard")
+check("unosi za drustvo postoje", all(situations.situation(k) for k in ("door", "talk", "guest-leave", "passerby",
+                                                                          "phone-call", "outing")), True)
+check("napomena za vrata", "door" in situations.situation("door").note.lower(), True)
+
+print("\n== nepoznate iz probe 27.11. ==")
+_self = {"obj_type": "sim", "object": "sim", "target": "self"}
+check("Call Over na sebi: blokirano", situations.area_of(dict(_self, action="sim CallOver")), "blokirano")
+check("Call Over na drugom: druzenje", situations.area_of(dict(_self, action="sim CallOver", target="other")), "druzenje")
+check("posmatranje razgovora: blokirano", situations.area_of(dict(_self, action="aggregate SocialObservation Chat")),
+      "blokirano")
+check("Look at the Bright Side: zabava", situations.area_of(dict(_self, action="self Cheerful LookAtBrightside")), "zabava")
+check("Snuggle (Carry Hug) je blokiran",
+      situations.blocked_reason({"action": "socialMixerInteraction Carry Hug", "target": "other"}) is not None, True)
+check("obican zagrljaj nije blokiran",
+      situations.blocked_reason({"action": "mixer social Hug Friendly", "target": "other"}), None)
 
 print()
 print("SVE PROLAZI" if ok else "IMA PADOVA")

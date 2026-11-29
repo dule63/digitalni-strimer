@@ -315,5 +315,144 @@ check("mod zapamti spisak", T.quiet_states, ("Test_Ok",))
 T._handle_reply({"want_options": True})
 check("odgovor bez spiska ne brise zapamceni", T.quiet_states, ("Test_Ok",))
 
+print("\n== korak C: radnje na Simovima, na sebi i telefon ==")
+from collections import Counter  # noqa: E402
+
+FRIENDLY_GUID, JOKES_GUID = fg.FRIENDLY.guid64, fg.JOKES.guid64
+
+
+def mixer(name, guid, cat):
+    return type(name, (), {"guid64": guid, "allow_user_directed": True, "category": cat})
+
+
+def social(name, guid, mixers, user=False, refused=()):
+    # Kao SuperInteraction.potential_pie_menu_sub_interactions_gen u igri: scoring_gsi_handler bez podrazumevane
+    # vrednosti, a daje parove (aop, rezultat testa) - meni igre ih ne testira ponovo (ChoiceMenu.add_potential_aops).
+    def gen(cls, target, context, scoring_gsi_handler, **kwargs):
+        for m in mixers:
+            yield fg.FakeAOP(m, target), fg.TestResult(m not in refused)
+    return type(name, (), {"guid64": guid, "allow_user_directed": user,
+                           "potential_pie_menu_sub_interactions_gen": classmethod(gen)})
+
+
+CHAT = mixer("mixer_social_Chat_targeted_Friendly", 9501, fg.FRIENDLY)
+JOKE = mixer("mixer_social_TellJoke", 9502, fg.JOKES)
+MANY = [mixer("mixer_social_Many%02d" % i, 9600 + i, fg.FRIENDLY if i % 2 else fg.JOKES) for i in range(60)]
+fg.register(CHAT, JOKE, *MANY)
+REFUSED = mixer("mixer_social_Flirt_Refused", 9503, fg.FRIENDLY)
+fg.register(REFUSED)
+SOCIAL = social("social_Friendly_Super", 9500, [CHAT, JOKE, REFUSED], refused=(REFUSED,))
+SOCIAL_MANY = social("social_Many_Super", 9599, MANY)
+DAVID = fg.FakePerson(901, "David", "Rogers", household=True, position=fg.pos(1, 1), room=3,
+                      affs=[SOCIAL, SOCIAL_MANY, fg.aff("social_GoAway_Neighbor", 9505)])
+MIA = fg.FakePerson(902, "Mia", "Moon", position=fg.pos(2, 1), room=3, affs=[SOCIAL])
+SHOWER_C = fg.GameObject(4101, "object_showerC", fg.pos(0.4, 0.1), [fg.aff("showerC_TakeShower", 9701)])
+SHOWER_C.users = [DAVID]
+BED_C = fg.GameObject(4102, "object_bedTwinC", fg.pos(0.5, 0.1), [fg.aff("bedTwinC_Sleep", 9702)])
+DAVID.bed = BED_C
+fg.OBJECTS.extend([SHOWER_C, BED_C])
+fg.PEOPLE[:] = [DAVID, MIA]
+fg.FakeSim._super_affordances = fg.register(fg.aff("sim_Daydream", 9801), fg.aff("homework_DoHomework", 9802))
+PHONE_AFFS = fg.register(fg.aff("phone_Picker_Chat", 9901, base=fg.PickerSuperInteraction),
+                         fg.aff("purchase_Vacation_phone", 9902, base=fg.PickerSuperInteraction),
+                         fg.aff("phone_PayBills", 9903))
+fg.FakeSim.potential_phone_interactions = lambda self, ctx: iter([fg.FakeAOP(a, self) for a in PHONE_AFFS])
+found = scan(quiet=None)
+opts = found.options
+check("mikser na Davidu je na spisku", any(o["action"].startswith("mixer social Chat") and o.get("person") == "901"
+                                           for o in opts), True)
+chat = next((o for o in opts if o["action"].startswith("mixer social Chat") and o.get("person") == "901"), {})
+check("mikser ima kategoriju i metu", (chat.get("category"), chat.get("target")), (str(FRIENDLY_GUID), "other"))
+check("id miksera nosi guid miksera", chat.get("id", "").split(":")[:2], ["901", str(CHAT.guid64)])
+check("par miksera je sacuvan (ruke i mod ga zadaju)",
+      getattr(found.pairs.get(chat.get("id")), "affordance", None) is CHAT, True)
+check("mikser koji je igra odbila (rezultat testa) nije na spisku",
+      any(o["action"].startswith("mixer social Flirt") for o in opts), False)
+check("drustvena radnja bez allow_user_directed daje miksere, a sama nije na spisku",
+      any(o["action"] == "social Friendly Super" for o in opts), False)
+check("obicna radnja na Simu ostaje",
+      any(o["action"] == "social GoAway Neighbor" and o.get("person") == "901" for o in opts), True)
+check("radnja na sebi", any(o.get("target") == "self" and o["action"] == "sim Daydream" for o in opts), True)
+check("domaci na sebi (iz inventara, bez ekrana inventara)",
+      any(o.get("target") == "self" and "homework" in o["action"].lower() for o in opts), True)
+check("telefon: Chat (prozor za izbor) je na spisku",
+      any(o.get("source") == "phone" and "Picker Chat" in o["action"] for o in opts), True)
+check("telefon: id je phone:...", all(o["id"].startswith("phone:") for o in opts if o.get("source") == "phone")
+      and any(o.get("source") == "phone" for o in opts), True)
+check("telefon: Vacation picker nije", any("Vacation" in o["action"] for o in opts), False)
+check("telefon: racuni", any(o["action"] == "phone PayBills" for o in opts), True)
+
+print("\n== telefon: prozor za izbor Sima, kontekst menija telefona (proba 28.11.) ==")
+INVITE = fg.aff("phone_Picker_Invite_Over", 9904, base=fg.PickerSuperInteraction)
+TEXT = fg.aff("phone_Picker_Text", 9905, base=fg.PickerSuperInteraction)
+fg.register(INVITE, TEXT)
+
+
+class _MenuOnlyAOP(fg.FakeAOP):
+    """Kao igra: radnja sa prozorom za izbor prolazi samo iz menija telefona."""
+
+    def test(self, context):
+        if context.source != fg.InteractionContext.SOURCE_PIE_MENU:
+            return fg.TestResult(False, "needs the phone menu")
+        return fg.TestResult(True)
+
+
+class _NeverAOP(fg.FakeAOP):
+    def test(self, context):
+        return fg.TestResult(False, "no one to text")
+
+
+fg.FakeSim.potential_phone_interactions = lambda self, ctx: iter([_MenuOnlyAOP(INVITE, self), _NeverAOP(TEXT, self)])
+phone_scan = scan(quiet=None)
+invite = next((o for o in phone_scan.options if "Invite Over" in o["action"]), None)
+check("Invite Over iz menija telefona je na spisku", invite is not None, True)
+check("radnja koju igra ne da ni iz menija nije na spisku",
+      any("Picker Text" in o["action"] for o in phone_scan.options), False)
+game_api._OFFERED_PAIRS.clear()
+game_api._OFFERED_PAIRS.update(phone_scan.pairs)
+fg.PUSHED.clear()
+ok_push, why_push = game_api.push_action(fg.LUMI_SIM, invite["id"]) if invite else (False, "nema")
+check("Invite Over se zadaje kontekstom menija telefona", (ok_push, [p[0] for p in fg.PUSHED]),
+      (True, ["phone_Picker_Invite_Over"]))
+fg.FakeSim.potential_phone_interactions = lambda self, ctx: iter([fg.FakeAOP(a, self) for a in PHONE_AFFS])
+check("dva Sima iste klase: oba pregledana", {o.get("person") for o in opts if o.get("target") == "other"},
+      {"901", "902"})
+counts = Counter(o["person"] for o in opts if o.get("target") == "other" and "category" in o)
+check("najvise 40 miksera po Simu", max(counts.values() or [0]) <= getattr(game_api, "MAX_SOCIALS_PER_PERSON", 0) == 40,
+      True)
+many = Counter(o.get("category") for o in opts if o.get("person") == "901" and o["action"].startswith("mixer social Many"))
+check("kategorije ravnomerno, ne prvih 40", (sum(many.values()) > 0, abs(many[str(FRIENDLY_GUID)] - many[str(JOKES_GUID)]) <= 1),
+      (True, True))
+shower = next(o for o in opts if o["object"].startswith("showerC"))
+bed = next(o for o in opts if o["object"].startswith("bedTwinC"))
+check("tus koji koristi David", shower.get("used_by"), ["901"])
+check("slobodan predmet nema used_by", "used_by" in bed, False)
+check("Davidov krevet", bed.get("bed_owner"), "901")
+check("soba predmeta", shower.get("room", "nema"), None)
+fg.OBJECTS.append(FAR_STOVE)
+order = scan(quiet=("Test_Ok",)).options
+first_stove = next(i for i, o in enumerate(order) if o["id"].startswith("%d:" % FAR_STOVE_ID))
+first_person = next((i for i, o in enumerate(order) if o.get("target") == "other"), -1)
+check("predmet u neobicnom stanju se pregleda pre Simova", 0 <= first_stove < first_person, True)
+fg.OBJECTS.remove(FAR_STOVE)
+snap_c = {"categories": {}}
+ticker.add_option_categories(snap_c, [{"id": "901:9501:0", "category": str(FRIENDLY_GUID)}, {"id": "1:2"}])
+check("kategorije radnji idu u stanje (sa roditeljem)", sorted(snap_c["categories"]), sorted([str(FRIENDLY_GUID)]))
+snap_j = {}
+ticker.add_option_categories(snap_j, [{"id": "901:9502:1", "category": str(JOKES_GUID)}])
+check("podkategorija nosi i roditelja", sorted(snap_j["categories"]), sorted([str(JOKES_GUID), str(FRIENDLY_GUID)]))
+
+fg.FakeSim.test_super_affordance = slow_test
+timed = game_api.OptionScan(fg.LUMI_SIM)
+while not timed.step():
+    pass
+check("korak ne prelazi 15 ms (uz rezervu)", timed.stats["max_step_ms"] <= 30, True)
+fg.FakeSim.test_super_affordance = real_test
+fg.PEOPLE[:] = []
+fg.FakeSim._super_affordances = ()
+del fg.FakeSim.potential_phone_interactions
+for obj in (SHOWER_C, BED_C):
+    fg.OBJECTS.remove(obj)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

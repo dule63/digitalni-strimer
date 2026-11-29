@@ -1045,12 +1045,13 @@ windows.IDLE_FIRST_WAIT = 1.0
 print("\n== kamera prati Sima (SimFollow) ==")
 from types import SimpleNamespace  # noqa: E402
 
-from simsbot.hands.idle import FOLLOW_AFTER_SECONDS, SimFollow  # noqa: E402
+from simsbot.hands.idle import FOLLOW_AFTER_SECONDS, FOLLOW_REPEAT_SECONDS, SimFollow  # noqa: E402
+from simsbot.hands.jobs import ModEvents  # noqa: E402
 
 
 class FollowEvents:
     def __init__(self):
-        self.pos, self.window = [0.0, 0.0, 0.0], None
+        self.pos, self.window, self.focused = [0.0, 0.0, 0.0], None, 0
 
     def sim_pos(self):
         return self.pos
@@ -1061,26 +1062,146 @@ class FollowEvents:
     def window_open(self):
         return self.window
 
+    def focus_sim(self):
+        self.focused += 1
+
 
 clock = Clock()
 follow_events = FollowEvents()
 pans = []
+# Proba 27.11: strelice su odvele kameru daleko od placa (polozaj kamere iz moda ne prati strelice).
+# Sada kameru vraca mod (kao klik na portret Sima), strelice se ne koriste.
 fake_pie = SimpleNamespace(events=follow_events, now=lambda: clock.now,
                            memory=SimpleNamespace(lift=lambda kind: 0.9, focal=lambda h: 1.6 * h, mirror=lambda: 1),
                            pan_to=lambda job, rect: pans.append(job.target["pos"]) or True)
 follow = SimFollow(fake_pie, lambda: screen.Rect(0, 0, 1920, 1200))
-check("Sim u kadru: kamera miruje", (follow.step(), pans), (False, []))
+check("Sim u kadru: kamera miruje", (follow.step(), follow_events.focused), (False, 0))
 follow_events.pos = [60.0, 0.0, 0.0]
 first = follow.step()
 clock.now += FOLLOW_AFTER_SECONDS - 0.5
-check("van kadra kratko (prolazi kraj ivice): jos ceka", (first, follow.step(), pans), (False, False, []))
+check("van kadra kratko (prolazi kraj ivice): jos ceka", (first, follow.step(), follow_events.focused), (False, False, 0))
 clock.now += 1.0
-check("van kadra 2 s: strelice ka Simu", (follow.step(), pans), (True, [[60.0, 0.0, 0.0]]))
+check("van kadra 2 s: mod vraca kameru, strelice ne", (follow.step(), follow_events.focused, pans), (True, 1, []))
+clock.now += FOLLOW_AFTER_SECONDS + 1
+follow.step()
+check("i dalje van kadra: ne trazi ponovo odmah", (follow.step(), follow_events.focused), (False, 1))
+clock.now += FOLLOW_REPEAT_SECONDS
+check("posle FOLLOW_REPEAT_SECONDS: opet", (follow.step(), follow_events.focused), (True, 2))
 follow_events.window = 7
-clock.now += 5.0
-check("otvoren prozor igre: kamera se ne dira", (follow.step(), follow.step(), len(pans)), (False, False, 1))
+clock.now += FOLLOW_REPEAT_SECONDS + 5.0
+check("otvoren prozor igre: kamera se ne dira", (follow.step(), follow.step(), follow_events.focused), (False, False, 2))
 follow_events.window, follow_events.pos = None, None
 check("Sim nije na placu (skola): nista", follow.step(), False)
+
+# Dan D: Sim daleko van kadra - prvo Enter (kao igrac), mod tek kad Enter ne uspe.
+enter_calls = []
+enter_ok = [True]
+enter_memory = SimpleNamespace(lift=lambda kind: 0.9, focal=lambda h: 1.6 * h, mirror=lambda: 1,
+                               enter_works=lambda: enter_ok[0] is not None, enter_retry=lambda: False)
+enter_pie = SimpleNamespace(events=follow_events, now=lambda: clock.now, memory=enter_memory,
+                            center_on_sim=lambda pos: enter_calls.append(list(pos)) or bool(enter_ok[0]))
+enter_follow = SimFollow(enter_pie, lambda: screen.Rect(0, 0, 1920, 1200))
+follow_events.pos, focused_before = [60.0, 0.0, 0.0], follow_events.focused
+enter_follow.step()
+clock.now += FOLLOW_AFTER_SECONDS + 0.5
+check("Sim daleko van kadra: Enter, bez moda", (enter_follow.step(), len(enter_calls), follow_events.focused - focused_before),
+      (True, 1, 0))
+enter_ok[0] = False
+clock.now += FOLLOW_REPEAT_SECONDS + 1
+enter_follow.step()
+clock.now += FOLLOW_AFTER_SECONDS + 0.5
+check("Enter ne uspe: odmah mod (focus_sim)", (enter_follow.step(), len(enter_calls), follow_events.focused - focused_before),
+      (True, 2, 1))
+enter_ok[0] = None                       # Enter proglasen neispravnim (enter_works False, bez nove probe)
+clock.now += FOLLOW_REPEAT_SECONDS + 1
+enter_follow.step()
+clock.now += FOLLOW_AFTER_SECONDS + 0.5
+check("Enter ne radi: preskace se, mod odmah", (enter_follow.step(), len(enter_calls), follow_events.focused - focused_before),
+      (True, 2, 2))
+
+print("\n== kursor: svaki pokret kroz ljudsku putanju (dan D) ==")
+import re as _re  # noqa: E402
+outside = []
+for path in sorted((REPO / "src" / "simsbot" / "hands").glob("*.py")):
+    for number, text in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        if _re.search(r"backend\.move\(", text):
+            outside.append("%s:%d" % (path.name, number))
+inside = [where for where in outside if where.startswith("input.py:")]
+check("kursor: backend.move samo u Hands._travel (input.py)", (len(inside), [w for w in outside if w not in inside]), (1, []))
+
+events = ModEvents()
+check("bez naloga: odgovor prazan", events.reply_fields(), {})
+events.focus_sim()
+check("zahtev za kameru ide modu i bez naloga ruku", events.reply_fields(), {"focus_sim": 1})
+events.focus_sim()
+check("svaki zahtev ima nov broj", events.reply_fields(), {"focus_sim": 2})
+
+print("\n== tasteri (dan D, tastatura) ==")
+from simsbot.hands import input as hands_input  # noqa: E402
+from simsbot.hands.jobs import run_keys  # noqa: E402
+
+check("KEYS: svi tasteri iz spec-a postoje", all(k in hands_input.KEYS for k in "1230polrjgiywasdzx,."), True)
+check("KEYS: p je 0x19, nije prosiren", hands_input.KEYS["p"], (0x19, False))
+key_clock = Clock()
+key_backend = FakeBackend(key_clock)
+key_hands = hands_input.Hands(key_backend, random.Random(5))
+key_hands.tap("p")
+check("tap: jedan pritisak tacnog scan koda", [e for e in key_backend.events if e[0] == "key"], [("key", 0x19)])
+low, high = hands_input.KEY_HESITATE_SECONDS
+check("tap: oklevanje pre pritiska", low <= key_clock.now <= high + 0.1, True)
+key_backend.exe = "notepad.exe"
+try:
+    key_hands.tap("2")
+    stopped = None
+except hands_input.HandsStopped as exc:
+    stopped = str(exc)
+check("tap: igra nije u prvom planu -> HandsStopped, bez pritiska",
+      (stopped is not None, [e for e in key_backend.events if e[0] == "key"]), (True, [("key", 0x19)]))
+key_backend.exe = "ts4_x64.exe"
+before = key_clock.now
+outcome = run_keys(key_hands, ["l"], read_seconds=2.0)
+check("run_keys: tasteri, pa cekanje citanja", (outcome.ok, outcome.why, key_clock.now - before >= 2.0),
+      (True, "tasteri", True))
+# Proba 29.11. 17:25: posle odgovora moda prozor "Invite Over" je ostao na ekranu, igra na pauzi.
+from simsbot.hands.jobs import run_close_stale  # noqa: E402
+
+
+class StaleEyes:
+    """Naslov se vidi dok Esc nije pritisnut (ili uvek, ili nikad)."""
+
+    def __init__(self, backend, shown, esc_closes=True):
+        self.backend, self.shown, self.esc_closes = backend, shown, esc_closes
+
+    def look(self, scale=1):
+        pressed = any(e == ("key", hands_input.KEYS["esc"][0]) for e in self.backend.events)
+        visible = self.shown and not (pressed and self.esc_closes)
+        return SimpleNamespace(lines=[line("INVITE OVER TO CURRENT LOT...", 650, 190)] if visible else [])
+
+
+TITLE = "Invite Over to Current Lot..."
+esc_of = lambda b: [e for e in b.events if e == ("key", hands_input.KEYS["esc"][0])]  # noqa: E731
+events_mark = len(key_backend.events)
+outcome = run_close_stale(key_hands, StaleEyes(key_backend, shown=False), TITLE)
+check("prozor se zatvorio sam: bez Esc (Esc bez prozora otvara meni igre)",
+      (outcome.ok, outcome.why, esc_of(SimpleNamespace(events=key_backend.events[events_mark:]))),
+      (True, "prozor zatvoren", []))
+outcome = run_close_stale(key_hands, StaleEyes(key_backend, shown=True), TITLE)
+check("naslov ostao na ekranu: jedan Esc i prozor nestao",
+      (outcome.ok, len(esc_of(SimpleNamespace(events=key_backend.events[events_mark:])))), (True, 1))
+key_backend.events.clear()
+outcome = run_close_stale(key_hands, StaleEyes(key_backend, shown=True, esc_closes=False), TITLE)
+check("ni Esc ne pomaze: javlja, samo jedan Esc",
+      (outcome.ok, outcome.why, len(esc_of(key_backend))), (False, "prozor i posle Esc na ekranu", 1))
+
+key_backend.exe = "notepad.exe"
+outcome = run_keys(key_hands, ["o"])
+check("run_keys: ruke stale -> stopped", (outcome.ok, outcome.stopped), (False, True))
+key_backend.exe = "ts4_x64.exe"
+key_hands.operator_hold = True
+events_before = len(key_backend.events)
+outcome = run_keys(key_hands, ["2"])
+check("run_keys: prekidac korisnika -> nijedan taster", (outcome.ok, outcome.why, len(key_backend.events) - events_before),
+      (False, hands_input.OPERATOR_STOP, 0))
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

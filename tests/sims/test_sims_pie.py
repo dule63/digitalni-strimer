@@ -163,6 +163,10 @@ cam.note_mirror(-1)
 cam.note_mirror(-1)
 cam.note_mirror(1)
 check("ogledalo: vecina glasova", cam.mirror(), -1)
+# Proba 29.11.: Sim koji spava lezi nisko - svoja visina, ne ona za Sima koji stoji.
+check("Sim koji lezi: niza visina i svoj kljuc",
+      (cam.lift("sim-lying"), pie.lift_kind({"type": "sim", "lying": True}), pie.lift_kind({"type": "sim"}),
+       pie.lift_kind({"type": "object_bed", "lying": True})), (pie.LYING_SIM_LIFT, "sim-lying", "sim", "object_bed"))
 cam.add_lift("object_fridge", 0.9)
 cam.add_lift("object_fridge", 1.0)
 cam.add_lift("object_fridge", 0.95)
@@ -403,8 +407,41 @@ check("(b) drugi natpis ne preuzima prvi", pie.find_label(garbled, "Grab a Snack
 check("nijedan red ne lici", pie.find_label(SimpleNamespace(lines=[line("Zzzzz Qqqq", 10, 10)]), "Have a Quick Meal", expected), None)
 check("red koji je blizi drugom natpisu iz spiska nije moj", pie.find_label(SimpleNamespace(lines=[line("Grab a Snack", 9, 9)]), "Cook", expected), None)
 check("natpis koji nije u spisku se ipak trazi", pie.find_label(SimpleNamespace(lines=[line("Cok Dinner", 9, 9)]), "Cook Dinner", expected).text, "Cok Dinner")
+# Proba 27.11: na Davidu je "Friendly" (kategorija) pronadjen u redu "Become Best Friends" (druga stavka menija).
+social_menu = ["Add to Group", "Open Profile", "Hug", "Become Best Friends", "Friendly", "Funny"]
+check("rec iz druge stavke menija nije trazeni natpis",
+      pie.find_label(SimpleNamespace(lines=[line("Become Best Friends", 600, 300)]), "Friendly", social_menu), None)
+both = pie.find_label(SimpleNamespace(lines=[line("Become Best Friends", 600, 300), line("Friendly", 900, 500)]),
+                      "Friendly", social_menu)
+check("kad su obe na ekranu: prava kategorija", (both.text, both.x) if both else None, ("Friendly", 900))
+blurry = pie.find_label(SimpleNamespace(lines=[line("Become Best Friends", 600, 300), line("Frlendly", 900, 500)]),
+                        "Friendly", social_menu)
+check("i kad je kategorija lose procitana", (blurry.text, blurry.x) if blurry else None, ("Frlendly", 900))
+# Proba 27.11 (4): "Friendly" je prihvacen kao "Family" (0.57) i kao "Friends" (0.80, prelomljeno "Become Best / Friends").
+pie_level = ["Friendly", "Family", "Funny", "Become Best Friends"]
+check("jedna rec: 'Family' nije 'Friendly'",
+      pie.find_label(SimpleNamespace(lines=[line("Family", 600, 300)]), "Friendly", pie_level), None)
+check("jedna rec: prelomljeno 'Friends' nije 'Friendly'",
+      pie.find_label(SimpleNamespace(lines=[line("Become Best", 600, 280), line("Friends", 600, 300)]), "Friendly", pie_level), None)
+dots = pie.find_label(SimpleNamespace(lines=[line("Family", 600, 300), line("Friendly...", 900, 500)]), "Friendly", pie_level)
+check("jedna rec: 'Friendly...' (kako igra pise kategoriju) je pogodak", (dots.text, dots.x) if dots else None, ("Friendly...", 900))
 alt = pie.find_label(SimpleNamespace(lines=[line("Eat Cereal", 9, 9)]), "Have a Quick Meal", expected, strings_fallback="Eat Cereal")
 check("drugi nacin pisanja iz strings_fallback", alt.text if alt else None, "Eat Cereal")
+
+# ---------------------------------------------------------------- natpisi sa brojem (dan D)
+print("\n== natpisi sa brojem (dan D) ==")
+check("strip_count: Pan Fried Tilapia (6)", pie.strip_count("Pan Fried Tilapia (6)"), "Pan Fried Tilapia")
+check("strip_count: Spaghetti ($25)", pie.strip_count("Spaghetti ($25)"), "Spaghetti")
+check("strip_count: bez broja ne menja", pie.strip_count("Mac and Cheese"), "Mac and Cheese")
+recipes = ["Pan Fried Tilapia (6)", "Mac and Cheese (4)", "Spaghetti (25)"]
+found = pie.find_label(SimpleNamespace(lines=[line("Pan Fried Tilapia", 600, 300), line("Mac and Cheese", 800, 300)]),
+                       "Pan Fried Tilapia (6)", recipes)
+check("natpis sa brojem nadjen kad ekran pokazuje samo ime", found.text if found else None, "Pan Fried Tilapia")
+found = pie.find_label(SimpleNamespace(lines=[line("Spaghetti", 600, 300)]), "Spaghetti (25)", ["Spaghetti (8)", "Spaghetti (25)"])
+check("dve stavke se razlikuju samo brojem: bez broja nema pogotka", found, None)
+found = pie.find_label(SimpleNamespace(lines=[line("Spaghetti (25)", 600, 300), line("Spaghetti (8)", 600, 340)]),
+                       "Spaghetti (25)", ["Spaghetti (8)", "Spaghetti (25)"])
+check("dve stavke sa brojem na ekranu: bira se ceo natpis", (found.text, found.y) if found else None, ("Spaghetti (25)", 300))
 
 # ---------------------------------------------------------------- choose
 print("\n== choose ==")
@@ -474,13 +511,13 @@ angle, radius = math.degrees(math.atan2(fy - cy, fx - cx)), math.hypot(fx - cx, 
 env.memory.remember_label(2, 0, angle, radius)
 env.memory.remember_label(2, 0, angle + 1, radius)
 result = env.pie.choose(menu, ["Cook"])
-check("natpis nigde, ali pamcenje ima mesto: klik na pretpostavljeno mesto", (result, env.world.selected), (True, [21]))
+check("natpis nigde, pamcenje ima mesto: nema klika naslepo (dan D)", (isinstance(result, pie.Failure), env.world.selected), (True, []))
 
 env = make("ch8")
 menu = opened(env, STOVE)
 env.world.hidden.add("Cook")
 result = env.pie.choose(menu, ["Cook"])
-check("bez svega: razlog", (isinstance(result, pie.Failure), result.why, result.retry), (True, "natpis nije nadjen: Cook", True))
+check("bez svega: razlog, bez drugog pokusaja (dan D)", (isinstance(result, pie.Failure), result.why, result.retry), (True, "natpis nije nadjen: Cook", False))
 check("jedan Esc, meni zatvoren, nista izabrano", (len(presses(env.backend)), env.world.menu, env.world.selected), (1, None, []))
 
 env = make("ch9")
@@ -532,6 +569,10 @@ env.world.events.window_open = lambda: 55
 env.world.hidden.add("Have a Quick Meal")
 env.pie.choose(menu, ["Have a Quick Meal"])
 check("otvoren prozor igre: close() ne pritiska Esc (pogodio bi prozor)", presses(env.backend), [])
+clicks_before = len(env.backend.clicks())
+env.pie._texts = ["Grab a Snack"]
+env.pie.close()
+check("otvoren prozor igre: close() ne klikce ni u prazno", (presses(env.backend), len(env.backend.clicks()) - clicks_before), ([], 0))
 
 # ---------------------------------------------------------------- close / Esc koji otvara meni igre
 print("\n== close ==")
@@ -560,6 +601,90 @@ check("close bez otvorenog menija: nista", (env.pie.close(), presses(env.backend
 menu = opened(env)
 env.world.menu = None     # meni je nestao sam
 check("close kad meni vise nije na ekranu: bez Esc-a", (env.pie.close(), presses(env.backend)), (True, []))
+
+# ---------------------------------------------------------------- potvrda natpisa pre klika (dan D)
+print("\n== potvrda natpisa pre klika (dan D) ==")
+env = make("conf1")
+menu = opened(env)
+looks = {"n": 0}
+real_look = env.eyes.look
+
+
+def moving_look(scale=1):
+    looks["n"] += 1
+    seen = real_look(scale)
+    if looks["n"] == 1:        # prvo citanje vidi meni na starom mestu, posle toga se meni pomeri 60 px nize
+        cx, cy = env.world.menu["center"]
+        env.world.menu["center"] = (cx, cy + 60)
+    return seen
+
+
+env.eyes.look = moving_look
+result = env.pie.choose(menu, ["Have a Quick Meal"])
+check("meni se pomerio posle citanja: klik ide na novo mesto", (result, env.world.selected), (True, [11]))
+
+env = make("conf2")
+menu = opened(env, SIM)
+calls = []
+real_confirm = env.pie._confirm_spot
+env.pie._confirm_spot = lambda *args: calls.append(args[0]) or real_confirm(*args)
+result = env.pie.choose(menu, ["Friendly", "Chat"])
+check("kategorija pa stavka: svaki klik posle potvrde", (result, calls), (True, ["Friendly", "Chat"]))
+
+# ---------------------------------------------------------------- meni ne sme da ostane otvoren (dan D)
+print("\n== meni ostaje otvoren (dan D) ==")
+env = make("stuck1")
+menu = opened(env, STOVE)
+env.world.hidden.add("Cook")
+env.world.sticky_menu = 1          # Esc igra ne primi
+keys_before, clicks_before = len(presses(env.backend)), len(env.backend.clicks())
+result = env.pie.choose(menu, ["Cook"])
+check("Esc nije zatvorio meni: Esc pa klik u prazno, meni zatvoren",
+      (len(presses(env.backend)) - keys_before, len(env.backend.clicks()) - clicks_before, env.world.menu), (1, 1, None))
+check("posle uspelog zatvaranja nista ne ostaje zapamceno", env.pie.left_open, [])
+
+env = make("stuck2")
+menu = opened(env, STOVE)
+env.world.hidden.add("Cook")
+env.world.sticky_menu = 99         # meni ne nestaje nicim
+env.pie.choose(menu, ["Cook"])
+check("meni ostao: natpisi zapamceni", bool(env.pie.left_open), True)
+clicks_before = len(env.backend.clicks())
+failure = env.pie.open(FRIDGE, 960, 540)
+fridge_clicks = [c for c in env.backend.clicks()[clicks_before:] if 900 <= c[0] <= 1020 and 490 <= c[1] <= 580]
+check("sledeci posao: meni i dalje na ekranu -> bez klika na predmet", (getattr(failure, "why", None), getattr(failure, "retry", None), fridge_clicks),
+      ("meni je ostao na ekranu", False, []))
+
+env = make("stuck3")
+menu = opened(env, STOVE)
+env.world.hidden.add("Cook")
+env.world.sticky_menu = 2          # ni Esc ni klik u prazno - pa sledece zatvaranje uspe
+env.pie.choose(menu, ["Cook"])
+check("dva odbijena zatvaranja: meni zapamcen", bool(env.pie.left_open), True)
+order_from = len(env.backend.events)
+menu = env.pie.open(FRIDGE, 960, 540)
+kinds = [e[0] for e in env.backend.events[order_from:] if e[0] in ("key", "down")]
+check("sledeci posao: prvo zatvaranje (Esc), pa klik na predmet", (kinds[:1], isinstance(menu, dict), env.pie.left_open), (["key"], True, []))
+
+# ---------------------------------------------------------------- hover koji kasni (proba 29.11.)
+print("\n== hover koji kasni (proba 29.11.) ==")
+# WC i David: hover je javio metu sa putanje kursora, a igra je tek posle javila pod gde je kursor stao - klik u pod.
+env = make("late1")
+env.pie._rect = GAME
+env.world.events.add({"what": "hover", "target_id": 101, "pick": {"type": "PICK_OBJECT", "pos": [1.0, 0.6, 1.0]}})
+check("meta i dalje pod kursorom (nema novog hovera): klik sme", env.pie._hover_holds(FRIDGE), True)
+env.backend.on_sleep = lambda: (env.world.events.add({"what": "hover", "target_id": None,
+                                                      "pick": {"type": "PICK_FLOOR", "pos": [2.0, 0.0, 1.0]}})
+                                if not getattr(env, "late_done", False) else None, setattr(env, "late_done", True))
+check("posle cekanja stigao hover poda: klik ne sme", env.pie._hover_holds(FRIDGE), False)
+env.backend.on_sleep = None
+check("hover na Simu koji nije meta se ne koristi za ispravku",
+      pie.model_hovers([{"target_id": 104, "pick": {"type": "PICK_SIM", "pos": [1, 1, 1]}},
+                        {"target_id": 102, "pick": {"type": "PICK_OBJECT", "pos": [1, 0.5, 1]}}], FRIDGE.target),
+      [{"target_id": 102, "pick": {"type": "PICK_OBJECT", "pos": [1, 0.5, 1]}}])
+check("kad je meta Sim, hover na njoj ostaje", len(pie.model_hovers([{"target_id": 104, "pick": {"type": "PICK_SIM"}}], SIM.target)), 1)
+check("blizu mete: ispravka najvise 24 px", pie.damp_step((100, 100), (180, 160), near=True), (119, 114))
+check("daleko od mete: ispravka cela", pie.damp_step((100, 100), (180, 160), near=False), (180, 160))
 
 # ---------------------------------------------------------------- ulazi
 print("\n== ulazi ==")

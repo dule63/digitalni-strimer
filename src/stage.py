@@ -6,8 +6,9 @@ recenice za pauzu i kad mozak ne odgovara (say_canned). Red, od najpreceg:
 
     unapred napisana > follow/sub/raid > odgovor chatu > recenica iz igre > sama zapocne
 
-Poruku iz chata LUMI prvo "procita" (3-7 s), a posle odgovora chatu pravi pauzu od 8-15 s; za to
-vreme se poruke skupljaju i bira se najzanimljivija, pa ne odgovara na svaku. Recenice iz igre idu i u toj pauzi.
+Poruku iz chata LUMI prvo "procita" (1,5-4 s), a posle odgovora chatu pravi pauzu od 2-5 s; za to
+vreme se poruke skupljaju i bira se najzanimljivija, pa ne odgovara na svaku. Poruka starija od
+CHAT_MAX_AGE_SECONDS se ne bira (odgovor na nju bi zvucao zakasnelo). Recenice iz igre idu i u toj pauzi.
 
 Od recenica iz igre ceka samo najnovija, i samo dok je sveza (radnja je upravo zadata); zakasnela
 se baca, jer bi zvucala kao da LUMI kasni za svojom igrom. Svaka izgovorena recenica ide u
@@ -37,9 +38,10 @@ log = logging.getLogger("stage")
 GAME_LINE_MAX_AGE_SECONDS = 6.0   # (procena) recenica iz igre starija od ovoga se ne izgovara
 RECENT_CHAT_LINES = 5             # toliko poslednjih poruka gledalaca ide u potez u igri
 CHAT_WAIT_TARGET_SECONDS = 15.0   # poruka ne bi trebalo da ceka duze (meri se u logu)
-READ_SECONDS = (3.0, 7.0)         # LUMI "cita" poruku pre odgovora: kratka 3 s, duga do 7 s
+CHAT_MAX_AGE_SECONDS = 25.0       # starija poruka se ne bira (proba 27.11: cekanja 13-28 s)
+READ_SECONDS = (1.5, 4.0)         # LUMI "cita" poruku pre odgovora: kratka 1,5 s, duga do 4 s
 READ_CHARS_PER_SECOND = 25.0      # (procena) brzina citanja posle prve 3 s
-REPLY_PAUSE_SECONDS = (8.0, 15.0) # posle odgovora chatu nasumicna pauza - ne odgovara na svaku poruku
+REPLY_PAUSE_SECONDS = (2.0, 5.0)  # posle odgovora chatu nasumicna pauza (bila 8-15 s, poruke su cekale predugo)
 
 CANNED = {
     "pause": ["Hang on, let me check something real quick.", "Wait, one sec, I need to look at this."],
@@ -63,6 +65,7 @@ class Stage(Pipeline):
         self.rng = random.Random()
         self.selector.clock = clock
         self.selector.read_delay = read_seconds
+        self.selector.max_age = CHAT_MAX_AGE_SECONDS
         self._canned: list[str] = []
         self._game_line: tuple[str, float] | None = None
         self._game_notes = ""

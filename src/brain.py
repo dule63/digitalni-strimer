@@ -42,6 +42,24 @@ def is_skip(text: str) -> bool:
     return not re.search(r"\w", rest) or rest[:1] in ("-", ",", ":", ";", "(", "–", "—")
 
 
+REPLY_MAX_WORDS = 22   # (proba 27.11.: odgovori od 25-45 reci drze chat u redu i zvuce kao AI)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def shorten_reply(text: str, max_words: int = REPLY_MAX_WORDS) -> str:
+    """Zadrzava cele recenice dok ne predje max_words; prva recenica uvek ostaje (nikad se ne sece usred)."""
+    sentences = [part for part in _SENTENCE_END.split(text.strip()) if part]
+    if not sentences:
+        return text
+    kept, words = [sentences[0]], len(sentences[0].split())
+    for sentence in sentences[1:]:
+        words += len(sentence.split())
+        if words > max_words:
+            break
+        kept.append(sentence)
+    return " ".join(kept)
+
+
 class Brain:
     def __init__(self, api_key: str, model: str = MODEL, log_dir: Path | None = None) -> None:
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
@@ -128,7 +146,7 @@ class Brain:
         if is_skip(text):
             self._log_call(kind + "-skip", response.usage, ms, 0)
             return None
-        text = safety.clean_for_speech(text)
+        text = shorten_reply(safety.clean_for_speech(text))
         self._log_call(kind, response.usage, ms, len(text))
 
         allowed, reason = safety.allow_outgoing(text)

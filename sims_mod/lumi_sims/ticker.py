@@ -31,12 +31,13 @@ import random
 import sys
 import time
 
-from . import VERSION, game_api, log, snapshot
+from . import VERSION, game_api, log, people, snapshot
 from .bridge import BotBridge
 
 # Stanje ide botu na ovoliko stvarnih sekundi. Krace = LUMI brze reaguje (od
 # trenutka kad nesto treba odluciti do njene radnje prodju dva slanja + njen odgovor).
 SEND_EVERY_SECONDS = 2.5
+PLAY_AS_EVERY_SECONDS = 5.0   # bot trazi drugog Sima (plumbob): najvise jedan pokusaj na ovoliko
 # Lista radnji se pravi u delovima na svakih 0.1 s stvarnog vremena (game_api.OptionScan).
 SCAN_EVERY_SECONDS = 0.1
 # Sta bot sme da prekine. Za sada samo spavanje - da ume da probudi Sima.
@@ -66,16 +67,34 @@ WORLD_MAX_EVENTS = 40        # poslednjih dogadjaja kuka koje mod pamti
 WORLD_EVENTS_PER_STATE = 20  # najvise dogadjaja u jednom stanju
 WORLD_MAX_STARTED = 20       # najvise radnji koje proba prati kao svoje
 # Radnje rukama (R2.2): najduze ovoliko po radnji dok ruke rade, pa mod ubacuje sam.
-HANDS_ACTION_MAX_SECONDS = 15.0
+HANDS_ACTION_MAX_SECONDS = 20.0   # najduzi rok ruku po radnji (drustvene radnje kroz podmenije, proba 29.11.)
+HANDS_URGENT_SECONDS = 10.0       # rok do ovoliko = hitna grupa (opasnost); posle prve radnje vazi HANDS_NORMAL_SECONDS
+HANDS_NORMAL_SECONDS = 15.0
 HANDS_SILENT_SECONDS = 3.0      # bot ne javlja (nema 'hands_job') ovoliko - mod preuzima
 HANDS_SEND_EVERY_SECONDS = 0.5  # lako stanje botu dok grupa radnji postoji
 HANDS_OPEN = ("waiting", "focus", "clicking")         # radnja jos nije gotova
+MENU_MISSING = "radnje nema u meniju"          # razlog ruku kad stavke nema u meniju igre (jobs.py)
+NOT_IN_GAME_MENU = "nije u meniju igre"         # ishod: mod je ne ubacuje (dan D)
+# Dan D (proba 28.11.): prolaznik ode sa spiska dok LUMI bira - radnja sa spiska vazi jos ovoliko, dok je osoba tu.
+OFFER_GRACE_SECONDS = 20.0
+PERSON_GONE = "osoba je otisla"
 # Dogadjaji kuka koji idu botu (pie_events). Kamera ne: igra je javlja stotine puta u sekundi dok se pomera,
 # pa bi istisnula hover i meni; polozaj kamere ide kao posebno polje stanja ("camera").
 HANDS_EVENTS = ("hover", "menu", "select")
 # Kad je ovaj modul ucitan (posle lumi.reload je nov) - razvojna kopija novija od ovoga se ucitava.
 LOADED_AT = time.time()
 
+
+
+def add_option_categories(snap, options):
+    """Kategorije menija za miksere iz liste (i njihovi roditelji) idu u snap['categories'] (korak C)."""
+    keys = [o.get("category") for o in options if o.get("category")]
+    if not keys:
+        return
+    try:
+        snap.setdefault("categories", {}).update(people.categories(keys))
+    except Exception:
+        log.exception("Kategorije radnji nisu procitane.")
 
 class Ticker:
     def __init__(self):
@@ -93,6 +112,8 @@ class Ticker:
         self.coverage_path = None # gde se upisuje kad je gotov
         # Bot sme da zada samo radnju koja je bila u poslednjoj poslatoj listi.
         self.offered = {}
+        self._grace = {}         # id -> (natpis, osoba ili None, do kada vazi): radnje sa prosle liste
+        self._persons = {}       # id radnje sa poslednje liste -> osoba (str) ili None
         self.last_action = None
         self.last_batch = None   # ishod poslednje grupe radnji: {"batch": broj, "results": [...]}
         self.last_dialog = None
@@ -129,6 +150,7 @@ class Ticker:
         self._held = None            # mod je pauzirao igru: "bot" (bot nestao) ili "lumi" (LUMI ne odgovara)
         self._hold_ignored = False   # igrac je sam pustio igru dok LUMI ne odgovara - ne pauziramo ponovo
         self._resume_speed = None
+        self._last_hold = False      # poslednji odgovor bota je jos nosio 'hold' (dan D: tasteri)
         self._last_probe = 0.0
 
     def start(self):
@@ -192,14 +214,39 @@ class Ticker:
                 snap["options"], snap["options_stats"] = options, stats
                 snap["house"] = house
                 snap["house_quiet"] = len(self.quiet_states or ())
-                game_api.offer_pairs(pairs)
-                self.offered = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
+                add_option_categories(snap, options)
+                self._new_offer(options, pairs, time.monotonic())
             self.bridge.offer(self._attach(snap))
         except Exception:
             log.exception("Stanje nije poslato.")
 
+    def _new_offer(self, options, pairs, now):
+        """Nova lista radnji za LUMI. Radnje sa prosle liste kojih vise nema vaze jos OFFER_GRACE_SECONDS."""
+        fresh = {o["id"]: "%s (%s)" % (o["action"], o["object"]) for o in options}
+        for option_id, label in self.offered.items():
+            if option_id not in fresh and option_id not in self._grace:
+                self._grace[option_id] = (label, self._persons.get(option_id), now + OFFER_GRACE_SECONDS)
+        self._grace = dict((k, v) for k, v in self._grace.items() if v[2] > now and k not in fresh)
+        game_api.offer_pairs(pairs, keep=list(self._grace))
+        self.offered = fresh
+        self._persons = dict((o["id"], o.get("person")) for o in options)
+
+    def _offered_label(self, option_id):
+        """(natpis, None) za radnju sa liste ili iz OFFER_GRACE_SECONDS; inace (None, razlog)."""
+        label = self.offered.get(option_id)
+        if label is not None:
+            return label, None
+        grace = self._grace.get(option_id)
+        if grace is None or grace[2] <= time.monotonic():
+            return None, "radnja nije bila u ponudjenoj listi"
+        if grace[1] is not None and not game_api.sim_on_lot(grace[1]):
+            return None, PERSON_GONE
+        return grace[0], None
+
     def _attach(self, snap):
         """Uz stanje ide i ishod poslednjih radnji i prozora, i prozor koji je sada otvoren."""
+        if self._held:
+            snap["held"] = self._held        # dan D: bot zna da je pauza njegova (tasteri)
         if self.last_action is not None:
             snap["last_action"] = self.last_action
         if self.last_batch is not None:
@@ -244,12 +291,24 @@ class Ticker:
                  "za igranje bez bota samo pusti igru dalje.")
         self._notify("Sims bot is gone, so the game is paused. It resumes when the bot is back.")
 
-    def _hold_for_lumi(self, reason):
-        """Bot javlja da LUMI ne odgovara: igra stoji dok se ne vrati - nista se ne desava bez nje."""
+    def _hold_for_lumi(self, reason, by_keys=False):
+        """Bot javlja da LUMI ne odgovara: igra stoji dok se ne vrati - nista se ne desava bez nje.
+
+        by_keys (dan D): bot sam pritiska P - mod ne pauzira, nego preuzme pauzu koju vidi (held=lumi).
+        """
+        self._last_hold = bool(reason)
         if not reason:
             self._hold_ignored = False
             return
         if self._held or self._hold_ignored:
+            return
+        if by_keys:
+            if game_api.game_speed() != "PAUSED":
+                return
+            self._held, self._resume_speed = "lumi", None
+            log.info("LUMI ne odgovara - igra je PAUZIRANA (taster). Nastavlja se kad se LUMI vrati; "
+                     "za igranje bez nje samo pusti igru dalje.")
+            self._notify(reason)
             return
         speed = game_api.pause_game()
         if speed is None:
@@ -268,8 +327,9 @@ class Ticker:
     def _probe(self):
         """Igra stoji zbog nas: povremeno posalji stanje botu; kad razlog nestane - nastavi."""
         if game_api.game_speed() != "PAUSED":
-            # Igrac je sam pustio igru - od sada igra po svom.
-            self._hold_ignored = self._held == "lumi"
+            # Igrac je sam pustio igru - od sada igra po svom. Dan D: ako je LUMI vec bila tu (bez 'hold'),
+            # igru je pustio bot tasterom, pa to nije igrac.
+            self._hold_ignored = self._held == "lumi" and self._last_hold
             self._held = None
             return
         if self._held == "bot":
@@ -280,6 +340,11 @@ class Ticker:
                 return
         else:
             reply = self.bridge.take_reply()
+            if reply is not None and not reply.get("hold") and reply.get("keys") and self._resume_speed is None:
+                # Dan D: pauza je od tastera P - nastavlja je bot tasterom brzine, mod samo obradi potez.
+                self._last_hold = False
+                self._handle_reply(reply)
+                return
             if reply is not None and not reply.get("hold"):
                 self._held = None
                 game_api.resume_game(self._resume_speed)
@@ -291,7 +356,10 @@ class Ticker:
         now = time.monotonic()
         if now - self._last_probe >= PROBE_EVERY_SECONDS:
             self._last_probe = now
-            self.bridge.offer(snapshot.build())
+            snap = snapshot.build()
+        if self._held:
+            snap["held"] = self._held
+        self.bridge.offer(snap)
 
     def open_test_window_later(self, kind):
         """lumi.window: prozor se otvara malo kasnije. Vraca za koliko sekundi."""
@@ -419,8 +487,16 @@ class Ticker:
         self._world_reply(reply.get("world"))
         if reply.get("reload_mod"):
             self._want_reload()
-        self._hold_for_lumi(reply.get("hold"))
+        self._hold_for_lumi(reply.get("hold"), by_keys=bool(reply.get("keys")))
         self._set_speed(reply.get("speed"))
+        if reply.get("unpause") and game_api.game_speed() == "PAUSED":
+            # Dan D: rezerva za tastere - pauza ne sme da ostane zauvek.
+            if game_api.resume_game(reply["unpause"]):
+                log.info("Igra nastavljena (rezerva za tastere): %s", reply["unpause"])
+            self._held = None
+        if reply.get("play_as"):
+            handle_play_as(reply["play_as"])
+        handle_focus_sim(reply.get("focus_sim"))
         try:
             self._pie_seen = max(self._pie_seen, int(reply.get("pie_seen") or 0))
         except (TypeError, ValueError):
@@ -430,7 +506,7 @@ class Ticker:
         actions = reply.get("actions")
         if actions:
             self.run_batch(reply.get("batch"), actions, hands=bool(reply.get("hands")),
-                           max_seconds=reply.get("hands_max_seconds") or HANDS_ACTION_MAX_SECONDS)
+                           max_seconds=reply.get("hands_max_seconds") or HANDS_NORMAL_SECONDS)
             return
         action = reply.get("action")
         if action:
@@ -452,7 +528,7 @@ class Ticker:
         else:
             self.execute(action.get("id", ""), action.get("reason", ""), bool(action.get("interrupt")))
 
-    def run_batch(self, batch, actions, hands=False, max_seconds=HANDS_ACTION_MAX_SECONDS):
+    def run_batch(self, batch, actions, hands=False, max_seconds=HANDS_NORMAL_SECONDS):
         """Vise radnji redom - idu u red igre (ikonice gore levo), kao kad ih igrac naklika.
 
         Svaka se proverava i zadaje posebno; ishod svake ide botu u 'last_batch'.
@@ -486,9 +562,9 @@ class Ticker:
 
     def execute(self, option_id, reason="", interrupt=False):
         """Izvrsava radnju iz poslednje liste. Isti put koristi i lumi.do."""
-        label = self.offered.get(option_id)
+        label, refused = self._offered_label(option_id)
         if label is None:
-            ok, result = False, "radnja nije bila u ponudjenoj listi"
+            ok, result = False, refused
         else:
             sim_info = game_api.active_sim_info()
             if sim_info is None:
@@ -512,6 +588,9 @@ class Ticker:
             self._world_reply(reply.get("world"))
             if reply.get("reload_mod"):
                 self._want_reload()
+            if reply.get("keys") and reply.get("hold"):
+                # Dan D: pauza je od tastera P (LUMI ne odgovara) - mod je preuzima, pa je bot posle i pusta.
+                self._hold_for_lumi(reply["hold"], by_keys=True)
         if now - self._last_knock >= KNOCK_EVERY_SECONDS and now - self._last_sent >= KNOCK_EVERY_SECONDS:
             self._last_knock = now
             self.bridge.offer(self._attach(snapshot.light(knock=True)))
@@ -665,7 +744,8 @@ class Ticker:
         items = []
         for index, action in enumerate(list(actions)[:MAX_BATCH]):
             option_id = action.get("id", "")
-            item = {"index": index, "id": option_id, "label": self.offered.get(option_id),
+            label, refused = self._offered_label(option_id)
+            item = {"index": index, "id": option_id, "label": label,
                     "reason": action.get("reason", ""), "interrupt": bool(action.get("interrupt")),
                     "status": "waiting", "target": None, "attempt": 0, "step": None, "why": None,
                     "interaction": None, "ok": False, "result": None, "by": "mod"}
@@ -675,7 +755,7 @@ class Ticker:
                 item["ok"], item["result"] = self.cancel(action["cancel"], item["reason"])
                 item["label"], item["status"] = self.last_action["label"], "skipped"
             elif item["label"] is None:
-                self._hands_reject(item, "radnja nije bila u ponudjenoj listi")
+                self._hands_reject(item, refused)
             elif sim_info is None:
                 self._hands_reject(item, "nema aktivnog Sima")
             items.append(item)
@@ -691,8 +771,12 @@ class Ticker:
             except Exception:
                 log.exception("Meta radnje %s nije procitana.", item["id"])
             if item["target"] is None:
-                self._hands_push(item, "nema mete")
+                phone = str(item["id"]).startswith("phone:")
+                self._hands_push(item, "telefon - mod" if phone else "nema mete")
+                if phone:
+                    item["by"] = "mod-phone"   # ruke jos ne klikcu ikonicu telefona (korak D)
         waiting = sum(1 for item in items if item["status"] == "waiting")
+        self._hands["first"] = next((item["index"] for item in items if item["status"] == "waiting"), None)
         if waiting:
             game_api.world_recording(True)
             game_api.guard_select(-1)  # dok grupa postoji ne sme nista da se izabere osim LUMI-ine stavke
@@ -773,7 +857,13 @@ class Ticker:
                 rows = game_api.queue_details(sim_info) if sim_info is not None else []
                 item["queue_before"] = set(row["id"] for row in rows)
         elif do == "giveup":
-            self._hands_push(item, job.get("why") or "ruke odustale")
+            if job.get("why") == MENU_MISSING:
+                # Dan D: radnje nema u meniju igre (Snuggle, Pay Bills bez racuna) - ubacena bi bila "fantomska".
+                self._hands_guard(item, -1)
+                game_api.want_menu_item(None)
+                self._hands_reject(item, NOT_IN_GAME_MENU)
+            else:
+                self._hands_push(item, job.get("why") or "ruke odustale")
             self._hands_sync(time.monotonic())
 
     def _hands_event(self, event):
@@ -789,8 +879,10 @@ class Ticker:
                 self._hands_guard(item, want["item_id"] if want.get("item_id") is not None else -1)
             else:
                 self._hands_guard(item, -1)  # meni nekog drugog predmeta: ruke ga zatvaraju
-        elif (what == "select" and event.get("ok") and item.get("guard") is not None
+        elif (what == "select" and not event.get("ignored") and item.get("guard") is not None
               and event.get("choice_id") == item["guard"]):
+            # Proba 29.11. 16:15: igra je za Discuss Fine Cuisine (Ervin je kuvao) vratila "ne", a radnju stavila u red.
+            # I posle "ne" se gleda red (_hands_confirm, _chosen_present) - nema druge iste radnje od moda.
             item["selected_at"] = time.monotonic()
 
     def _hands_tick(self, now):
@@ -824,10 +916,12 @@ class Ticker:
                 self._hands_flush("pozar - mod odmah")
                 return
             self.bridge.offer(self._attach(snapshot.light()))
-        if hands["max"] < HANDS_ACTION_MAX_SECONDS and now - hands["begun"] > hands["max"]:
-            self._hands_flush("istekao rok ruku (hitno)")  # hitno: cela grupa ima isti rok, ne po radnji
-            return
-        if now - hands["started"] > hands["max"]:
+        urgent = hands["max"] <= HANDS_URGENT_SECONDS
+        first = item["index"] == hands.get("first", item["index"])
+        if urgent and first and now - hands["begun"] > hands["max"]:
+            # Hitno je samo prvo (WC na ivici): kratak rok vazi za njega. Proba 29.11: WC je pojeo i rok kreveta.
+            self._hands_push(item, "istekao rok ruku (hitno)")
+        elif now - hands["started"] > (HANDS_NORMAL_SECONDS if urgent and not first else hands["max"]):
             self._hands_push(item, "istekao rok ruku")
         elif now - hands["heard"] > HANDS_SILENT_SECONDS:
             self._hands_push(item, "bot ne javlja")
@@ -869,16 +963,49 @@ class Ticker:
         log.info("Ruke: %s - u redu od igraca", item["label"] or item["id"])
         return True
 
+    def _chosen_present(self, item):
+        """LUMI-ina radnja (isti guid) je u redu ili radi."""
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            return True     # ne zna se - bolje ne ubacivati dvaput
+        pair = (self._hands or {}).get("pairs", {}).get(item["id"])
+        guid = getattr(getattr(pair, "affordance", None), "guid64", None)
+        if guid is None:
+            parts = item["id"].split(":")
+            guid = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else None
+        try:
+            rows = game_api.queue_details(sim_info)
+        except Exception:
+            return True
+        return guid is None or any(row["guid"] == guid for row in rows)
+
     def _hands_push(self, item, why):
         """Ruke nisu uspele (ili ih nema): mod sam zadaje radnju, kao pre ruku."""
         self._hands_guard(item, -1)  # kasni klik u meniju ne sme da prodje posle ubacivanja
         game_api.want_menu_item(None)
         if item.get("selected_at") is not None:
-            # Igra je primila LUMI-in izbor, samo red nije potvrdjen: ubacivanje bi udvostrucilo radnju.
-            item.update(status="done", why=why, ok=True, result="izbor primljen, red nije potvrdjen", by="hands")
-            log.info("Ruke: %s - izbor primljen, red nije potvrdjen (%s) - mod ne ubacuje drugi put",
-                     item["label"] or item["id"], why)
-            return
+            if self._chosen_present(item) or getattr(self, "_window", None) is not None:
+                # Igra je primila LUMI-in izbor i radnja je tu (ili je otvorila prozor): ubacivanje bi je udvostrucilo.
+                item.update(status="done", why=why, ok=True, result="izbor primljen, red nije potvrdjen", by="hands")
+                log.info("Ruke: %s - izbor primljen, red nije potvrdjen (%s) - mod ne ubacuje drugi put",
+                         item["label"] or item["id"], why)
+                return
+            target = (item.get("target") or {}).get("id")
+            replace = "replace" in str(item.get("label") or item.get("id") or "").lower()
+            if target is not None and replace and game_api.object_broken(target) is False:
+                # Proba 29.11. 16:51: frizider je zamenjen na istom mestu (isti predmet) - mod ga je "menjao" opet
+                # i igra je odbila ("does not have the <Unavailable> state").
+                item.update(status="done", why=why, ok=True, result="zamenjeno odmah", by="hands")
+                log.info("Ruke: %s - izbor primljen, predmet vise nije pokvaren (zamenjen)", item["label"] or item["id"])
+                return
+            if target is not None and not game_api.object_exists(target):
+                # Proba 28.11: "Replace" - predmet je odmah zamenjen novim, u redu nema nista. Ubacivanje bi
+                # samo dalo lazno "igra odbila".
+                item.update(status="done", why=why, ok=True, result="uradjeno odmah", by="hands")
+                log.info("Ruke: %s - izbor primljen, predmeta vise nema (uradjeno odmah)", item["label"] or item["id"])
+                return
+            # Proba 27.11: "Clean Up" je primljen, a nikad se nije pojavio u redu - bot je javio "krenulo" za nista.
+            log.info("Ruke: %s - izbor primljen, ali radnje nema u redu - mod je ubacuje", item["label"] or item["id"])
         hands = self._hands
         pair = hands["pairs"].get(item["id"]) if hands is not None else None
         sim_info = game_api.active_sim_info()
@@ -1205,3 +1332,38 @@ def install():
     _hook_dialogs()
     _hook_world()
     log.info("Ceka se ucitavanje sejva.")
+
+
+_play_as_tried = {"at": None}
+
+
+def handle_play_as(name, now=None):
+    """Bot trazi da LUMI igra tog Sima: plumbob se prebaci na njega (najvise jednom na PLAY_AS_EVERY_SECONDS)."""
+    now = time.monotonic() if now is None else now
+    last = _play_as_tried["at"]
+    if last is not None and now - last < PLAY_AS_EVERY_SECONDS:
+        return
+    _play_as_tried["at"] = now
+    try:
+        ok, why = game_api.switch_active_sim(name)
+    except Exception:
+        log.exception("Plumbob nije prebacen na %s.", name)
+        return
+    if why != "vec je aktivan":
+        log.info("Plumbob na %s: %s (%s).", name, "da" if ok else "ne", why)
+
+
+_focus_seen = {"number": None}
+
+
+def handle_focus_sim(number):
+    """Bot trazi kameru na Simu (broj zahteva raste): radi se jednom po broju."""
+    if not number or number == _focus_seen["number"]:
+        return
+    _focus_seen["number"] = number
+    try:
+        ok, why = game_api.focus_active_sim()
+    except Exception:
+        log.exception("Kamera nije vracena na Sima.")
+        return
+    log.info("Kamera na Sima: %s (%s).", "da" if ok else "ne", why)

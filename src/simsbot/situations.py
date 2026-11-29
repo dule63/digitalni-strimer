@@ -66,8 +66,66 @@ def is_meal_ready(option: dict) -> bool:
     return {"consume", "food"} <= words(option.get("action", ""))
 
 
+def is_call_to_meal(option: dict) -> bool:
+    """'Food CallToMeal' na serpi grupnog obroka: svi u kuci sednu i jedu."""
+    return {"call", "to", "meal"} <= words(option.get("action", "")) and "spoiled" not in option.get("object", "").lower()
+
+
 def is_homework(option: dict) -> bool:
     return "homework" in words(option.get("action", ""))
+
+
+GREETING_WORDS = frozenset({"greet", "welcome", "invite", "answer", "door", "goaway"})
+GOODBYE_WORDS = frozenset({"goodbye", "leave", "goaway"})
+PHONE_SOCIAL = ("picker chat", "picker text", "picker invite over")
+
+
+def _joined(option: dict) -> str:
+    return option.get("action", "").lower().replace(" ", "").replace("-", "")
+
+
+def _social_words(option: dict) -> set[str]:
+    """Reci radnje, uz spojene parove ('Go Away' -> 'goaway', 'Say Goodbye' -> 'goodbye')."""
+    found = set(words(option.get("action", "")))
+    joined = _joined(option)
+    found |= {w for w in GREETING_WORDS | GOODBYE_WORDS if w in joined}
+    return found
+
+
+def is_greeting(option: dict) -> bool:
+    """Pozdrav gosta na vratima: pozdravi, pusti unutra - ili posalji kuci (LUMI bira)."""
+    return option.get("target") == "other" and bool(_social_words(option) & GREETING_WORDS)
+
+
+def is_goodbye(option: dict) -> bool:
+    """Ispracaj: pozdrav na odlasku, 'zamoli da ode', 'idi kuci'."""
+    if option.get("target") != "other":
+        return False
+    return bool(_social_words(option) & GOODBYE_WORDS) or "toleavelot" in _joined(option)
+
+
+def needless_emergency_call(option: dict, state: dict) -> bool:
+    """Poziv policiji (nikad - provalnika resava igra) ili vatrogascima telefonom bez pozara.
+
+    Proba 27.11: LUMI je htela da se upozna sa prolaznikom, a izabrala je "Call Police Station" (sala sa policijom).
+    """
+    action = option.get("action", "").lower().replace(" ", "")
+    if "callpolice" in action:
+        return True
+    return action.startswith("phone") and "callfirefighter" in action and not state.get("fire")
+
+
+def is_phone_service(option: dict) -> bool:
+    """Usluge preko telefona (majstor, sobarica...): izbor usluge je prozor koji resava WindowLead."""
+    return option.get("source") == "phone" and "pickservicesstartservices" in _joined(option)
+
+
+def is_social_need(option: dict) -> bool:
+    """Resava Social: radnja na drugom Simu ili razgovor, poruka i poziv u goste preko telefona."""
+    if option.get("target") == "other":
+        return True
+    action = option.get("action", "").lower()
+    return option.get("source") == "phone" and any(part in action for part in PHONE_SOCIAL)
 
 
 def _thing_name(object_name: str | None) -> str:
@@ -92,7 +150,7 @@ class Situation:
     solves: Callable[[dict], bool] | None = None  # radnja koja ga resava
     why: str = ""                                 # "{name} is free and ..." ({name} = ime Sima)
     note: str = ""                                # napomena za LUMI
-    handled_by: str = "duty"                      # "duty" | "guard" | "window" | "later" (C, posle strima)
+    handled_by: str = "duty"                      # "duty" | "guard" | "window" | "event" | "later" (posle strima)
 
 
 @dataclass(frozen=True)
@@ -108,11 +166,25 @@ REPAIR_NOTE = ("Something in the house is broken and fixing it comes before ever
                "Repair (free, takes a while; plumbing only, your Sim does it alone), the repair service "
                "(electronics, costs money, comes later) or Replace (a new one right away, costs its price; a thing "
                "burnt in a fire can only be replaced). Mind the money. One at a time, then the next, then the cleaning.")
+DOOR_NOTE = "Someone is at the door. Greet them; you decide whether to let them in or send them away."
+TALK_NOTE = "Answer them: keep talking, or excuse yourself politely."
+GUEST_LEAVE_NOTE = "It is time for the guest to go home: say goodbye in a nice way."
+SOCIAL_NOTE = ("Social is low: pick who to spend time with (housemate, a call or text to a friend, someone walking "
+               "past).")
+OUTING_NOTE = "Going out is not possible on this stream: say no politely."
 UNKNOWN_NOTE = ("The catalog does not know this one. Look at what the game offers on it and decide; "
                 "leaving it alone is fine if nothing needs doing.")
 
 CATALOG: tuple[Situation, ...] = (
-    # Kucni red (zakljucan 24.11.): tacke 3-13. Tacke 0 (guard), 1 i 2 (vrata, razgovor - korak C) nisu ovde.
+    # Kucni red (zakljucan 24.11.): tacke 1-13. Tacka 0 (guard) nije ovde. 1 i 2 (korak C) vaze i ispod poda potreba.
+    Situation("door", "druzenje", 1, solves=is_greeting, why="Someone is at the door: {person}.", note=DOOR_NOTE),
+    Situation("talk", "druzenje", 2, why="{person} started talking to {name}.", note=TALK_NOTE),
+    Situation("guest-leave", "druzenje", solves=is_goodbye, why="It is getting late and {person} is still here.",
+              note=GUEST_LEAVE_NOTE),
+    # Proba 29.11. 16:15: igra sama da Ervinu tanjir cim je jelo gotovo, pa poziv za sto ide i dok on vec jede.
+    Situation("meal-call", "druzenje", solves=is_call_to_meal, why="{name} cooked for everyone and the food is ready.",
+              note=("Call to Meal: everyone at home sits down and eats together - your Sim too. "
+                    "Say it like calling the family to the table.")),
     Situation("meal-eat", "potrebe", 3, solves=is_meal_ready, why="{name} just cooked and the food is ready.",
               note="The meal you cooked is ready: eat it now, all of it, and nothing else in between."),
     Situation("task-repair", "popravke", 4, solves=is_fixing, why="{name} is free again and did not finish a repair.",
@@ -137,7 +209,7 @@ CATALOG: tuple[Situation, ...] = (
                       "Trashcan_Outdoor_Knocked_Over", "Trash_Amount_Small", "Trash_Amount_Large", "Flushed_Unflushed"), why="{name} is free and parts of the home are dirty.",
               note="Tidy the home: clean what is dirty and empty the trash, one job at a time."),
     # Bare i poplave.
-    Situation("puddles", "kuca", 11, obj_types=("Puddle",), solves=is_puddle,
+    Situation("puddles", "kuca", 11, obj_types=("Puddle",), solves=is_puddle, states=("Puddle_State_Inside",),
               why="{name} is free and there is a puddle on the floor.", note="The floor is wet: mop it up."),
     Situation("homework", "skola", 12, solves=is_homework, why="It is a school day and {name}'s homework is not done.",
               note="Homework before 9 pm on a school day: do it now, once, then the evening is free."),
@@ -148,14 +220,17 @@ CATALOG: tuple[Situation, ...] = (
     Situation("spoiled-food", "potrebe", solves=is_spoiled_meal, handled_by="guard",
               states=("Freshness_Spoiled", "InventorySpoil_Spoil"),
               note="Spoiled food is never eaten (the Sim gets sick)."),
-    Situation("bills", "kuca", solves=is_bills, handled_by="guard", states=("MailboxFlag_Up", "shower_VFX_NoWater"),
+    Situation("bills", "kuca", solves=lambda option: is_bills(option) or "phonepaybills" in _joined(option),
+              handled_by="guard", states=("MailboxFlag_Up", "shower_VFX_NoWater"),
               note="Bills are due at the mailbox. Unpaid bills get the power and the water cut."),
     Situation("fire", "kuca", solves=lambda option: fire_action_kind(option) is not None, handled_by="guard",
               # Pravi pozar javlja broj vatri iz igre (state['fire']); 'Burn..._Burning' imaju i svezi tanjiri (proba 26.11.).
               states=("FireAlarm_On",),
               note="FIRE in the house. Nothing else matters: put it out or call the fire department."),
     # Dogadjaji na lotu: prozori igre (window_lead.py) i korak C.
-    Situation("door", "druzenje", handled_by="window"),
+    Situation("passerby", "druzenje", handled_by="event"),
+    Situation("phone-call", "telefon", handled_by="window"),
+    Situation("outing", "telefon", handled_by="window", note=OUTING_NOTE),
     Situation("mail", "kuca", handled_by="window", states=("Mailbox_HasJunkMail",)),
     Situation("burglar", "kuca", handled_by="window"),
     Situation("police", "kuca", handled_by="window"),
@@ -165,11 +240,16 @@ CATALOG: tuple[Situation, ...] = (
     Situation("energy", "potrebe", solves=_need("energy"), handled_by="guard"),
     Situation("hygiene", "potrebe", solves=_need("hygiene"), handled_by="guard"),
     Situation("fun", "zabava", solves=_need("fun"), handled_by="guard"),
-    Situation("social", "druzenje", solves=_need("social"), handled_by="later"),
+    Situation("social", "druzenje", solves=is_social_need, handled_by="guard", note=SOCIAL_NOTE),
 )
 
 HOUSE_ORDER: tuple[str, ...] = tuple(s.key for s in sorted((s for s in CATALOG if s.rank is not None),
                                                           key=lambda s: s.rank))
+# Korak C: pre kucnih poslova (i kad je potreba ispod poda) - vrata, razgovor, ispracaj gosta.
+FIRST_ORDER: tuple[str, ...] = ("door", "talk", "guest-leave", "meal-call")
+HOUSE_CHORES: tuple[str, ...] = tuple(k for k in HOUSE_ORDER if k not in FIRST_ORDER)
+# Dok je gost u kuci ovi cekaju (tacke 3-12 kucnog reda).
+GUEST_WAITS: frozenset[str] = frozenset(s.key for s in CATALOG if s.rank is not None and 3 <= s.rank <= 12)
 
 # Vrednosti stanja koje su obicne (prefiksi; '$' na kraju = tacno ime). Iz izvestaja pokrivenosti sa LUMI test
 # (2026-11-26, 79 stanja). Prazan spisak: bot ga ne salje, pa mod ne salje 'house'.
@@ -199,20 +279,39 @@ QUIET_STATES: tuple[str, ...] = (
 BLOCKED_PARTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("unlock", "locking", "lockfor"), "podesavanje zakljucavanja, ne igra"),
     (("ghost",), "radnja duha - Sim nije duh"),
-    (("toddler", "infant", "caregiver", "babybirth", "deliverbaby", "sciencebaby", "pregnancy", "snugle", "carrypickup"),
+    # "carryhug" = Snuggle: igra ga nudi, ali u meniju ga nema i prekida ga (proba 28.11: 6 puta, meni ostao otvoren).
+    (("toddler", "infant", "caregiver", "babybirth", "deliverbaby", "sciencebaby", "pregnancy", "snugle", "carrypickup",
+      "carryhug"),
      "za bebe, malu decu ili trudnocu - u kuci su tinejdzer i odrasli"),
     (("wedding", "bride"), "vencanje - van obima"),
+    # lumi.coverage 29.11: hrana u inventaru i gasenje "buke" koje igra nudi na TV-u.
+    (("addtoworld", "putawayitem"), "radnja inventara - igrac to ne radi u kuci"),
+    (("loudnoisesturnoff",), "gasenje buke - TV se gasi obicnim Turn Off"),
     (("sabotage", "clogdrain", "kickover", "salvage"), "kvari sopstvenu kucu"),
     (("mailman", "servicenpc", "scenarios", "r4event", "careerproxy", "travelgroup", "ensembleinteractions",
       "aggregatesigohome", "playerringdoorbell", "setfrontdoor", "shoeremovalsign", "completeddisplay", "flushbroken",
       "getoutself"), "radnja igre ili drugih Simova, ne igraca"),
+    (("takepto", "playhooky", "quitcareer", "retire", "joincareer", "moveout", "splithousehold", "customcareer",
+      "burnmoney", "donate", "cancelmaid", "cancelrepair", "cancelgardener", "cancelnanny", "freelancer",
+      "liveevents", "planevent", "callovereventnpc", "askondate", "joinvacation", "lifestyleremoval", "noblecareer",
+      "hireagent", "negotiatewithagent", "startadoption", "chatdepression", "familyleave", "makebusinesscalls",
+      "r3event"), "telefon van obima: posao, selidba, izlasci i dogadjaji van kuce"),
+    (("callovertogether", "dishcollectionfromsim", "getouttarget", "socialobservation"),
+     "radnja igre ili drugih Simova, ne igraca"),
+    # Proba 29.11. 17:25: "Invite Over" je prozor za vise Simova sa dugmetom bez natpisa - ruke ga ne zatvaraju, a
+    # odgovor moda ostavi prozor na ekranu i igru na pauzi. Za strim iskljuceno (gosti i dalje dolaze na vrata).
+    (("pickerinviteover",), "poziv gostiju telefonom - prozor za vise Simova, posle strima"),
     (("vehiclebike", "bonfire", "hottub", "pool", "lunarcycle", "moonbathe", "styleinfluencer", "meltmaster",
       "tragicclown", "nude", "splash"), "van kuce, drugi paket ili osobina koju Sim nema"),
 )
 BLOCKED: tuple[tuple[Callable[[dict], bool], str], ...] = tuple(
     ((lambda option, parts=parts: any(part in option.get("action", "").lower().replace(" ", "").replace("-", "")
                                       for part in parts)), reason)
-    for parts, reason in BLOCKED_PARTS)
+    for parts, reason in BLOCKED_PARTS) + (
+    # Pozvati sebe ("Call Over" na sopstvenom Simu) nema smisla; na drugom Simu je obicno druzenje (proba 27.11.).
+    ((lambda option: option.get("target") == "self" and "callover" in option.get("action", "").lower().replace(" ", "")),
+     "poziv sebi samom - igra ga nudi i na sopstvenom Simu"),
+)
 DEBUG_REASON = "radnja za programere"
 
 # Sire porodice radnji za izvestaj (posle unosa kataloga i potreba). Puni se iz izvestaja.
@@ -226,7 +325,7 @@ AREA_WORDS: tuple[tuple[str, frozenset[str]], ...] = (
     ("potrebe", frozenset({"brush", "teeth", "wash", "flush", "puke", "wake", "drink", "juice", "relax", "sit",
                            "seating", "cake", "cook"})),
     ("zabava", frozenset({"undercovers", "cry", "hide", "daydream", "stargazing", "channel", "surf", "monster",
-                          "rummage", "telepathy"})),
+                          "rummage", "telepathy", "brightside"})),
 )
 
 
@@ -332,7 +431,16 @@ def safe_exits(options: list[dict], skills: dict | None) -> tuple[list[dict], li
             if name not in stuck:
                 stuck.append(name)
     shown = [o for o in options if not is_risky(o) or o in restored]
+    if stuck and any(is_phone_service(o) for o in options):
+        stuck = []          # majstor preko telefona (korak C): pokvaren predmet nije bez izlaza
     return shown, stuck
+
+
+def phone_exits(options: list[dict], skills: dict | None) -> list[str]:
+    """Pokvareni predmeti ciji je jedini izlaz majstor preko telefona (korak C)."""
+    if not any(is_phone_service(o) for o in options):
+        return []
+    return safe_exits([o for o in options if not is_phone_service(o)], skills)[1]
 
 
 NO_EXIT_NOTE = "The {thing} is broken and there is no safe way to fix it right now; leave it for later."

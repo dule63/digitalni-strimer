@@ -16,7 +16,8 @@ from simsbot.hands import screen, view  # noqa: E402
 from simsbot.hands.input import KEYS  # noqa: E402
 from hands_fakes import CHAR, GAME, FakeBackend, line  # noqa: E402
 
-ARROWS = {KEYS[name][0]: name for name in ("up", "down", "left", "right")}
+# Dan D: kamera ide W A S D (isto znacenje kao strelice ranije: napred, nazad, levo, desno).
+ARROWS = {KEYS[key][0]: name for key, name in (("w", "up"), ("s", "down"), ("a", "left"), ("d", "right"))}
 
 
 T_KEYS = {}
@@ -78,6 +79,7 @@ class FakeWorld:
         self.garble = {}            # natpis -> kako ga citanje pogresno cita
         self.selected = []
         self.refuse_select = False  # cuvar moda odbija izbor (dogadjaj 'ignored'), meni ostaje otvoren
+        self.select_says_no = False  # igra vrati "ne" za izbor, a radnju ipak stavi u red (proba 29.11.)
         self.decoys = []            # [(natpis, x, y)] - isti tekst negde drugde na ekranu (HUD, prozor...)
         self.region = None
         self.wall = (100, 100, 300, 400)
@@ -94,6 +96,10 @@ class FakeWorld:
         self.floor_y = 0.0          # visina poda (pick.pos kad pod kursorom nema predmeta)
         self.hover_on_change = False  # True: hover samo kad se promeni stvar pod kursorom (pick.pos = mesto ulaska)
         self._hovered = None
+        self.enter_pos = None       # Enter: kamera skoci na ovu tacku (Sim); None = Enter ne radi nista
+        self.enter_after = 0.0      # kamera stigne tek posle ovoliko sekundi (u igri klizi)
+        self._enter_due = None
+        self.sticky_menu = 0        # toliko pokusaja zatvaranja (Esc, klik u prazno) igra ne primi - meni ostaje
 
     # ---- kamera
     def pose(self):
@@ -243,6 +249,9 @@ class FakeWorld:
                 if left <= x <= left + width and top <= y <= top + 14:
                     self._choose(entry)
                     return
+            if self.sticky_menu > 0:
+                self.sticky_menu -= 1
+                return
             self.menu = None          # klik u prazno zatvara meni
             return
         obj = self._object_at(x, y)
@@ -260,7 +269,7 @@ class FakeWorld:
             self.events.add({"what": "select", "choice_id": entry["id"], "ok": False, "ignored": True})
         elif entry["kind"] == "item":
             self.selected.append(entry["id"])
-            self.events.add({"what": "select", "choice_id": entry["id"], "ok": True})
+            self.events.add({"what": "select", "choice_id": entry["id"], "ok": not self.select_says_no})
             self.menu = None
         elif entry["special"] == "MORE_CATEGORY":
             self.menu["page"] += 1
@@ -268,6 +277,12 @@ class FakeWorld:
             self.menu["stack"].append(entry["children"])
 
     def key(self, scan):
+        if scan == KEYS["enter"][0] and self.enter_pos is not None and self.camera is not None:
+            if self.enter_after and self.clock is not None:
+                self._enter_due = self.clock.now + self.enter_after
+                return
+            self._enter_now()
+            return
         if scan in ARROWS:
             self._down[scan] = self.clock.now if self.clock is not None else 0.0
             return
@@ -277,8 +292,21 @@ class FakeWorld:
             self.game_menu = False
         elif self.menu and self.esc_opens_game_menu:
             self.game_menu = True
+        elif self.menu and self.sticky_menu > 0:
+            self.sticky_menu -= 1
         else:
             self.menu = None
+
+    def _enter_now(self):
+        offset = [c - t for c, t in zip(self.camera["camera"], self.camera["target"])]
+        target = [float(v) for v in self.enter_pos]
+        self.camera = {"camera": [t + o for t, o in zip(target, offset)], "target": target}
+
+    def tick(self):
+        """Lazni sat je pomeren: kamera posle Entera stize kad joj dodje vreme."""
+        if self._enter_due is not None and self.clock is not None and self.clock.now >= self._enter_due:
+            self._enter_due = None
+            self._enter_now()
 
     def key_up(self, scan):
         if scan in ARROWS and scan in self._down:
@@ -320,6 +348,8 @@ class WorldBackend(FakeBackend):
 
     def sleep(self, seconds):
         super().sleep(seconds)
+        if hasattr(self.ui, "tick"):
+            self.ui.tick()
         if self.on_sleep is not None:
             self.on_sleep()
 

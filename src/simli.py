@@ -177,6 +177,8 @@ class SimliSession:
         ws = self._ws
         if ws is None or not pcm:
             return False
+        # Simli izgovara samo pune komade: poslednji nepun se dopunjuje tisinom, inace kasni ili nestane.
+        pcm = pcm + bytes(-len(pcm) % CHUNK_BYTES)
         try:
             for i in range(0, len(pcm), CHUNK_BYTES):
                 await ws.send(pcm[i : i + CHUNK_BYTES])

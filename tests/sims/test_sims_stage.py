@@ -129,10 +129,13 @@ T[0] += READ_SECONDS[1]
 turn = st.next_turn(T[0])
 check("procitana: odgovara", getattr(turn, "kind", None), "chat")
 asyncio.run(st._turn(st._perform(turn)))
-add_chat(st, "ana", "lumi do you like pizza?")
-T[0] += READ_SECONDS[1]
-check("posle odgovora chatu: pauza i kad je poruka procitana", st.next_turn(T[0]), None)
-check("pauza je izmedju 8 i 15 s", REPLY_PAUSE_SECONDS, (8.0, 15.0))
+add_chat(st, "ana", "lol")
+T[0] += READ_SECONDS[0] + 0.1
+check("posle odgovora chatu: pauza i kad je poruka procitana",
+      (st.next_turn(T[0]), read_seconds(st.selector.candidates[0]) < REPLY_PAUSE_SECONDS[0]), (None, True))
+check("pauza je izmedju 2 i 5 s", REPLY_PAUSE_SECONDS, (2.0, 5.0))
+from stage import CHAT_MAX_AGE_SECONDS  # noqa: E402
+check("stage: stara poruka se ne bira", make_stage().selector.max_age, CHAT_MAX_AGE_SECONDS)
 T[0] += REPLY_PAUSE_SECONDS[1]
 check("posle pauze: sledeci odgovor", getattr(st.next_turn(T[0]), "kind", None), "chat")
 st2 = make_stage(clock=lambda: T[0], reading=True)
@@ -443,6 +446,76 @@ situations.QUIET_STATES = ()
 check("prazan spisak se ne salje (mod tada ne salje house)",
       "quiet_states" in quiet_bot.on_state({"state": dict(FULL_STATE)}), False)
 situations.QUIET_STATES = saved_quiet
+
+print_("\n== glas: kraj recenice se ne sece ==")
+import numpy as np  # noqa: E402
+import simli  # noqa: E402
+import tts  # noqa: E402
+_t = np.arange(tts.SAMPLE_RATE) / tts.SAMPLE_RATE
+loud = (np.sin(2 * np.pi * 220 * _t) * 12000).astype(np.int16)
+fades = np.concatenate([loud, np.zeros(tts.SAMPLE_RATE // 4, np.int16)])
+check("zvuk koji staje glasno: odsecen", tts.ends_cut(loud.tobytes()), True)
+check("zvuk koji se zavrsi tisinom: ceo", tts.ends_cut(fades.tobytes()), False)
+check("tisina na kraju se dodaje", len(tts.with_tail(b"\x01\x00" * 10)),
+      20 + int(tts.TAIL_SILENCE_SECONDS * tts.SAMPLE_RATE) * 2)
+check("prazan zvuk ostaje prazan", tts.with_tail(b""), b"")
+
+print_("\n== glas: kredit i potrosnja (dan D) ==")
+
+
+class _Refusing:
+    def __init__(self, status, text):
+        self.status, self.text = status, text
+
+    async def post(self, *args, **kwargs):
+        return SimpleNamespace(status_code=self.status, text=self.text, content=b"")
+
+
+def _voice_error(status, text):
+    voice = tts.Voice(api_key="k", voice_id="v")
+    voice.client = _Refusing(status, text)
+    try:
+        asyncio.run(voice.synthesize("Hi chat."))
+    except tts.VoiceError as exc:
+        return str(exc)
+    return None
+
+
+check("401 quota_exceeded: poruka o kreditu",
+      _voice_error(401, '{"detail":{"status":"quota_exceeded","message":"This request exceeds your quota"}}'),
+      "ElevenLabs kredit je potrosen.")
+check("401 bez quota: poruka o kljucu", _voice_error(401, '{"detail":{"status":"invalid_api_key"}}'),
+      "ELEVENLABS_API_KEY nije ispravan.")
+meter = tts.Voice(api_key="k", voice_id="v")
+meter.characters_sent = 5500
+lines = [meter.usage_line(at) for at in (0.0, 300.0, 599.0, 600.0, 900.0)]
+check("posle 10 min: jedan red o potrosnji", [line for line in lines if line], ["Glas: 5500 znakova za 10 min (~33000 na sat, model eleven_flash_v2_5)"])
+
+
+class _WS:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, data):
+        self.sent.append(data)
+
+
+_sess = simli.SimliSession.__new__(simli.SimliSession)
+_sess._ws = _WS()
+_sess.audio_seconds = 0.0
+asyncio.run(_sess.send_audio(b"\x01" * (simli.CHUNK_BYTES + 10)))
+check("Simli dobija samo pune komade", [len(c) for c in _sess._ws.sent], [simli.CHUNK_BYTES, simli.CHUNK_BYTES])
+
+print_("\n== chat: kratki odgovori ==")
+from brain import REPLY_MAX_WORDS, shorten_reply  # noqa: E402
+check("kratak odgovor ostaje isti", shorten_reply("Cats, obviously."), "Cats, obviously.")
+check("visak recenica se odbacuje",
+      shorten_reply("Cats, dorkfish99, and I'll die on that hill. Dogs need you to show up at the door every "
+                    "single day, and cats just decide you're worth it."),
+      "Cats, dorkfish99, and I'll die on that hill.")
+_long = " ".join(["word"] * (REPLY_MAX_WORDS + 5)) + "."
+check("prva recenica se nikad ne sece", shorten_reply(_long + " Second one."), _long)
+check("dve kratke ostaju", shorten_reply("Hi there. Welcome in!"), "Hi there. Welcome in!")
 
 print_("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

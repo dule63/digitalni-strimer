@@ -828,3 +828,156 @@ CLIENT = Client()
 module("server")
 module("server.client", Client=Client)
 module("server.pick_info", PickType=PickType)
+
+
+# ---------------------------------------------------------------- ljudi oko Sima (korak C)
+# Po uzoru na igru: services.sim_info_manager().instanced_sims_gen(), sim_info.relationship_tracker,
+# Sim.get_main_group(), Sim.get_use_only_object(oznaka kreveta), build_buy.get_room_id.
+class Age:
+    def __init__(self, name):
+        self.name = name
+
+
+class FakeMixer:
+    """Radnja koju drugi Sim radi (mikser ima is_super False; meta je Sim kome je upucena)."""
+
+    def __init__(self, name, target=None, category=None, is_super=False):
+        attrs = {}
+        if category is not None:
+            attrs["category"] = category
+        self.affordance = type(name, (), attrs)
+        self.target, self.is_super = target, is_super
+
+
+class FakePerson:
+    is_sim = True
+    level = 0
+
+    def __init__(self, oid, first, last, household=False, age="ADULT", position=None, on_lot=True, room=1,
+                 doing=(), queue=(), situations=(), needs=None, buffs=(), on_fire=False, bed=None, affs=()):
+        self.id = oid
+        self.sim_info = SimInfo(first, last)
+        if household:
+            self.sim_info.household = LUMI_SIM.household
+        self.sim_info.age = Age(age)
+        self.sim_info._needs = needs
+        self.sim_info._buffs = list(buffs)
+        self.sim_info._instance = self
+        self.position = position or pos(2, 2)
+        self._on_lot, self.room, self.on_fire, self.bed = on_lot, room, on_fire, bed
+        self.si_state = list(doing)
+        self.queue = list(queue)
+        self.situations = list(situations)
+        self._super_affordances = register(*affs)
+
+    def is_hidden(self):
+        return False
+
+    def is_on_active_lot(self):
+        return self._on_lot
+
+    def get_use_only_object(self, tag):
+        return self.bed
+
+
+PEOPLE = []          # drugi Simovi na placu/ulici; testovi ih dodaju
+GROUP = []           # Simovi u istoj drustvenoj grupi sa nasim
+RELATIONS = {}       # id drugog Sima -> (prijateljstvo, romansa, [oznake])
+LUMI_BED = [None]    # krevet naseg Sima (get_use_only_object)
+
+
+class RelationshipTrack:
+    FRIENDSHIP_TRACK = "friendship"
+    ROMANCE_TRACK = "romance"
+
+
+class RelationshipTracker:
+    def get_relationship_score(self, target_sim_id, track):
+        friendship, romance, _ = RELATIONS.get(target_sim_id, (0.0, 0.0, []))
+        return friendship if track == "friendship" else romance
+
+    def get_all_bits(self, target_sim_id):
+        return [type(name, (), {}) for name in RELATIONS.get(target_sim_id, (0, 0, []))[2]]
+
+
+LUMI_SIM.relationship_tracker = RelationshipTracker()
+LUMI_SIM.age = Age("TEEN")
+_real_get_sim_instance = SimInfo.get_sim_instance
+
+
+def _get_sim_instance(self):
+    return getattr(self, "_instance", None) or _real_get_sim_instance(self)
+
+
+SimInfo.get_sim_instance = _get_sim_instance
+
+
+def _sim_info_gen(self):
+    return iter([LUMI_SIM] + [p.sim_info for p in PEOPLE if p.sim_info.household is self])
+
+
+Household.sim_info_gen = _sim_info_gen
+
+
+class Group:
+    def __iter__(self):
+        return iter([SIM_INSTANCE] + list(GROUP)) if GROUP else iter(())
+
+
+FakeSim.get_main_group = lambda self: Group() if GROUP else None
+FakeSim.get_use_only_object = lambda self, tag: LUMI_BED[0]
+FakeSim.room = 1
+FakeSim.is_on_active_lot = lambda self: True
+
+_real_get_all = ObjectManager.get_all
+_real_get = ObjectManager.get
+
+
+def _get_all(self):
+    return _real_get_all(self) + list(PEOPLE)
+
+
+def _get(self, oid):
+    return _real_get(self, oid) or next((p for p in PEOPLE if p.id == oid), None)
+
+
+ObjectManager.get_all = _get_all
+ObjectManager.get = _get
+
+services_module = sys.modules["services"]
+services_module.sim_info_manager = lambda: types.SimpleNamespace(
+    instanced_sims_gen=lambda: iter([SIM_INSTANCE] + list(PEOPLE)))
+services_module.get_zone_situation_manager = lambda: types.SimpleNamespace(
+    get_situations_sim_is_in=lambda sim: [type(name, (), {})() for name in getattr(sim, "situations", ())])
+services_module.get_fire_service = lambda: types.SimpleNamespace(
+    sim_is_on_fire=lambda sim: bool(getattr(sim, "on_fire", False)))
+GAME["zone"].id = 77
+module("build_buy", get_room_id=lambda zone_id, position, level: next(
+    (o.room for o in [SIM_INSTANCE] + list(PEOPLE) + list(OBJECTS) if o.position is position), 0))
+module("relationships")
+module("relationships.relationship_track", RelationshipTrack=RelationshipTrack)
+module("autonomy")
+module("autonomy.autonomy_preference", ObjectPreferenceTag=types.SimpleNamespace(BED="BED"))
+SimInfo.get_active_buff_types = lambda self: [type(name, (), {}) for name in getattr(self, "_buffs", ())]
+
+
+class _PersonStats:
+    def __init__(self, values):
+        self.values = values
+
+    def get_stat_value(self, stat):
+        return self.values.get(stat.__name__, 100.0)
+
+
+_real_get_component = SimInfo.get_component
+
+
+def _get_component(self, kind):
+    values = getattr(self, "_needs", None)
+    if kind == "STAT_COMP" and values is not None:
+        return _PersonStats(values)
+    return _real_get_component(self, kind)
+
+
+SimInfo.get_component = _get_component
+GameObject.get_users = lambda self, sims_only=False: list(getattr(self, "users", ()))

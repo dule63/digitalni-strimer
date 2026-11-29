@@ -358,6 +358,14 @@ check("odbijen izbor stize kao dogadjaj", [(e["what"], e["choice_id"], e.get("ig
       [("select", 21, True)])
 tick()
 check("bez izbora nema potvrde", (item0["status"], item0["interaction"]), ("clicking", None))
+# Proba 29.11.: igra vrati "ne" za LUMI-inu stavku, a radnju stavi u red - izbor se pamti, red odlucuje.
+T._hands_event({"what": "select", "choice_id": 22, "ok": False})
+check("'ne' igre za LUMI-inu stavku: izbor zapamcen", item0.get("selected_at") is not None, True)
+tick()
+check("'ne' i nista novo u redu: nema potvrde", (item0["status"], item0["interaction"]), ("clicking", None))
+item0["selected_at"] = None
+T._hands_event({"what": "select", "choice_id": 22, "ok": False, "ignored": True})
+check("odbijen od cuvara: izbor se ne pamti", item0.get("selected_at"), None)
 check("izbor LUMI-ine stavke prolazi", bool(fg.CLIENT.select_interaction(22, 3)), True)
 check("izbor zapamcen", item0.get("selected_at") is not None, True)
 new_id = fg.SIM_INSTANCE.queue[-1].id
@@ -412,11 +420,11 @@ tick(2)
 check("posle 9 s: rok", (len(fg.PUSHED), T._hands), (1, None))
 reset()
 start([TOILET], hands_max_seconds=30)
-check("rok nikad preko 15 s", T._hands["max"], 15.0)
-tick(14)
-check("14 s: jos ceka", T._hands is not None, True)
+check("rok nikad preko 20 s (drustvene radnje sa podmenijima)", T._hands["max"], 20.0)
+tick(19)
+check("19 s: jos ceka", T._hands is not None, True)
 tick(2)
-check("16 s: rok", T._hands, None)
+check("21 s: rok", T._hands, None)
 
 print("\n-- pozar i nestanak bota: sve preostalo odmah --")
 reset()
@@ -497,7 +505,25 @@ fg.generate_choices(103, OBJECT, 7)
 check("stavke nema u meniju: cuvar -1", game_api._WORLD_EVENTS["guard"], -1)
 check("nista se ne izvrsava", fg.CLIENT.select_interaction(11, 7), None)
 job(0, "giveup", 1, why="radnje nema u meniju")
-check("giveup: mod zadaje", (T._hands, len(fg.PUSHED)), (None, 1))
+check("giveup 'radnje nema u meniju': nema push, ishod 'nije u meniju igre' (dan D)",
+      (T._hands, len(fg.PUSHED), [(r["ok"], r["result"]) for r in T.last_batch["results"]]),
+      (None, 0, [(False, "nije u meniju igre")]))
+
+print("\n-- ponuda vazi jos 20 s (dan D) --")
+reset()
+saved_offered, saved_pairs = dict(T.offered), dict(game_api._OFFERED_PAIRS)
+here = str(fg.SIM_INSTANCE.id)     # Sim koji je sigurno instanciran u laznoj igri
+listed = [{"id": TOILET, "action": "toilet Use", "object": "toilet", "person": here},
+          {"id": BED, "action": "bed Sleep", "object": "bed", "person": "987654"}]
+T._new_offer(listed, saved_pairs, CLOCK[0])
+T._new_offer([], {}, CLOCK[0] + 10)
+check("prolaznik nestao sa spiska, 10 s kasnije: radnja zadata", T.execute(TOILET)[0], True)
+check("osoba otisla sa placa: bez push, 'osoba je otisla'", T.execute(BED), (False, "osoba je otisla"))
+T._new_offer([], {}, CLOCK[0] + 31)
+CLOCK[0] += 31
+check("posle 20 s od nestanka: 'radnja nije bila u ponudjenoj listi'", T.execute(TOILET), (False, "radnja nije bila u ponudjenoj listi"))
+T.offered = saved_offered
+game_api.offer_pairs(saved_pairs)
 
 print("\n-- odbijene radnje, bez mete, nova grupa --")
 reset()
@@ -580,6 +606,60 @@ check("M2: izbor primljen, a red nepotvrdjen: mod ne ubacuje drugi put",
       (fg.PUSHED, [(r["ok"], r["by"], r["result"]) for r in T.last_batch["results"]]),
       ([], [(True, "hands", "izbor primljen, red nije potvrdjen")]))
 
+# Proba 27.11 (4): "Clean Up" je primljen, ali se nikad nije pojavio u redu; bot je javio "krenulo", a Ervin je gledao TV.
+reset()
+start([FRUIT])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 9)
+fg.CLIENT.select_interaction(22, 9)
+del fg.SIM_INSTANCE.queue[:]          # igra je izbor primila, ali radnju izbacila
+del fg.PUSHED[:]
+job(0, "giveup", 1, why="red nije potvrdjen")
+check("M2b: izbor primljen, a radnje nema ni u redu ni da radi: mod je ubaci sam",
+      (len(fg.PUSHED), [(r["by"]) for r in T.last_batch["results"]]), (1, ["mod"]))
+
+# Proba 28.11: zamena sporeta - ruke su izabrale "Replace", predmet je odmah zamenjen (nov predmet, nista u redu),
+# a mod je posle toga pokusao isto i javio "igra odbila".
+reset()
+start([FRUIT])
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 9)
+fg.CLIENT.select_interaction(22, 9)
+del fg.SIM_INSTANCE.queue[:]
+fg.OBJECTS.remove(fg.FRIDGE)          # predmet je nestao (zamenjen novim)
+del fg.PUSHED[:]
+try:
+    job(0, "giveup", 1, why="red nije potvrdjen")
+finally:
+    fg.OBJECTS.insert(4, fg.FRIDGE)
+check("zamena: predmet nestao -> ok rukama, bez push (dan D)",
+      (fg.PUSHED, [(r["ok"], r["by"], r["result"]) for r in T.last_batch["results"]]),
+      ([], [(True, "hands", "uradjeno odmah")]))
+# Proba 29.11. 16:51: frizider zamenjen na istom mestu (isti predmet, vise nije pokvaren) - mod ga ne menja opet.
+reset()
+start([FRUIT])
+T._hands["items"][0]["label"] = "object ReplaceBrokenObject (fridgeLOW 01)"
+job(0, "focus", 1)
+job(0, "clicking", 1)
+fg.generate_choices(101, OBJECT, 9)
+fg.CLIENT.select_interaction(22, 9)
+del fg.SIM_INSTANCE.queue[:]
+del fg.PUSHED[:]
+_broken = game_api.object_broken
+game_api.object_broken = lambda object_id: False
+try:
+    job(0, "giveup", 1, why="red nije potvrdjen")
+finally:
+    game_api.object_broken = _broken
+check("zamena na istom mestu: vise nije pokvaren -> ok rukama, bez push",
+      (fg.PUSHED, [(r["ok"], r["by"], r["result"]) for r in T.last_batch["results"]]),
+      ([], [(True, "hands", "zamenjeno odmah")]))
+check("object_broken: predmet bez stanja nije pokvaren", game_api.object_broken(101), False)
+check("object_exists: frizider postoji", game_api.object_exists(101), True)
+check("object_exists: nepostojeci predmet", game_api.object_exists(987654), False)
+
 reset()
 start([FRUIT, TOILET])
 job(0, "focus", 1)
@@ -600,7 +680,10 @@ tick(5)
 job(0, "giveup", 1, why="test")
 check("M4: prva zadata, ostale jos ceka", (len(fg.PUSHED), T._hands["current"]), (1, 1))
 tick(4)
-check("M4: hitna grupa: ukupan rok 8 s, ostalo odjednom", (len(fg.PUSHED), T._hands), (3, None))
+check("hitna grupa (proba 29.11.): kratak rok samo za prvu radnju, ostale cekaju ruke", (len(fg.PUSHED), T._hands["current"]), (1, 1))
+tick(12)
+check("druga radnja: obican rok (15 s), pa mod", (len(fg.PUSHED), T._hands["current"]), (2, 2))
+job(2, "giveup", 1, why="test")
 
 reset()
 start([BED, TOILET])
@@ -674,6 +757,23 @@ tick(2, heard=False)
 check("posle pauze tisina opet vazi", [p[:2] for p in fg.PUSHED], [("toilet_Use_Sitting", 103)])
 game_api.fire_count = REAL_FIRE
 T.bridge.connected = None
+
+print("\n-- korak C: telefon i radnja na sebi --")
+reset()
+PHONE_AFF = fg.aff("phone_Picker_Chat", 9911, base=fg.PickerSuperInteraction)
+fg.register(PHONE_AFF)
+PHONE_ID = "phone:9911:0"
+game_api._OFFERED_PAIRS[PHONE_ID] = fg.FakeAOP(PHONE_AFF, fg.SIM_INSTANCE)
+T.offered[PHONE_ID] = "phone Picker Chat (phone)"
+check("telefon nema metu za ruke", game_api.action_target(PHONE_ID, game_api._OFFERED_PAIRS[PHONE_ID]), None)
+start([PHONE_ID])
+check("radnja telefona ne ide rukama: mod je zadaje", [p[0] for p in fg.PUSHED], ["phone_Picker_Chat"])
+check("ishod: by mod-phone", [r["by"] for r in T.last_batch["results"]], ["mod-phone"])
+SELF_AFF = fg.aff("sim_Daydream", 9912)
+fg.register(SELF_AFF)
+target = game_api.action_target("%d:%d" % (fg.SIM_INSTANCE.id, SELF_AFF.guid64))
+check("meta radnje na sebi je nas Sim", (target["id"], target["type"]), (fg.SIM_INSTANCE.id, "sim"))
+reset()
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

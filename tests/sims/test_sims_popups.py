@@ -519,5 +519,71 @@ world.job.go.set()
 outcome = run_window_job(world.job, world.hands, world.eyes, world.clock)
 check("mod ga je zatvorio: ok, nema klika", (outcome.ok, outcome.why, world.backend.down_times), (True, "zatvoren pre klika", []))
 
+print("\n== korak C: izlasci se odbijaju, porcija za vise, izbor Sima ==")
+from simsbot import window_lead  # noqa: E402
+
+
+class TextStrings:
+    """Lazni GameStrings sa tekstovima iz testa (kljuc -> tekst)."""
+
+    def __init__(self, table):
+        self.strings = table
+
+    def get(self, key, sim_name=None):
+        return self.strings.get(int(key, 16) if isinstance(key, str) else key)
+
+
+C_STRINGS = TextStrings({0xC001: "Hang Out?", 0xC002: "Mia wants to hang out at the park. Join them?",
+                         0xC003: "Sure", 0xC004: "No thanks", 0xC005: "OK", 0xC006: "Cook",
+                         0xC007: "Single Serving", 0xC008: "Group Serving", 0xC009: "Mac and Cheese",
+                         0xC00A: "Chat With...", 0xC00B: "Package from the mail"})
+HANGOUT_INVITE = {"id": 70, "type": "choice", "title_text": loc(0xC001), "body_text": loc(0xC002),
+                  "choices": [{"id": 1, "label": loc(0xC003)}, {"id": 2, "label": loc(0xC004)}], "cancel_id": 2}
+INVITE_ONLY_OK = {"id": 71, "type": "choice", "title_text": loc(0xC001), "body_text": loc(0xC002),
+                  "choices": [{"id": 1, "label": loc(0xC005)}]}
+COOK_WINDOW = {"id": 72, "type": "choice", "title_text": loc(0xC006), "body_text": loc(0xC00B),
+               "choices": [{"id": 1, "label": loc(0xC005)}]}
+SERVING_WINDOW = {"id": 73, "type": "picker", "title_text": loc(0xC006),
+                  "rows": [{"id": 1, "enabled": True, "name": loc(0xC009), "serving": loc(0xC007)},
+                           {"id": 2, "enabled": True, "name": loc(0xC009), "serving": loc(0xC008)}]}
+SIM_PICKER_CHAT = {"id": 74, "type": "picker", "title_text": loc(0xC00A),
+                   "rows": [{"id": 901, "enabled": True, "sim": "David Rogers"},
+                            {"id": 902, "enabled": True, "sim": "Mia Moon"}]}
+
+
+def decided_choice(window, lumi_pick):
+    choices = window_lead.offer(window, C_STRINGS)
+    picked = next(c for c in choices if c.label == lumi_pick)
+    return window_lead.final_choice(window, choices, picked, C_STRINGS, []).label
+
+
+def fallback_row(window, household):
+    choices = window_lead.offer(window, C_STRINGS)
+    return window_lead.fallback(window, choices, household).label
+
+
+def window_prompt(window, household):
+    choices = window_lead.offer(window, C_STRINGS)
+    return window_lead.build_window_prompt({"name": "Ervin Rogers", "household": household}, window, choices,
+                                           C_STRINGS)
+
+
+check("poziv na izlazak je prepoznat", window_lead.is_outing(HANGOUT_INVITE, C_STRINGS), True)
+check("obican prozor nije izlazak", window_lead.is_outing(COOK_WINDOW, C_STRINGS), False)
+check("dugme za odbijanje", window_lead.decline_choice(window_lead.offer(HANGOUT_INVITE, C_STRINGS)).label, "No thanks")
+check("LUMI kaze da: ipak se odbija", decided_choice(HANGOUT_INVITE, lumi_pick="Sure"), "No thanks")
+check("LUMI odbije sama: ostaje", decided_choice(HANGOUT_INVITE, lumi_pick="No thanks"), "No thanks")
+check("bez dugmeta za odbijanje: LUMI-in izbor", decided_choice(INVITE_ONLY_OK, lumi_pick="OK"), "OK")
+check("izlazak: napomena u pitanju", "say no politely" in window_prompt(HANGOUT_INVITE, ["Ervin Rogers"]), True)
+check("porcija za vise kad je dvoje u kuci",
+      fallback_row(SERVING_WINDOW, household=["David Rogers", "Ervin Rogers"]), "Mac and Cheese - Group Serving")
+check("sam u kuci: prvi red", fallback_row(SERVING_WINDOW, household=["Ervin Rogers"]), "Mac and Cheese - Single Serving")
+check("dvoje u kuci: napomena o porciji",
+      "cook for the household" in window_prompt(SERVING_WINDOW, ["David Rogers", "Ervin Rogers"]).lower(), True)
+check("sam u kuci: bez napomene o porciji", "cook for the household" in window_prompt(SERVING_WINDOW, ["Ervin Rogers"]).lower(),
+      False)
+check("izbor Sima u telefonu", [c.label for c in window_lead.offer(SIM_PICKER_CHAT, C_STRINGS)],
+      ["David Rogers", "Mia Moon"])
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

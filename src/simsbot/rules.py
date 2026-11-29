@@ -170,6 +170,11 @@ def is_cooking(option: dict) -> bool:
     return "cook" in words(option.get("action", ""))
 
 
+def is_group_cooking(option: dict) -> bool:
+    """Kuvanje za vise osoba: '... 8Servings ...' (porcija za jednog je '1Serving')."""
+    return is_cooking(option) and "servings" in words(option.get("action", ""))
+
+
 def cooking_level(state: dict) -> int:
     """Nivo kuvanja iz stanja (0 ako ga mod ne salje ili Sim ne ume)."""
     skills = state.get("skills") or {}

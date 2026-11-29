@@ -22,7 +22,9 @@ log = logging.getLogger(__name__)
 # Kamera prati Sima (proba 2026-10-28: iznosio djubre, a kamera ostala na kuci). Samo strelicama, bez klika:
 # promasen klik na portret pao bi na pod i poslao Sima da hoda.
 FOLLOW_AFTER_SECONDS = 2.0     # Sim van kadra ovoliko -> kamera ide za njim
-FOLLOW_PAN_SECONDS = 8.0       # najvise ovoliko jedno pracenje (PAN_PULSES pritisaka)
+# Posle zahteva modu da vrati kameru, novi tek posle ovoliko (polozaj kamere iz moda ume da kasni ili ne prati,
+# pa bi se inace trazilo stalno).
+FOLLOW_REPEAT_SECONDS = 30.0
 
 EDGE_MARGIN_PX = 60            # lutanje ostaje ovoliko uvuceno od ivica prozora igre
 MOVE_EVERY_SECONDS = (20.0, 60.0)
@@ -52,15 +54,19 @@ def _into(rect: Rect, x: float, y: float) -> tuple[int, int]:
 
 
 class SimFollow:
-    """Dok ruke nemaju posla: kad je Sim van kadra FOLLOW_AFTER_SECONDS, strelice ga vrate na sredinu ekrana.
+    """Dok ruke nemaju posla: kad je Sim van kadra FOLLOW_AFTER_SECONDS, mod vrati kameru na njega
+    (kao klik na portret Sima), najvise jednom na FOLLOW_REPEAT_SECONDS.
 
-    pie (PieHands) daje dogadjaje moda (polozaj kamere i Sima), naucenu kameru i strelice (pan_to).
+    Proba 27.11: strelice su odvele kameru daleko od placa - polozaj kamere iz moda ne prati pritiske,
+    pa je bot mislio da se kamera ne mice i pritiskao dalje. Strelice se ovde vise ne koriste (dan D).
+    pie (PieHands) daje dogadjaje moda (polozaj kamere i Sima, focus_sim) i naucenu kameru.
     """
 
     def __init__(self, pie, area: Callable[[], Rect | None]) -> None:
         self.pie = pie
         self.area = area
         self._off_since: float | None = None
+        self._asked_at: float | None = None
 
     def step(self) -> bool:
         """True ako je kamera pomerena (ili pokusano)."""
@@ -83,13 +89,17 @@ class SimFollow:
             return False
         if now - self._off_since < FOLLOW_AFTER_SECONDS:
             return False
-        self._off_since = None
-        log.info("Kamera: Sim je van kadra - strelice ka njemu")
-        job = SimpleNamespace(batch=None, index=None, target={"type": "sim", "pos": list(pos)},
-                              give_up_at=now + FOLLOW_PAN_SECONDS)
-        moved = self.pie.pan_to(job, rect)
-        if moved is not True:
-            log.info("Kamera: Sim nije vracen u kadar (%s)", getattr(moved, "why", moved))
+        if self._asked_at is not None and now - self._asked_at < FOLLOW_REPEAT_SECONDS:
+            return False
+        self._off_since, self._asked_at = None, now
+        # Dan D: prvo Enter (kao igrac); mod tek kad Enter ne uspe ili je proglasen neispravnim.
+        center = getattr(self.pie, "center_on_sim", None)
+        if center is not None and (memory.enter_works() or memory.enter_retry()):
+            if center(pos):
+                log.info("Kamera: Sim je bio van kadra - Enter ga je vratio")
+                return True
+        log.info("Kamera: Sim je van kadra - mod vraca kameru na njega")
+        self.pie.events.focus_sim()
         return True
 
 

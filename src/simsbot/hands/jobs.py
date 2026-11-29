@@ -94,6 +94,50 @@ def run_window_job(job: HandsJob, hands: Hands, eyes, clock: Callable[[], float]
         hands.release()
 
 
+# ---------------------------------------------------------------- tasteri igre (dan D)
+def run_keys(hands: Hands, keys: list[str], read_seconds: float = 0.0) -> Outcome:
+    """Nit ruku: tasteri redom (tap), pa read_seconds cekanja (covek cita panel). Uvek vraca ishod."""
+    try:
+        reason = hands.ready()
+        if reason:
+            return Outcome(False, reason, stopped=True)
+        for name in keys:
+            hands.tap(name)
+        if read_seconds > 0:
+            hands.backend.sleep(read_seconds)
+        return Outcome(True, "tasteri")
+    except HandsStopped as exc:
+        return Outcome(False, str(exc), stopped=True)
+    finally:
+        hands.release()
+
+
+# Proba 29.11. 17:25: mod je odgovorio na "Invite Over" (izbor primljen), a prozor je ostao na ekranu i igra na
+# pauzi - sve je stalo. Posle odgovora moda ruke pogledaju: ako se naslov prozora jos vidi, jednom Esc.
+STALE_LOOK_DELAY_SECONDS = 1.5     # igra sama zatvara prozor posle odgovora - prvo joj se da vremena
+STALE_ESC_SETTLE_SECONDS = 0.8
+
+
+def run_close_stale(hands: Hands, eyes, title: str) -> Outcome:
+    """Nit ruku: naslov prozora na koji je mod odgovorio jos na ekranu -> Esc (samo tada: Esc bez prozora otvara meni)."""
+    try:
+        reason = hands.ready()
+        if reason:
+            return Outcome(False, reason, stopped=True)
+        hands.backend.sleep(STALE_LOOK_DELAY_SECONDS)
+        if not screen.find_text(eyes.look(1).lines, title):
+            return Outcome(True, "prozor zatvoren")
+        hands.tap("esc")
+        hands.backend.sleep(STALE_ESC_SETTLE_SECONDS)
+        if screen.find_text(eyes.look(1).lines, title):
+            return Outcome(False, "prozor i posle Esc na ekranu")
+        return Outcome(True, "Esc zatvorio prozor koji je ostao na ekranu")
+    except HandsStopped as exc:
+        return Outcome(False, str(exc), stopped=True)
+    finally:
+        hands.release()
+
+
 # ---------------------------------------------------------------- radnje na predmetu (R2.2)
 class ModEvents:
     """Sta mod javlja o radnjama za ruke (hands_batch, pie_events, last_batch) i sta bot njemu naredjuje (hands_job).
@@ -106,6 +150,7 @@ class ModEvents:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._states = 0                       # stanja sa dogadjajima kuka (raste i posle restarta moda)
+        self._focus_sim = 0                    # broj zahteva da mod vrati kameru na Sima (mod radi na promenu)
         self._reset()
 
     def _reset(self) -> None:
@@ -251,11 +296,17 @@ class ModEvents:
         with self._lock:
             self._job = None
 
+    def focus_sim(self) -> None:
+        """Mod neka vrati kameru na aktivnog Sima (kao klik na njegov portret)."""
+        with self._lock:
+            self._focus_sim += 1
+
     def reply_fields(self) -> dict:
         with self._lock:
+            fields = {"focus_sim": self._focus_sim} if self._focus_sim else {}
             if self._job is None:
-                return {}
-            return {"hands_job": dict(self._job), "pie_seen": self._last_n}
+                return fields
+            return dict(fields, hands_job=dict(self._job), pie_seen=self._last_n)
 
 
 @dataclass
@@ -318,6 +369,22 @@ def _make_guard(job: ClickJob, events: ModEvents, clock, attempt: int):
     return guard
 
 
+STUCK_MENU = "meni je ostao na ekranu"
+
+
+def _stuck(pie, failure: Failure) -> Failure:
+    """Dan D: meni koji ni Esc ni klik u prazno nisu zatvorili zaustavlja posao (sledeci klik bi ga pogodio)."""
+    if getattr(pie, "left_open", None):
+        return Failure(STUCK_MENU, retry=False)
+    return failure
+
+
+def _close(pie, failure: Failure) -> Failure:
+    """Zatvori meni i vrati razlog neuspeha (ili STUCK_MENU kad meni nije nestao)."""
+    pie.close()
+    return _stuck(pie, failure)
+
+
 def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int, record: dict, marks: list) -> Failure | None:
     """Jedan pokusaj: fokus kamere, smirena slika, nisanjenje, klik, put kroz meni, potvrda. None = uspelo."""
     kind = job.target.get("type") or ""
@@ -377,7 +444,7 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
     if isinstance(menu, Failure):
         if menu.missed_target and dy is not None:
             memory.miss(kind, dy)
-        return menu
+        return _stuck(pie, menu)
     learn = getattr(pie, "learn_from_menu", None)
     if learn is not None:
         learn(job, menu, (x, y), rect)      # tacka sveta pod kursorom uci kameru (i kad je kamera bila iz moda)
@@ -385,16 +452,14 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
                       "items": [i.get("name") for i in (menu.get("items") or [])[:MENU_NAMES_SHOWN]]}
     want = menu.get("want")
     if not want:
-        pie.close()
-        return Failure("mod nije javio trazenu stavku")
+        return _close(pie, Failure("mod nije javio trazenu stavku"))
     if want.get("item_id") is None:
-        pie.close()
-        return Failure("radnje nema u meniju", retry=False)
+        return _close(pie, Failure("radnje nema u meniju", retry=False))
 
     n0 = events.last_n()
     done = pie.choose(menu, pie.path_texts(menu))
     if isinstance(done, Failure):
-        return done
+        return _stuck(pie, done)
     deadline = clock() + SELECT_WAIT_SECONDS
     select = None
     while select is None:
@@ -406,14 +471,19 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
         else:
             pie.sleep(0.05)
     if select is None:
-        pie.close()
-        return Failure("izbor nije stigao do igre")
+        return _close(pie, Failure("izbor nije stigao do igre"))
     if select.get("ignored"):
-        pie.close()
-        return Failure("pogresna stavka")
+        return _close(pie, Failure("pogresna stavka"))
     if not select.get("ok"):
-        pie.close()
-        return Failure("igra nije prihvatila izbor")
+        # Proba 29.11. 16:15: Discuss Fine Cuisine dok Ervin kuva - igra je vratila "ne", a radnju je stavila u red
+        # iza kuvanja; onda ju je i mod ubacio. "Ne" vazi tek kad mod ni posle cekanja ne vidi radnju u redu.
+        item = _wait_item(events, job, pie, clock, lambda i: i.get("status") == ITEM_DONE, QUEUED_WAIT_SECONDS)
+        if item is None or item.get("status") != ITEM_DONE:
+            return _close(pie, Failure("igra nije prihvatila izbor"))
+        record["queued_after_no"] = True
+        if dy is not None:
+            memory.ok(kind, dy)
+        return None
     item = _wait_item(events, job, pie, clock,
                       lambda i: i.get("status") == ITEM_DONE or events.window_open() is not None, QUEUED_WAIT_SECONDS)
     if item is None or item.get("status") != ITEM_DONE:
@@ -576,6 +646,27 @@ class BotHands:
     def start(self, job: HandsJob) -> None:
         """Posao ide u nit ruku; ishod se upisuje u job.outcome."""
         self.worker.submit(lambda: run_window_job(job, self.hands, self.eyes), lambda result, error: self._done(job, result, error))
+
+    def start_keys(self, keys: list[str], done: Callable[[Outcome], None], read_seconds: float = 0.0) -> None:
+        """Tasteri igre idu u istu nit ruku kao klikovi; done(ishod) iz niti ruku."""
+        def finished(result, error):
+            if error is not None or result is None:
+                log.error("Tasteri %s nisu pritisnuti", keys, exc_info=error)
+                result = Outcome(False, "greska: %s" % (error,))
+            done(result)
+        self.worker.submit(lambda: run_keys(self.hands, list(keys), read_seconds), finished)
+
+    def busy(self) -> bool:
+        return self.worker.busy
+
+    def start_close_stale(self, title: str) -> None:
+        """Posle odgovora moda: prozor koji je ostao na ekranu zatvara Esc (run_close_stale)."""
+        def finished(result, error):
+            if error is not None or result is None:
+                log.error("Provera prozora posle moda nije uspela", exc_info=error)
+            elif result.why != "prozor zatvoren":
+                log.info("Prozor \"%s\" posle odgovora moda: %s", title, result.why)
+        self.worker.submit(lambda: run_close_stale(self.hands, self.eyes, title), finished)
 
     def start_click(self, job: ClickJob, events: ModEvents, done: Callable[[Outcome], None]) -> None:
         """Radnja klikom ide u istu nit ruku (prozori i lutanje se nikad ne preklapaju); done(ishod) na kraju."""

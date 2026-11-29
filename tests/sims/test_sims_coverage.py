@@ -48,7 +48,16 @@ STOVE.state_component = types.SimpleNamespace(_states={STATE: BROKEN_VALUE})
 fg.OBJECTS.append(STOVE)
 fg.FakeSim.potential_phone_interactions = lambda self, ctx: iter([fg.FakeAOP(fg.aff("phone_Call_Chat", 9910), self)])
 sys.modules["services"].sim_info_manager = lambda: types.SimpleNamespace(instanced_sims_gen=lambda: iter([fg.OTHER_SIM]))
-fg.OtherSim._super_affordances = (fg.aff("social_Friendly_Chat", 9920),)
+MIXER_HUG = type("mixer_social_Hug", (), {"guid64": 9921, "allow_user_directed": True, "category": fg.FRIENDLY})
+
+
+def _hug_gen(cls, target, context, scoring_gsi_handler, **kwargs):
+    yield fg.FakeAOP(MIXER_HUG, target), fg.TestResult(True)   # kao u igri: par (aop, rezultat)
+
+
+fg.OtherSim._super_affordances = (fg.aff("social_Friendly_Chat", 9920),
+                                  type("social_Super_Friendly", (), {"guid64": 9922, "allow_user_directed": False,
+                                       "potential_pie_menu_sub_interactions_gen": classmethod(_hug_gen)}))
 fg.FakeSim._super_affordances = (fg.aff("sim_Practice_Thinking", 9930),)
 
 tested = []
@@ -87,6 +96,9 @@ check("obicna radnja nije blokirana", next(r for r in data["objects"] if r["acti
 check("sva moguca stanja", data["states"]["Test_State"], {"now": ["Test_Broken"], "all": ["Test_Ok", "Test_Broken"]})
 check("radnje na Simovima: sopstveni i drugi", sorted({r["target"] for r in data["sims"]}), ["other", "self"])
 check("telefon", [r["action"] for r in data["phone"]], ["phone Call Chat"])
+check("mikser je u izvestaju sa kategorijom",
+      [(r["action"], r.get("category")) for r in data["sims"] if r["action"].startswith("mixer")],
+      [("mixer social Hug", str(fg.FRIENDLY.guid64))])
 check("korak ne prelazi 30 ms", data["stats"]["max_step_ms"] <= 30, True)
 chunked = ticker.game_api.CoverageScan(fg.LUMI_SIM)
 while not chunked.step(budget_seconds=0):

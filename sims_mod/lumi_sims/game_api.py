@@ -42,6 +42,30 @@ def sim_name(sim_info):
     return ("%s %s" % (sim_info.first_name, sim_info.last_name)).strip()
 
 
+def switch_active_sim(name):
+    """Plumbob na Sima iz istog domacinstva sa tim imenom (kao klik na njegov portret). Vraca (uspelo, zasto).
+
+    Sim mora biti u igri (kod kuce): onaj u skoli ili na poslu nema instancu i ne moze da se izabere.
+    """
+    client = services.client_manager().get_first_client()
+    current = getattr(client, "active_sim_info", None) if client is not None else None
+    if current is None:
+        return False, "nema aktivnog Sima"
+    if sim_name(current) == name:
+        return True, "vec je aktivan"
+    household = getattr(current, "household", None)
+    members = list(household.sim_info_gen()) if household is not None else []
+    wanted = next((m for m in members if sim_name(m) == name), None)
+    if wanted is None:
+        return False, "nema ga u domacinstvu"
+    if wanted.get_sim_instance() is None:
+        return False, "nije kod kuce"
+    result = client.set_active_sim_info(wanted)
+    if result is False:
+        return False, "igra nije prihvatila"
+    return True, "prebacen"
+
+
 def _load_statistic(stat_id):
     for instance_type in (Types.STATISTIC, Types.STATIC_COMMODITY):
         manager = services.get_instance_manager(instance_type)
@@ -245,6 +269,8 @@ def resume_game(speed=None):
     service = services.game_clock_service()
     if service.clock_speed != ClockSpeedMode.PAUSED:
         return False
+    if isinstance(speed, str):
+        speed = getattr(ClockSpeedMode, speed, None)   # dan D: bot salje ime brzine ("SPEED2")
     if getattr(speed, "name", None) not in PLAY_SPEEDS:
         speed = ClockSpeedMode.NORMAL  # npr. ubrzanje dok svi spavaju ne sme da se zada rucno
     service.set_clock_speed(speed)
@@ -337,6 +363,44 @@ def _context(sim):
         run_priority=Priority.High,
         insert_strategy=QueueInsertStrategy.LAST,
     )
+
+
+def _phone_context(sim):
+    """Kao kad igrac otvori telefon (generate_phone_choices pravi kontekst klijenta, izvor PIE_MENU).
+
+    Radnje telefona sa prozorom za izbor Sima (Chat With, Send Text, Invite Over) igra sa skript-kontekstom
+    odbija, pa ih mod nije ni nudio (proba 28.11: Ervin je za Social imao samo Davida).
+    """
+    from interactions.context import InteractionContext, QueueInsertStrategy
+    from interactions.priority import Priority
+
+    return InteractionContext(
+        sim,
+        InteractionContext.SOURCE_PIE_MENU,
+        Priority.High,
+        run_priority=Priority.High,
+        insert_strategy=QueueInsertStrategy.LAST,
+    )
+
+
+# Radnje telefona koje se testiraju i zadaju kontekstom menija telefona (id opcije).
+_PHONE_PIE_IDS = set()
+_PHONE_REPORTED = set()
+
+
+def _report_phone_once(affordance, script_test, pie_test):
+    """Jednom po radnji u log moda: zasto igra ne da radnju telefona sa izborom Sima."""
+    name = getattr(affordance, "__name__", "?")
+    if name in _PHONE_REPORTED:
+        return
+    _PHONE_REPORTED.add(name)
+    try:
+        from . import log
+        log.info("Telefon - %s: skript %s | meni %s", name,
+                 str(getattr(script_test, "reason", None) or script_test)[:120],
+                 str(getattr(pie_test, "reason", None) or pie_test)[:120])
+    except Exception:
+        pass
 
 
 def _distance(a, b):
@@ -686,16 +750,55 @@ class OptionScan:
 
         Sa spiskom obicnih stanja (korak B) prvo pregleda stanja svih predmeta na placu: predmet u neobicnom
         stanju se pregleda uvek - i kad je iste vrste kao vec pregledan, i van SEARCH_RADIUS, i preko MAX_OBJECTS.
+        Posle njih (korak C) drugi Simovi (svaki posebno, sa mikserima), sopstveni Sim i telefon, pa okolina.
         """
-        stats = self.stats
-        seen_types = set()
-        food_seen = 0
+        self._seen_types = set()
+        self._food_seen = 0
         self._unusual = []
+        try:
+            from . import people
+            self._bed_owners = people.bed_owners(sim.sim_info)
+        except Exception:
+            self._bed_owners = {}
         if self._quiet:
             for _ in self._house(sim):
                 yield
         special = {id(obj) for _, obj in self._unusual}
-        order = list(self._unusual) + [pair for pair in nearby if id(pair[1]) not in special]
+        for _ in self._scan_objects(sim, context, list(self._unusual), special):
+            yield
+        for _ in self._scan_people(sim, context):
+            yield
+        for _ in self._scan_self(sim, context):
+            yield
+        for _ in self._scan_phone(sim, context):
+            yield
+        for _ in self._scan_objects(sim, context, [pair for pair in nearby if id(pair[1]) not in special], special):
+            yield
+
+    def _object_extra(self, sim, obj):
+        """Ko koristi predmet (osim naseg Sima), soba i ciji je krevet (korak C)."""
+        extra = {}
+        try:
+            getter = getattr(obj, "get_users", None)
+            users = list(getter(sims_only=True)) if callable(getter) else []
+            others = [str(u.id) for u in users if getattr(u, "is_sim", False) and u is not sim
+                      and getattr(u, "id", None) != getattr(sim, "id", None)]
+            if others:
+                extra["used_by"] = others
+        except Exception:
+            pass
+        try:
+            from . import people
+            extra["room"] = people.room_of(obj) or None
+        except Exception:
+            extra["room"] = None
+        owner = self._bed_owners.get(str(getattr(obj, "id", "")))
+        if owner is not None:
+            extra["bed_owner"] = "self" if owner == str(getattr(sim, "id", "")) else owner
+        return extra
+
+    def _scan_objects(self, sim, context, order, special):
+        stats = self.stats
         for distance, obj in order:
             always = id(obj) in special
             if stats["checked"] >= MAX_OBJECTS and not always:
@@ -707,19 +810,20 @@ class OptionScan:
                     # Tanjiri hrane svaki posebno: svez obrok i prljav tanjir istog
                     # recepta su iste vrste, a samo svez ima "pojedi".
                     if not always:
-                        if food_seen >= MAX_FOOD_OBJECTS:
+                        if self._food_seen >= MAX_FOOD_OBJECTS:
                             continue
-                        food_seen += 1
+                        self._food_seen += 1
                     tags = food_tags(obj)
                     if tags:
                         name = "%s (%s)" % (name, ", ".join(tags))  # npr. 'Food Cereal (spoiled)'
                 elif always:
                     pass    # ne broji se u vrste: obican predmet iste vrste se pregleda i dalje
-                elif kind in seen_types:
+                elif kind in self._seen_types:
                     continue
                 else:
-                    seen_types.add(kind)
+                    self._seen_types.add(kind)
                 allowed = [a for a in _affordances(obj, context) if _allowed(a)]
+                extra = self._object_extra(sim, obj) if allowed else {}
             except Exception:
                 continue  # predmet je nestao izmedju dva tika
             if not allowed:
@@ -729,18 +833,149 @@ class OptionScan:
             for affordance in allowed:
                 yield
                 stats["tested"] += 1
-                self._scan_affordance(sim, context, obj, name, distance, affordance)
+                self._scan_affordance(sim, context, obj, name, distance, affordance, extra)
 
-    def _scan_affordance(self, sim, context, obj, name, distance, affordance):
+    def _scan_people(self, sim, context):
+        """Drugi Simovi na placu i ispred kuce: njihove radnje i mikseri (kao meni igre), svaki Sim posebno."""
+        try:
+            others = [o for o in services.sim_info_manager().instanced_sims_gen()
+                      if o is not None and o is not sim and getattr(o, "id", None) != sim.id]
+        except Exception:
+            others = []
+        rows = []
+        for other in others:
+            try:
+                if other.is_hidden():
+                    continue
+                distance = _distance(sim, other)
+                if not _on_active_lot(other) and distance > SEARCH_RADIUS:
+                    continue
+                rows.append((distance, other))
+            except Exception:
+                continue
+        rows.sort(key=lambda pair: pair[0])
+        for distance, other in rows:
+            yield
+            try:
+                name = sim_name(other.sim_info)
+                affordances = _affordances(other, context)
+            except Exception:
+                continue
+            extra = {"target": "other", "person": str(other.id)}
+            mixers = []
+            for affordance in affordances:
+                yield
+                if _allowed(affordance):
+                    self.stats["tested"] += 1
+                    self._scan_affordance(sim, context, other, name, distance, affordance, extra)
+                for found in self._mixers(context, other, affordance):
+                    mixers.append(found)
+                    yield
+            for pair, category in _balanced(mixers, MAX_SOCIALS_PER_PERSON):
+                self._add_mixer(other, name, distance, pair, category, extra)
+
+    def _mixers(self, context, other, affordance):
+        """(AOP miksera, kategorija) koje igra dozvoljava - kao ChoiceMenu.add_potential_aops."""
+        generator = getattr(affordance, "potential_pie_menu_sub_interactions_gen", None)
+        if generator is None or blocked_reason(affordance) not in (None, "not user directed"):
+            return
+        try:
+            found = list(mixer_aops(generator, other, context))
+        except Exception as exc:
+            self.stats["mixer_errors"] = self.stats.get("mixer_errors", 0) + 1
+            if self.stats["mixer_errors"] == 1:
+                log.info("Mikseri za %s nisu procitani: %s", getattr(affordance, "__name__", "?"), exc)
+            return
+        for aop, result in found:
+            mixer = getattr(aop, "affordance", None)
+            if mixer is None or not _allowed(mixer) or not result:
+                continue
+            yield aop, pie_category(mixer)
+
+    def _add_mixer(self, other, name, distance, pair, category, extra):
+        mixer = pair.affordance
+        option_id = "%d:%d:%d" % (other.id, mixer.guid64, len(self.options))
+        self.pairs[option_id] = pair
+        option = dict(extra, id=option_id, action=_clean_name(mixer.__name__), object=name,
+                      distance=round(distance, 1), obj_type="sim", kind=(_base_names(mixer) or [""])[0],
+                      category=category)
+        key = _loc_hash(getattr(mixer, "display_name", None))
+        if key:
+            option["name_key"] = key
+        self.options.append(option)
+
+    def _scan_self(self, sim, context):
+        """Radnje na sopstvenom Simu (klik na svog Sima): domaci, razmisljanje, vezbanje..."""
+        try:
+            allowed = [a for a in _affordances(sim, context) if _allowed(a)]
+        except Exception:
+            return
+        name = sim_name(sim.sim_info)
+        for affordance in allowed:
+            yield
+            self.stats["tested"] += 1
+            self._scan_affordance(sim, context, sim, name, 0.0, affordance, {"target": "self"})
+
+    def _scan_phone(self, sim, context):
+        """Radnje telefona (sim.potential_phone_interactions). Prozor za izbor Sima resava WindowLead."""
+        getter = getattr(sim, "potential_phone_interactions", None)
+        if not callable(getter):
+            return
+        try:
+            pairs = list(getter(context))
+        except Exception:
+            return
+        for index, pair in enumerate(pairs):
+            yield
+            affordance = getattr(pair, "affordance", None)
+            if affordance is None or not (_allowed(affordance) or _phone_picker_allowed(affordance)):
+                continue
+            picker = _phone_picker_allowed(affordance)
+            try:
+                result = pair.test(context)
+            except Exception as exc:
+                result = None if picker else False
+                error = exc
+            else:
+                error = None
+            use_menu = False
+            if not result and picker:
+                try:
+                    menu_result = pair.test(_phone_context(sim))
+                except Exception as exc:
+                    menu_result = exc
+                if menu_result is True or (not isinstance(menu_result, Exception) and menu_result):
+                    use_menu = True
+                else:
+                    _report_phone_once(affordance, error if error is not None else result, menu_result)
+                    continue
+            elif not result:
+                continue
+            option_id = "phone:%d:%d" % (affordance.guid64, index)
+            if use_menu:
+                _PHONE_PIE_IDS.add(option_id)
+            else:
+                _PHONE_PIE_IDS.discard(option_id)
+            self.pairs[option_id] = pair
+            option = {"id": option_id, "action": _clean_name(affordance.__name__), "object": "phone",
+                      "distance": 0.0, "obj_type": "phone", "kind": (_base_names(affordance) or [""])[0],
+                      "source": "phone"}
+            key = _loc_hash(getattr(affordance, "display_name", None))
+            if key:
+                option["name_key"] = key
+            self.options.append(option)
+
+    def _scan_affordance(self, sim, context, obj, name, distance, affordance, extra=None):
         bases = _base_names(affordance)
-        base_option = {
+        base_option = dict(extra or {})
+        base_option.update({
             "action": _clean_name(affordance.__name__),
             "object": name,
             "distance": round(distance, 1),
             "obj_type": _target_type(obj),
             # Vrsta radnje u igri - da iz logova ucimo koje otvaraju prozore.
             "kind": bases[0] if bases else "",
-        }
+        })
         # Kljucevi engleskih tekstova (bot ih prevodi iz fajla sa tekstovima igre).
         for field, key in (("name_key", _loc_hash(getattr(affordance, "display_name", None))),
                            ("object_key", object_name_key(obj))):
@@ -794,10 +1029,72 @@ class OptionScan:
                 break
 
 
-def offer_pairs(pairs):
-    """Lista je poslata botu (ili ispisana u lumi.options) - od sada se zadaje iz nje."""
+# Korak C: najvise ovoliko miksera po Simu u listi (kategorije ravnomerno). Bot ih jos suzi po osobi.
+MAX_SOCIALS_PER_PERSON = 40
+# Radnje telefona koje otvaraju prozor za izbor, a ipak se nude: prozor resava WindowLead (izbor Sima, usluga).
+PHONE_PICKERS_ALLOWED = ("phonepickerchat", "phonepickertext", "phonepickerinviteover", "phonepickerprankcall",
+                         "phonepickservicesstartservices")
+
+
+def _phone_picker_allowed(affordance):
+    if blocked_reason(affordance) != "picker window":
+        return False
+    return affordance.__name__.lower().replace("_", "").replace(" ", "") in PHONE_PICKERS_ALLOWED
+
+
+def mixer_aops(generator, target, context):
+    """Mikseri jedne drustvene radnje kao u meniju igre: (aop, rezultat testa).
+
+    U igri je potential_pie_menu_sub_interactions_gen(target, context, scoring_gsi_handler, **parametri) i daje
+    parove (aop, rezultat) - ChoiceMenu.add_potential_aops ih ne testira ponovo. Stavka bez para (starija igra)
+    dobija svoj test.
+    """
+    for item in generator(target, context, None):
+        if isinstance(item, tuple) and len(item) == 2:
+            yield item
+        else:
+            yield item, item.test(context)
+
+
+def pie_category(affordance):
+    """guid64 kategorije kruznog menija za radnju (mikser), kao tekst, ili None."""
+    category = None
+    getter = getattr(affordance, "get_pie_menu_category", None)
+    if callable(getter):
+        try:
+            category = getter()
+        except Exception:
+            category = None
+    category = category or getattr(affordance, "category", None)
+    guid = getattr(category, "guid64", None)
+    return str(guid) if guid is not None else None
+
+
+def _balanced(found, limit):
+    """Najvise `limit` (par, kategorija), redom po kategorijama (ne prvih `limit` iz jedne)."""
+    groups = {}
+    for pair, category in found:
+        groups.setdefault(category, []).append((pair, category))
+    picked, queues = [], list(groups.values())
+    while queues and len(picked) < limit:
+        for queue in list(queues):
+            if not queue:
+                queues.remove(queue)
+                continue
+            picked.append(queue.pop(0))
+            if len(picked) >= limit:
+                break
+    return picked
+
+
+def offer_pairs(pairs, keep=()):
+    """Lista je poslata botu (ili ispisana u lumi.options) - od sada se zadaje iz nje.
+
+    keep: id-jevi sa prosle liste koji jos vaze (ticker.OFFER_GRACE_SECONDS) - njihovi parovi ostaju.
+    """
     global _OFFERED_PAIRS
-    _OFFERED_PAIRS = pairs
+    kept = dict((k, _OFFERED_PAIRS[k]) for k in keep if k in _OFFERED_PAIRS and k not in pairs)
+    _OFFERED_PAIRS = dict(pairs, **kept) if kept else pairs
 
 
 def available_actions(sim_info):
@@ -930,6 +1227,17 @@ class CoverageScan:
             try:
                 for affordance in _affordances(target, context):
                     data["sims"].append(self._row(target, affordance, target=who))
+                    if who != "other":
+                        continue
+                    # Mikseri (Friendly, Funny...) - bez testa radnje, kao i ostatak izvestaja.
+                    generator = getattr(affordance, "potential_pie_menu_sub_interactions_gen", None)
+                    if generator is None:
+                        continue
+                    yield
+                    for pair, _ in mixer_aops(generator, target, context):
+                        mixer = getattr(pair, "affordance", None)
+                        if mixer is not None:
+                            data["sims"].append(self._row(target, mixer, target=who, category=pie_category(mixer)))
             except Exception as exc:
                 data["errors"]["sim %s" % who] = str(exc)[:200]
         yield
@@ -1020,7 +1328,8 @@ def push_action(sim_info, option_id, interrupt=False):
 
     pair = _OFFERED_PAIRS.get(option_id)
     if pair is not None:
-        return _execute_pair(sim, pair, interrupt)
+        context = _phone_context(sim) if option_id in _PHONE_PIE_IDS else None
+        return _execute_pair(sim, pair, interrupt, context)
     parts = option_id.split(":")
     if len(parts) != 2:
         return False, "lista radnji je zastarela - sacekaj novu"
@@ -1049,12 +1358,12 @@ def push_action(sim_info, option_id, interrupt=False):
     return bool(result), str(result) + note
 
 
-def _execute_pair(sim, pair, interrupt):
+def _execute_pair(sim, pair, interrupt, context=None):
     """Kao klik na stavku menija - ukljucujuci izbor iz podmenija (po uzoru na S4CL)."""
     affordance = pair.affordance
     if any(getattr(item, "guid64", None) == affordance.guid64 for item in _running_and_queued(sim)):
         return True, "vec radi ili ceka u redu"
-    context = _context(sim)
+    context = context or _context(sim)
     test = pair.test(context)
     if not test:
         return False, "igra ne dozvoljava: %s" % (getattr(test, "reason", None) or test)
@@ -1070,7 +1379,12 @@ def hold_pairs(option_ids):
 
 
 def action_target(option_id, pair=None):
-    """Meta radnje: {'id', 'type', 'name', 'level'} ili None kad predmeta nema."""
+    """Meta radnje: {'id', 'type', 'name', 'level'} ili None kad predmeta nema.
+
+    Radnja telefona nema metu za ruke (korak C, odluka 1): ikonicu telefona danas zadaje mod.
+    """
+    if str(option_id).startswith("phone:"):
+        return None
     obj = getattr(pair, "target", None) if pair is not None else None
     if obj is None:
         try:
@@ -1123,6 +1437,39 @@ def camera_pose():
         return {"camera": _xyz(position), "target": _xyz(target)}
     except Exception:
         return None
+
+
+def sim_on_lot(sim_id):
+    """Da li je Sim (id kao tekst ili broj) jos u svetu, kao instanca (nije otisao sa placa)."""
+    try:
+        wanted = int(sim_id)
+        return any(getattr(sim, "id", None) == wanted or getattr(sim, "sim_id", None) == wanted
+                   for sim in services.sim_info_manager().instanced_sims_gen())
+    except Exception:
+        return True     # ne zna se - ponasanje kao do sada
+
+
+def object_exists(object_id):
+    """Da li predmet (ili Sim) sa tim id-jem jos postoji u svetu."""
+    try:
+        return services.object_manager().get(int(object_id)) is not None
+    except Exception:
+        return True     # ne zna se - bolje ponasanje kao do sada
+
+
+BROKEN_VALUE_WORDS = ("broken", "unavailable")
+
+
+def object_broken(object_id):
+    """Predmet je jos pokvaren (vrednost stanja 'Broken'/'Unavailable'); None kad se ne zna."""
+    try:
+        obj = services.object_manager().get(int(object_id))
+    except Exception:
+        return None
+    if obj is None:
+        return None
+    values = [v.lower() for v in state_values(obj)]
+    return any(word in v and "unbroken" not in v for v in values for word in BROKEN_VALUE_WORDS)
 
 
 def push_held(sim_info, option_id, pair, interrupt=False):
@@ -1324,10 +1671,14 @@ def _cancel_response_id():
         return None
 
 
-def _loc_text(value):
+MAX_LOC_DEPTH = 3   # ugnezdeni tekst u tekstu (natpis 'Have Dinner' -> '{recept} (3)' -> recept)
+
+
+def _loc_text(value, depth=0):
     """Tekst iz igre: kljuc u tabelama igre i delovi koje nosi sa sobom (sirov tekst, imena, brojevi).
 
-    Vraca {"key": "0x...", "tokens": [...]} ili None. Bot iz toga slaze engleski tekst.
+    Vraca {"key": "0x...", "tokens": [...]} ili None. Bot iz toga slaze engleski tekst. Deo koji je i sam tekst
+    igre nosi svoje delove (proba 27.11: bez njih je natpis recepta bio '… (3)' i ruke ga nisu nasle).
     """
     try:
         if callable(value):
@@ -1344,8 +1695,10 @@ def _loc_text(value):
             if not raw:
                 raw = " ".join(p for p in (getattr(token, "first_name", ""), getattr(token, "last_name", "")) if p)
             if not raw:
-                nested = getattr(getattr(token, "text_string", None), "hash", None)
-                raw = {"key": "0x%08X" % nested} if nested else ""
+                inner = getattr(token, "text_string", None)
+                if getattr(inner, "hash", None):
+                    nested = _loc_text(inner, depth + 1) if depth < MAX_LOC_DEPTH else None
+                    raw = nested or {"key": "0x%08X" % inner.hash}
             if not raw and getattr(token, "number", 0):
                 raw = "%g" % token.number
             tokens.append(raw[:120] if isinstance(raw, str) else raw)
@@ -2069,6 +2422,31 @@ def focus_camera(target_id):
         pass
     try:
         camera.focus_on_position(obj.position, services.client_manager().get_first_client())
+        return True, "focus_on_position"
+    except Exception as exc:
+        return False, str(exc)
+
+
+def focus_active_sim():
+    """Kamera na aktivnog Sima (kao klik na njegov portret) - samo kad je na placu. Vraca (uspelo, kako ili zasto).
+
+    Proba 27.11: dok je Sim u skoli, pracenje ga je trazilo daleko od kuce; sad se kamera tada ne dira.
+    """
+    sim_info = active_sim_info()
+    sim = sim_info.get_sim_instance() if sim_info is not None else None
+    if sim is None:
+        return False, "Sim nije u igri"
+    if sim.is_hidden() or not _on_active_lot(sim):
+        return False, "Sim nije na placu"
+    import camera
+
+    try:
+        camera.focus_on_object(sim, False)
+        return True, "focus_on_object"
+    except Exception:
+        pass
+    try:
+        camera.focus_on_position(sim.position, services.client_manager().get_first_client())
         return True, "focus_on_position"
     except Exception as exc:
         return False, str(exc)

@@ -265,8 +265,41 @@ def _tag(technical_object: str) -> str:
     return ""
 
 
+def _social_text(option: dict, strings: "GameStrings | None", sim_name: str | None) -> str | None:
+    """Korak C: radnja na drugom Simu 'Chat (David, Friendly)', na sebi 'Daydream (self)', telefon 'Phone: Chat'."""
+    target, source = option.get("target"), option.get("source")
+    if target not in ("other", "self") and source != "phone":
+        return None
+    action = (_readable(strings.get(option.get("name_key"), sim_name)) if strings is not None else None) \
+        or option.get("action", "?")
+    if source == "phone":
+        return f"Phone: {action}"
+    if target == "self":
+        return f"{action} (self)"
+    who = (option.get("object") or "someone").split()[0]
+    kind = option.get("social_kind")
+    return f"{action} ({who}, {kind.title()})" if kind else f"{action} ({who})"
+
+
+_SERVINGS_RE = re.compile(r"\b(\d+)Servings?\b")
+
+
+def serving_label(action: str) -> str | None:
+    """'... Dinner 1Serving ...' -> 'for one', '... 8Servings ...' -> 'group meal', inace None.
+
+    Proba 27.11: obe porcije su imale isto ime u listi, pa je grupna ispadala kao duplikat.
+    """
+    found = _SERVINGS_RE.search(action or "")
+    if found is None:
+        return None
+    return "for one" if found.group(1) == "1" else "group meal"
+
+
 def option_text(option: dict, strings: "GameStrings | None", sim_name: str | None = None) -> str:
     """'Grab a Snack: Chips (Fridgerator Classic)' - ili tehnicko ime ako teksta nema."""
+    social = _social_text(option, strings, sim_name)
+    if social is not None:
+        return social
     technical = f"{option.get('action', '?')} ({option.get('object', '?')})"
     if strings is None:
         return technical
@@ -276,6 +309,9 @@ def option_text(option: dict, strings: "GameStrings | None", sim_name: str | Non
     choice = _readable(strings.get(option.get("choice_key"), sim_name))
     if choice and choice.lower() not in action.lower():
         action = f"{action}: {choice}"
+    serving = serving_label(option.get("action", ""))
+    if serving:
+        action = f"{action}, {serving}"
     # Ime hrane je samo token ('{0.String}' -> '…'): igra ga popuni receptom, mi ne.
     obj = _readable(strings.get(option.get("object_key"), sim_name))
     if not obj:
