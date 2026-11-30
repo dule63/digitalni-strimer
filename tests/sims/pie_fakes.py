@@ -99,6 +99,8 @@ class FakeWorld:
         self.enter_pos = None       # Enter: kamera skoci na ovu tacku (Sim); None = Enter ne radi nista
         self.enter_after = 0.0      # kamera stigne tek posle ovoliko sekundi (u igri klizi)
         self._enter_due = None
+        self.draw_delay = 0.0       # proba 30.11. 20:10: mod javi meni, a igra ga nacrta tek posle ovoliko sekundi
+        self.ground_menu = False    # klik u prazno zatvori meni, ali otvori nov (klik na zemlju)
         self.sticky_menu = 0        # toliko pokusaja zatvaranja (Esc, klik u prazno) igra ne primi - meni ostaje
 
     # ---- kamera
@@ -229,9 +231,15 @@ class FakeWorld:
                 return left + width / 2, top + 7
         raise KeyError(text)
 
+    def _now(self):
+        return self.clock.now if self.clock is not None else 0.0
+
+    def _drawn(self):
+        return self._now() - self.menu.get("at", -1e9) >= self.draw_delay
+
     def lines(self, crop=False):
         found = []
-        if self.menu:
+        if self.menu and self._drawn():
             for entry, left, top, width in self._slots():
                 text = entry["text"]
                 if text in self.hidden or (text in self.crop_only and not crop):
@@ -253,10 +261,17 @@ class FakeWorld:
                 self.sticky_menu -= 1
                 return
             self.menu = None          # klik u prazno zatvara meni
+            if self.ground_menu:
+                self.ground_menu = False
+                self.menu = {"stack": [[item("Go Here", 98), item("Sit on Ground", 97)]], "center": (x, y), "page": 0, "at": self._now()}
+                self.events.add({"what": "menu", "target_id": None, "target": "terrain", "count": 2, "categories": {},
+                                 "items": [{"id": 98, "name": key("Go Here"), "cat": None, "safe": True},
+                                           {"id": 97, "name": key("Sit on Ground"), "cat": None, "safe": True}],
+                                 "pick": {"type": "PICK_TERRAIN", "level": 0}})
             return
         obj = self._object_at(x, y)
         if obj is not None:
-            self.menu = {"stack": [obj["entries"]], "center": (x, y), "page": 0}
+            self.menu = {"stack": [obj["entries"]], "center": (x, y), "page": 0, "at": self._now()}
             self.events.add(self._event(obj))
         elif self.wall[0] <= x <= self.wall[2] and self.wall[1] <= y <= self.wall[3]:
             self.menu = {"stack": [[item("Build Mode", 99)]], "center": (x, y), "page": 0}

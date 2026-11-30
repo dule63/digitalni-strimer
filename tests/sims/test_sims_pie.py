@@ -21,7 +21,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
 sys.path.insert(0, str(Path(__file__).parent))
 
-from simsbot.hands import pie, screen  # noqa: E402
+from simsbot.hands import pie, screen, windows  # noqa: E402
 from simsbot.hands.input import KEYS, Hands  # noqa: E402
 from hands_fakes import GAME, Clock, FakeBackend, FakeEyes, line  # noqa: E402
 from pie_fakes import STRINGS, WorldBackend, objects  # noqa: E402
@@ -593,7 +593,7 @@ env.world.hidden.add("Cook")
 env.pie.choose(menu, ["Cook"])
 new_clicks = env.backend.clicks()[clicks_before:]
 check("sledece zatvaranje: bez tastera", len(presses(env.backend)) - keys_before, 0)
-check("sledece zatvaranje: klik u prazno (sredina, sredina + 0.30 h)", new_clicks[-1], (960, 600 + int(0.30 * GAME.h)))
+check("sledece zatvaranje: klik na traku sa satom (ispod nje nema sveta)", new_clicks[-1], (970, 1178))
 check("meni zatvoren", env.world.menu, None)
 
 env = make("close2")
@@ -658,7 +658,7 @@ check("sledeci posao: meni i dalje na ekranu -> bez klika na predmet", (getattr(
 env = make("stuck3")
 menu = opened(env, STOVE)
 env.world.hidden.add("Cook")
-env.world.sticky_menu = 2          # ni Esc ni klik u prazno - pa sledece zatvaranje uspe
+env.world.sticky_menu = 4   # ni Esc ni klik u prazno, nijednom - pa sledece zatvaranje uspe
 env.pie.choose(menu, ["Cook"])
 check("dva odbijena zatvaranja: meni zapamcen", bool(env.pie.left_open), True)
 order_from = len(env.backend.events)
@@ -693,6 +693,78 @@ check("samo tasteri 'esc', nema char/wheel", ({e[1] for backend in BACKENDS for 
       ({KEYS["esc"][0]}, False, False))
 check("svi klikovi u prozoru igre", all(GAME.contains(x, y) for backend in BACKENDS for x, y in backend.clicks()), True)
 check("bilo je klikova", sum(len(backend.clicks()) for backend in BACKENDS) > 10, True)
+
+print("\n== pie_labels: bilo koji meni po izgledu (proba 30.11.) ==")
+
+
+def picture(*pills, size=(1200, 1920), panel=None):
+    """(slika, redovi): zelena scena sa belim zaobljenim natpisima (tekst, x, y sredine); panel = velika bela tabla."""
+    image = np.full((*size, 4), 90, np.uint8)
+    image[:, :, 1] = 140
+    if panel:
+        x0, y0, x1, y1 = panel
+        image[y0:y1, x0:x1, :3] = 245
+    found = []
+    for text, x, y in pills:
+        w = len(text) * 10
+        if not panel:
+            image[y - 19:y + 19, x - w // 2 - 26:x + w // 2 + 26, :3] = 245
+        image[y - 5:y + 5, x - w // 2:x + w // 2, :3] = 120
+        found.append(screen.Line(text, [screen.Word(text, x - w / 2, y - 8, w, 16)]))
+    return image, found
+
+
+names = lambda pic: [l.text for l in screen.pie_labels(*pic)]  # noqa: E731
+check("natpisi menija u svetu", names(picture(("Flatter", 700, 667), ("Send Home", 1180, 483))), ["Flatter", "Send Home"])
+check("jedan natpis (meni frizidera)", names(picture(("Cook Together With...", 960, 951))), ["Cook Together With..."])
+check("bela tabla prozora nije meni", names(picture(("OK", 957, 645), ("Cancel", 957, 693), panel=(700, 400, 1250, 800))), [])
+check("komande i paneli igre nisu meni", names(picture(("Bladder", 1495, 900), ("Casual Discussion", 945, 103), ("Sun. 6:08 PM", 973, 1178))), [])
+check("bez slike (lazne oci): nista", screen.pie_labels(None, []), [])
+
+
+class Scene:
+    """Ekran sa menijem koji ruke NISU otvorile; nestane na klik `closes` ('hud'/'ground'/...) ili nikad."""
+
+    def __init__(self, closes):
+        self.closes, self.open, self.clicks, self.keys = closes, True, [], []
+        self.hands = SimpleNamespace(rng=random.Random(1), click=self.click, press=self.keys.append, bounds=None)
+
+    def click(self, x, y):
+        self.clicks.append((x, y))
+        spots = pie.CLOSE_SPOTS.get(self.closes, ())
+        if any(abs(x - 1920 * fx) < 60 and abs(y - 1200 * fy) < 60 for fx, fy in spots):
+            self.open = False
+
+    def look(self, scale=1):
+        image, found = picture(("Cook Together With...", 960, 951)) if self.open else picture()
+        return windows.View(GAME, image, found)
+
+    def pie(self, esc_opens=True):
+        clock = Clock()
+        memory = SimpleNamespace(esc_opens_menu=esc_opens, set_esc_opens_menu=lambda v: None)
+        events = SimpleNamespace(last_n=lambda: 0, since=lambda n, what: [])
+        made = pie.PieHands(self.hands, self, None, None, events, memory, lambda s: setattr(clock, "now", clock.now + s), clock,
+                            strings=STRINGS, area=lambda: GAME)
+        return made
+
+
+for closes in ("hud", "ground", "ground2"):
+    scene = Scene(closes)
+    made = scene.pie()
+    check("nepoznat meni, zatvara ga '%s'" % closes, (made.clear_menu(), scene.open, scene.keys), (True, False, []))
+    near_label = [c for c in scene.clicks if abs(c[0] - 960) < 200 and abs(c[1] - 951) < 60]
+    check("nijedan klik na natpis niti na staro mesto (960, 960)", near_label, [])
+    scene.open, before = True, len(scene.clicks)
+    made.clear_menu()
+    check("sledeci put odmah nacin koji radi", len(scene.clicks) - before, 1)
+scene = Scene("nikad")
+made = scene.pie()
+check("natpis koji nije meni ne zaustavlja ruke zauvek", (made.clear_menu(), made.pending), (True, []))
+count = len(scene.clicks)
+check("i neko vreme se ne dira", (made.clear_menu(), len(scene.clicks) - count), (True, 0))
+scene = Scene("hud")
+scene.open = False
+check("cist ekran: nijedan klik ni taster", (scene.pie().clear_menu(), scene.clicks, scene.keys), (True, [], []))
 
 print("\nSVE PROLAZI" if ok else "\nIMA PADOVA")
 sys.exit(0 if ok else 1)

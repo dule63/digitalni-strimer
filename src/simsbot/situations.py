@@ -272,6 +272,13 @@ QUIET_STATES: tuple[str, ...] = (
     # Proba 2026-11-26 (kuvanje: posuda sa sastojcima, daska, cinija; svezi tanjiri) - nije bilo u izvestaju.
     "ContentsVisible_", "LiveDragToFridge_", "experimentalCookingFX_", "FireState_Burn_Incinerate_NoAsh_Not_Burning",
     "FireState_Burn_Incinerate_Burning", "FireState_Burn_Material_Change_Burning",
+    # Probe 30.11: sve sto igra javlja na barama i gomili sudova. Baru unutra i dalje resava Puddle_State_Inside,
+    # a gomilu sudova Trash_Amount_*/DishEmpty_*; ovo su samo opisi (vrsta, temperatura, izgled, bara napolju).
+    "Puddle_IsPuddle", "Puddle_State_Outside", "puddle_Temperature_", "object_Existence_On", "Is_DishStack",
+    "DishStack_Visual_",
+    # Djubre napolju (proba 29-30.11): opisi gomile; koliko ga ima javlja Trash_Amount_*.
+    "Trash_Pile", "Trash_Bag", "Trash_Stink", "trashPile_", "Trash_Material_", "Trash_Salvage_", "Trash_On_Natural_",
+    "Trash_Off_Natural_", "Trash_Amount_Geostate_",
 )
 
 # Blokirano sa razlogom: (delovi imena radnje, malim slovima i bez razmaka; razlog). Iz izvestaja sa LUMI test:
@@ -286,6 +293,8 @@ BLOCKED_PARTS: tuple[tuple[tuple[str, ...], str], ...] = (
     (("wedding", "bride"), "vencanje - van obima"),
     # lumi.coverage 29.11: hrana u inventaru i gasenje "buke" koje igra nudi na TV-u.
     (("addtoworld", "putawayitem"), "radnja inventara - igrac to ne radi u kuci"),
+    # Proba 30.11. 19:26: "Take Photo" otvori fotoaparat preko celog ekrana, on uzme kursor i igra stoji.
+    (("photography", "takephoto", "takeselfie", "fromreference"), "otvara fotoaparat preko celog ekrana"),
     (("loudnoisesturnoff",), "gasenje buke - TV se gasi obicnim Turn Off"),
     (("sabotage", "clogdrain", "kickover", "salvage"), "kvari sopstvenu kucu"),
     (("mailman", "servicenpc", "scenarios", "r4event", "careerproxy", "travelgroup", "ensembleinteractions",

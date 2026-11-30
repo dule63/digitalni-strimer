@@ -64,6 +64,7 @@ from simsbot.situations import (  # noqa: F401  (lead.is_hire itd. koriste i tes
     is_meal_ready,
 )
 from simsbot.strings import GameStrings, loc_text, option_text
+from worn import worn_words
 
 log = logging.getLogger(__name__)
 
@@ -148,6 +149,13 @@ SCHOOL_PREP_MINUTES = 60
 HUNGER_NOTE = "Hunger is low ({value}): talking will not fill your stomach - eat something."
 SOCIAL_EDGE_BELOW = 10        # odluka 2 (procena)
 EAT_WORDS = frozenset({"eat", "consume"})
+GUEST_FIRST_NOTE = "Guests always come before the people you live with: your attention is theirs while they are here."
+GUEST_STAY_GAME_MINUTES = 90   # toliko se gost ne ispraca, osim iz nuzde (proba 30.11.: oprostaj posle jedne razmene)
+HOST_EVERY_GAME_MINUTES = 20   # gost u kuci sa kojim niko ne prica: toliko izmedju dva prinudna poteza
+# Zabava ispod ovoga: posle prvog razgovora u poseti domacin sme i da se zabavi (proba 30.11. 21:30: 51 -> 41, 20 -> 14).
+HOST_FUN_BELOW = 25
+SOMEONE_AT_DOOR = "neko je na vratima"   # isto u modu (ticker.py)
+TARGET_LEFT = "Sim je otisao"
 GUEST_NOTE = ("A guest is here: spend time with them, offer food or a drink if the game has it; "
               "chores wait until they leave.")
 TALK_WRAP_NOTE = "A chore is waiting: wrap up the conversation in a few exchanges."
@@ -686,6 +694,7 @@ HISTORY_SIZE = 6          # njeni poslednji potezi idu u pitanje (kontinuitet, b
 # Brzina igre, kao kad igra covek: dok je Sim budan i kod kuce igra se sporije
 # (na brzini 3 njen potez od ~10 s kasni skoro sat u igri), a san i skola se premotaju.
 AWAKE_SPEED = "SPEED2"
+DOOR_SPEED = "NORMAL"   # neko zvoni: igra ide najsporije dok gost ne udje
 AWAY_SPEED = "SPEED3"
 # Odluka korisnika 29.11: 3x dok Sim dugo radi nesto sam (TV, igrica, knjiga, internet), 2x kad se druzi ili radi.
 SOLO_SPEED_WORDS = ({"tv", "watch"}, {"play", "games"}, {"read"}, {"book"}, {"browse", "web"}, {"listen", "music"})
@@ -787,6 +796,8 @@ def without_full_needs(shown: list[dict], state: dict) -> list[dict]:
 
 FUN_NOTE = ("Fun is very low ({value}). Talking does not fix Fun: pick something fun to do "
             "(TV, a game, the computer, a book, music).")
+HOST_FUN_NOTE = ("Fun is very low ({value}). Talking does not fix Fun. You already talked with your guest, so you may also "
+                 "pick something fun now and keep them company after it.")
 
 
 # ---------------------------------------------------------------- paneli (dan D, tastatura)
@@ -799,6 +810,19 @@ PANEL_ASK_TURNS = 4
 PANEL_ASK_NOTE = 'This turn, open the {panel} panel first: put "{panel}" in look, and your line says something it shows{hint}.'
 PANEL_CHANGED_NOTE = "Something just changed in {panel}: a good moment to glance at it."
 FRIENDSHIP_CHANGE = 10.0
+# Proba 30.11.: prolaznici na 22 m i iza krosnje nikad ne uspeju (procena).
+PASSERBY_MAX_METERS = 12.0
+PASSERBY_MISSED_GAME_MINUTES = 60
+# Dok Sim kuva, jede ili pere sudove (i malo posle), tanjir i tiganj nestaju sami - "Clean Up" ostane bez mete.
+# Dzogiranje ne dize zabavu (proba 30.11.: 25 -> 23 i 10 -> 7 dok je trcao), pa se ne nudi dok je zabava niska.
+TIRING_ACTIONS = ("terrain-jog",)
+# Dok je zabava ispod ovoga, zabava koju je LUMI zadala ne prekida se radi ciscenja (iznad: tanjiri prekidaju TV). Pokvareno, vrata i potrebe i dalje prekidaju,
+# a kad je Sim slobodan red je isti kao i pre: prljavo ide pre zabave.
+ENJOY_UNTIL_FUN = LOW_BELOW
+ENJOY_WORDS = {"watch", "play", "dance", "listen", "read", "browse", "stargaze", "stargazing"}
+ENJOY_WAITS = frozenset({"task", "dishes", "cleaning", "puddles"})
+DISH_BUSY_WORDS = ("washdish", "generic cook", "makefood", "consume food")
+DISH_BUSY_GAME_MINUTES = 10
 NEED_WORDS = {"hunger": {"hunger", "hungry", "food", "eat", "starving"}, "energy": {"energy", "tired", "sleep", "sleepy"},
               "fun": {"fun", "bored", "boring"}, "social": {"social", "lonely", "friends", "company"},
               "hygiene": {"hygiene", "shower", "smell", "stinky", "clean"}, "bladder": {"bladder", "toilet", "pee"}}
@@ -817,7 +841,7 @@ def offered_panels(state: dict) -> list[str]:
     return [panel for panel, key in PANEL_DATA.items() if state.get(key)]
 
 
-def panel_words(state: dict, panel: str) -> set[str]:
+def panel_words(state: dict, panel: str, strings: GameStrings | None = None) -> set[str]:
     """Reci koje se vide u panelu (male slove): LUMI-ina recenica uz pogled mora da pomene bar jednu."""
     data = state.get(PANEL_DATA.get(panel, ""))
     words: set[str] = set()
@@ -841,18 +865,26 @@ def panel_words(state: dict, panel: str) -> set[str]:
         words |= {"friend", "friends", "friendship"}
     elif panel == "aspiration":
         data = data or {}
-        words |= _split_words(data.get("name")) | _split_words(data.get("milestone"))
+        words |= _split_words(_game_text(data.get("name"), strings)) | _split_words(_game_text(data.get("milestone"), strings))
         for objective in data.get("objectives") or []:
-            words |= _split_words(objective.get("text"))
+            words |= _split_words(_game_text(objective.get("text"), strings))
         words.add("aspiration")
+    words |= {panel, panel.rstrip("s")}   # proba 30.11.: "Career panel first" je odbacen, a LUMI je panel najavila
     return {w for w in words if w}
+
+
+def _game_text(value, strings: GameStrings | None) -> str:
+    """Tekst iz stanja: obican, ili kljuc teksta igre {'key', 'tokens'} (proba 30.11.: aspiracija je srusila potez)."""
+    if isinstance(value, dict):
+        return loc_text(value, strings) or ""
+    return str(value or "")
 
 
 def _spaced(text) -> str:
     return re.sub(r"(?<=[a-z])(?=[A-Z])", " ", str(text or "")).strip()
 
 
-def panel_hint(state: dict, panel: str) -> str:
+def panel_hint(state: dict, panel: str, strings: GameStrings | None = None) -> str:
     """Kratko sta panel pokazuje, za napomenu LUMI-ji: ' (Homestyle Cooking 3, Logic 1)' ili ''."""
     data = state.get(PANEL_DATA.get(panel, ""))
     parts: list[str] = []
@@ -869,7 +901,7 @@ def panel_hint(state: dict, panel: str) -> str:
         parts = ["%s %d" % (social.first_name(p), round(float(p.get("friendship") or 0)))
                  for p in sorted(data or [], key=lambda p: -float(p.get("friendship") or 0))[:3]]
     elif panel == "aspiration" and data:
-        parts = [part for part in (data.get("name"), data.get("milestone")) if part]
+        parts = [part for part in (_game_text(data.get(k), strings) for k in ("name", "milestone")) if part]
     return " (%s)" % ", ".join(parts) if parts else ""
 
 
@@ -942,6 +974,21 @@ def fun_first(shown: list[dict], needs: dict) -> tuple[list[dict], list[str]]:
     return fun + rest, [FUN_NOTE.format(value=value)]
 
 
+def waiting_at_door(state: dict) -> list[dict]:
+    return [row for row in social.at_door(state) if not row.get("service")]
+
+
+def guest_must_leave(state: dict) -> bool:
+    """Razlog koji vazi i za gosta koji je tek dosao: duboka noc, skola uskoro ili umor (ne samo '22 h')."""
+    hour = game_hour(state)
+    if hour is None:
+        return False
+    if hour < GUEST_MUST_BEFORE_HOUR:
+        return True
+    return guest_may_leave(dict(state, time=["%02d:00" % min(hour, GUEST_LATE_FROM_HOUR - 1),
+                                             (state.get("time") or [None, None])[1]]))
+
+
 def guest_may_leave(state: dict) -> bool:
     """Gost sme da se isprati: kasno (od GUEST_LATE_FROM_HOUR do GUEST_MUST_BEFORE_HOUR), skola uskoro ili umor."""
     hour = game_hour(state)
@@ -980,6 +1027,11 @@ class LumiLead:
         self.guest_leave_at: dict[str, int | None] = {}
         self.free_turns = 0
         self.passerby_seen: set[tuple] = set()
+        self.passerby_missed_at: int | None = None   # minut igre kad upoznavanje sa prolaznikom nije uspelo
+        self.guest_since: dict[str, int | None] = {} # gost -> minut igre kad je usao
+        self.host_at: dict[str, int | None] = {}     # gost -> minut igre poslednjeg prinudnog poteza za njega
+        self.door_waiting: set[str] = set()          # ko je bio na vratima u prethodnom stanju
+        self.dish_busy_at: int | None = None         # minut igre kad je Sim poslednji put kuvao, jeo ili prao sudove
         self.passerby_said_at: int | None = None   # minut igre poslednjeg reda o prolaznicima
         self.home_ids: set[str] | None = None      # ukucani kod kuce u proslom stanju (None = jos nema polaznog)
         self.social_seen: set[tuple] = set()
@@ -1071,9 +1123,20 @@ class LumiLead:
 
         self._confirm(state, now, messages)
         self._notice(state, doing, queue, at_work, now, messages)
+        self._notice_dishes(state)
         if state.get("needs") is not None:
             self._note_change(state)
 
+        if state.get("people") is not None:
+            inside = {row["id"] for row in social.guests(state) if not row.get("at_door")}
+            self.guest_since = {pid: self.guest_since.get(pid, game_minutes(state)) for pid in inside}
+        # Gost je preci od svega sto ceka (proba 30.11.: Liberty je otisla jer je bot posle radnje cekao 12 s).
+        waiting = {row["id"] for row in social.at_door(state) if not row.get("service")}
+        rang = bool(waiting - self.door_waiting)
+        self.door_waiting = waiting if state.get("people") is not None else self.door_waiting
+        if rang:
+            self.quiet_until = now
+            self.player.hurry()
         if self.asked is not None:
             result = self.player.take(now, messages)
             if result is None:
@@ -1084,6 +1147,10 @@ class LumiLead:
                     self.down_since = now
                 return None, want_options  # sledece stanje pita ponovo
             self.down_since = None
+            if self._guest_came(asked["moment"], state):
+                messages.append("  (neko je na vratima - LUMI-in izbor od malopre se baca, gost ide prvi)")
+                self.player.hurry()
+                return None, want_options
             return self._apply(asked, result, state, doing, queue, now, messages), want_options
 
         # Dok je prozor igre otvoren, potez ceka: prozor resava WindowLead (nov poziv bi samo zakasnio).
@@ -1105,11 +1172,22 @@ class LumiLead:
                 why = why_event("a few things happened around the house.")
         else:
             shown_happened = happened
-        panel_notes, panels = self._panel_offer(moment, state, doing, queue)
+        try:
+            panel_notes, panels = self._panel_offer(moment, state, doing, queue)
+        except Exception:
+            # Panel je ukras: greska u njemu ne sme da zaustavi igru (proba 30.11.: LUMI je cutala 4 min).
+            log.exception("Panel nije ponudjen.")
+            panel_notes, panels = [], []
+        worn = worn_words([item["say"] for item in self.history if item.get("say")],
+                          [str(state.get("name") or "")] + [str(p.get("name") or "") for p in state.get("people") or []])
+        if worn:
+            panel_notes = panel_notes + ["Worn out in your recent lines, find other words: " + ", ".join(worn) + "."]
         prompt = build_turn_prompt(state, moment.shown, list(self.history), self.player.strings,
                                    why, list(moment.notes) + panel_notes, shown_happened, chat)
         self.player.ask(prompt, moment.shown, state.get("time"), now)
         self.asked = {"moment": moment, "happened": happened, "panels": panels}
+        if isinstance(moment.key, str) and moment.key.startswith("host:"):
+            self.host_at[moment.key.split(":", 1)[1]] = game_minutes(state)
         return None, want_options
 
     def _track_mess(self, options: list[dict], minutes: int | None) -> None:
@@ -1155,6 +1233,8 @@ class LumiLead:
             return None
         doing = state.get("doing") or []
         away = sleeping(doing) is not None or any(job.get("at_work") for job in state.get("jobs") or [])
+        if not away and waiting_at_door(state):
+            return DOOR_SPEED
         return AWAY_SPEED if away or self._long_solo(state) else AWAKE_SPEED
 
     @staticmethod
@@ -1249,6 +1329,8 @@ class LumiLead:
             shown, house_notes = social.housemate_filter(shown, state, self.player.strings, self.free_turns)
             notes += house_notes
             shown = without_full_needs(shown, state)
+        if not guarded.forced:
+            shown = self._without_hopeless(shown, state, minutes)
         shown = self._own_bed_only(shown)
         shown = social.tidy_social(shown, state, self.player.strings, turn=self.free_turns)
         shown = self._fresh_socials(shown, minutes)
@@ -1293,7 +1375,7 @@ class LumiLead:
             if talking is not None:
                 return talking
         if social.guests(state):
-            notes.append(GUEST_NOTE)
+            notes += [GUEST_NOTE, GUEST_FIRST_NOTE]
 
         if busy & TASK_WORDS:
             # Zapoceto se zavrsava. Prekida ga samo potreba ispod TASK_NEED_FLOOR (kuvanje ni tada: jelo stize).
@@ -1304,11 +1386,18 @@ class LumiLead:
             if not (busy & SKILL_TASK_WORDS and long_enough):
                 return None
         elif not low and (idle or can_switch):
-            duty = self._duty(shown, name, minutes, state, keys=self._chore_keys(state))
+            keys = self._chore_keys(state)
+            if not idle and self._enjoying(state, doing, needs):
+                keys = tuple(k for k in keys if k not in ENJOY_WAITS)
+            duty = self._duty(shown, name, minutes, state, keys=keys)
             if duty is not None:
                 why, todo, note, key = duty
                 # Rezerva za nepoznato nije prinudna: LUMI sme i da ostavi predmet na miru.
                 return Moment("chore", why, todo, notes + [note], must=not str(key).startswith("unknown:"), key=key)
+        if not low and (idle or can_switch):
+            host = self._host_moment(shown, name, state, notes, minutes, doing)
+            if host is not None:
+                return host
         social_value = needs.get("social", 100)
         if social_value < SOCIAL_EDGE_BELOW and (idle or can_switch) and self.need_asked.get("social") != "edge":
             fixes = [o for o in shown if situations.is_social_need(o)]
@@ -1652,6 +1741,11 @@ class LumiLead:
             todo = [o for o in shown if o.get("person") == row["id"] and entry.solves(o)]
             if not todo:
                 continue
+            # Danju se gost docekuje (odluka korisnika 30.11.); nocu LUMI sme i da ga posalje kuci.
+            welcome = [o for o in todo if not situations.is_goodbye(o)
+                       and o.get("social_kind") not in ("mean", "mischief") and "mischief" not in o.get("action", "").lower()]
+            if welcome and not social.is_quiet_time(state):
+                todo = welcome
             why = entry.why.format(person=social.first_name(row), name=ctx["name"])
             if again:
                 why += " They are still waiting at the door: go now."
@@ -1697,6 +1791,8 @@ class LumiLead:
         if hour is None or not guest_may_leave(state):
             return None
         for row in social.guests(state):
+            if self._fresh_guest(row["id"], state):
+                continue
             at = self.guest_leave_at.get(row["id"])
             if at is not None and (minutes is None or minutes - at < GUEST_LEAVE_REPEAT_GAME_MINUTES):
                 continue
@@ -1764,6 +1860,19 @@ class LumiLead:
         return Moment("talk", f"{name} is talking with {names}.", options, notes + extra, must=must,
                       key=("talk-turn", waiting and housemate))
 
+    @staticmethod
+    def _enjoying(state: dict, doing: list[str], needs: dict) -> bool:
+        """Sim radi zabavu koju je LUMI zadala, a zabava mu jos nije popravljena."""
+        own = set(state.get("auto") or [])
+        return needs.get("fun", 100) < ENJOY_UNTIL_FUN and any(
+            words(action) & ENJOY_WORDS for action in doing if action not in own)
+
+    def _notice_dishes(self, state: dict) -> None:
+        """Iz svakog stanja (i kad LUMI nije na potezu): kad je Sim poslednji put kuvao, jeo ili prao sudove."""
+        doing = " ".join(state.get("doing") or []).lower()
+        if any(word in doing for word in DISH_BUSY_WORDS):
+            self.dish_busy_at = game_minutes(state)
+
     def _notice_people(self, state: dict) -> None:
         """Dogadjaji o ljudima (svaki jednom): prolaznik, zla/flert radnja prema nama, nov odnos, ukucanin u nevolji."""
         name = (state.get("name") or "Your Sim").split()[0]
@@ -1773,6 +1882,8 @@ class LumiLead:
         minutes = game_minutes(state)
         fresh = []
         for row in social.passersby(state):
+            if (row.get("distance") or 0) > PASSERBY_MAX_METERS:
+                continue   # predaleko da mu se pridje: LUMI ga ne pominje dok ne pridje
             key = (row["id"], day)
             if key not in self.passerby_seen:
                 self.passerby_seen.add(key)
@@ -2065,7 +2176,7 @@ class LumiLead:
         if not panels or (self.turns_since_look < PANEL_ASK_TURNS and suggested is None):
             return [], []
         choice = suggested or self._next_panel(panels)
-        notes = [PANEL_ASK_NOTE.format(panel=choice, hint=panel_hint(state, choice))]
+        notes = [PANEL_ASK_NOTE.format(panel=choice, hint=panel_hint(state, choice, self.player.strings))]
         if suggested is not None:
             notes.append(PANEL_CHANGED_NOTE.format(panel=suggested))
         return notes, [choice]
@@ -2084,7 +2195,7 @@ class LumiLead:
             self.turns_since_look += 1
             return False
         said = {w.lower() for w in re.findall(r"[A-Za-z]+", say or "")}
-        if state.get("window") or not said & panel_words(state, look):
+        if state.get("window") or not said & panel_words(state, look, self.player.strings):
             self.turns_since_look += 1
             messages.append("  -> pogled odbacen: recenica ne pominje panel")
             return False
@@ -2096,6 +2207,71 @@ class LumiLead:
         """Panel koji ruke treba da otvore (jednom), ili None."""
         look, self._look = self._look, None
         return look
+
+    def _fresh_guest(self, guest_id: str, state: dict) -> bool:
+        """Gost je tek dosao (GUEST_STAY_GAME_MINUTES) i nema nuzde da ide: ne ispraca se."""
+        minutes, since = game_minutes(state), self.guest_since.get(guest_id)
+        return (since is not None and minutes is not None and 0 <= minutes - since < GUEST_STAY_GAME_MINUTES
+                and not guest_must_leave(state))
+
+    def _guest_came(self, moment: Moment, state: dict) -> bool:
+        """Dok je LUMI razmisljala, neko je stao na vrata, a njen potez nije o njemu niti je nuzda."""
+        key = moment.key if isinstance(moment.key, str) else ""
+        if moment.kind in ("edge", "wake") or key.startswith("door:"):
+            return False
+        day = (state.get("time") or [None, None])[1]
+        return any(not row.get("service") and f"door:{row['id']}:{day}" not in self.door_asked
+                   for row in social.at_door(state))
+
+    def _host_moment(self, shown: list[dict], name: str, state: dict, notes: list[str], minutes: int | None,
+                     doing: list[str]) -> Moment | None:
+        """Gost je u kuci, a niko ne prica sa njim: LUMI se bavi njim (odluka korisnika 30.11.: gost pre ukucana)."""
+        if (state.get("talk") or {}).get("with") or guest_may_leave(state):
+            return None
+        needs = state.get("needs") or {}
+        for row in social.guests(state):
+            at, since = self.host_at.get(row["id"]), self.guest_since.get(row["id"])
+            # U ovoj poseti je vec razgovarano: tek tada zabava sme da se nudi i da se ne prekida. Razgovor je uvek prvi.
+            greeted = at is not None and (since is None or at >= since)
+            if greeted and self._enjoying(state, doing, needs):
+                continue
+            if row.get("asleep") or row.get("at_door") or (
+                    at is not None and (minutes is None or 0 <= minutes - at < HOST_EVERY_GAME_MINUTES)):
+                continue
+            todo = [o for o in shown if o.get("person") == row["id"] and o.get("category") and not situations.is_goodbye(o)
+                    and o.get("social_kind") not in ("mean", "mischief")]
+            fun = []
+            if todo and greeted and needs.get("fun", 100) < HOST_FUN_BELOW:
+                fun = [o for o in options_for_need(shown, "fun") if not _is_social_option(o)]
+            if fun:
+                return Moment("chore", f"{social.first_name(row)} is visiting and {name} is the host, but {name} is badly bored.",
+                              todo + fun, notes + [HOST_FUN_NOTE.format(value=needs["fun"])], must=True,
+                              key="host:" + row["id"])
+            if todo:
+                return Moment("chore", f"{social.first_name(row)} is visiting and nobody is keeping them company. "
+                              f"{name} is the host: start talking with them.", todo, notes, must=True, key="host:" + row["id"])
+        return None
+
+    def _without_hopeless(self, shown: list[dict], state: dict, minutes: int | None) -> list[dict]:
+        """Bez radnji koje bi sigurno propale (proba 30.11.): dalek prolaznik i tanjir koji Sim upravo sam sklanja."""
+        busy = (self.dish_busy_at is not None and minutes is not None
+                and 0 <= minutes - self.dish_busy_at < DISH_BUSY_GAME_MINUTES)
+        blocked = (self.passerby_missed_at is not None and minutes is not None
+                   and 0 <= minutes - self.passerby_missed_at < PASSERBY_MISSED_GAME_MINUTES)
+        far = {str(row["id"]) for row in social.passersby(state)
+               if not row.get("at_door") and not row.get("with_us")
+               and (blocked or (row.get("distance") or 0) > PASSERBY_MAX_METERS)}
+        # Gost pre ukucana, uvek: dok je neko na vratima ili u kuci, sa ukucanima se ne zapocinje nista
+        # (sme oprostaj, i pomoc ukucaninu u nevolji).
+        company = [p for p in social.guests(state) + social.at_door(state) if not p.get("service")]
+        family = {str(p["id"]) for p in social.housemates(state) if company and not p.get("trouble")}
+        if (state.get("needs") or {}).get("fun", 100) < LOW_BELOW:
+            shown = [o for o in shown if o.get("action") not in TIRING_ACTIONS] or shown
+        fresh = {str(row["id"]) for row in social.guests(state) if self._fresh_guest(row["id"], state)}
+        shown = [o for o in shown if not (str(o.get("person")) in fresh and (
+            situations.is_goodbye(o) or "getout" in o.get("action", "").lower().replace(" ", "")))]
+        return [o for o in shown if not (busy and is_dishes(o)) and str(o.get("person")) not in far
+                and (str(o.get("person")) not in family or situations.is_goodbye(o))]
 
     def _without_missing(self, shown: list[dict], minutes: int | None) -> tuple[list[dict], list[str]]:
         """Bez radnji koje skoro nisu bile u meniju igre (MENU_MISSING_GAME_MINUTES), uz napomenu za LUMI."""
@@ -2114,6 +2290,7 @@ class LumiLead:
         pending = self.pending
         if pending is None:
             return
+        hurry = False
         if "cancel" in pending:
             last = state.get("last_action") or {}
             if last.get("id") == pending["cancel"]:
@@ -2131,6 +2308,14 @@ class LumiLead:
                     social_key = (pending.get("social") or {}).get(outcome.get("id"))
                     if social_key is not None:
                         self.social_done.pop(social_key, None)   # dan D: neuspelo upoznavanje se sme ponoviti
+                    if str(outcome.get("id")).split(":")[0] in {str(key[0]) for key in self.passerby_seen}:
+                        self.passerby_missed_at = game_minutes(state)   # zaklonjen ili otisao: neko vreme bez prolaznika
+                    if reason in (SOMEONE_AT_DOOR, TARGET_LEFT):
+                        messages.append(f"  -> {text}: prekinuto ({reason})")
+                        self.happened.append(f'"{text}" was dropped: ' + (
+                            "someone is at the door." if reason == SOMEONE_AT_DOOR else "they have left the house."))
+                        hurry = True
+                        continue
                     if reason == NOT_IN_GAME_MENU:
                         minutes = game_minutes(state)
                         if outcome.get("id") and minutes is not None:
@@ -2142,7 +2327,10 @@ class LumiLead:
                     self.cook_watch = None  # odbijeno kuvanje nije propalo kuvanje
                 self.pending = None
         if self.pending is None:
-            self.quiet_until = now + AFTER_ACTION_SECONDS
+            hurry = hurry or bool([row for row in social.at_door(state) if not row.get("service")])
+            self.quiet_until = now if hurry else now + AFTER_ACTION_SECONDS
+            if hurry:
+                self.player.hurry()
         elif now - pending["at"] > CONFIRM_TIMEOUT_SECONDS and not self._hands_working(state, pending):
             messages.append("  -> igra nije potvrdila zadato - idem dalje")
             self.pending = None

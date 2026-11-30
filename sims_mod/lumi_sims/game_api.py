@@ -884,6 +884,8 @@ class OptionScan:
         except Exception as exc:
             self.stats["mixer_errors"] = self.stats.get("mixer_errors", 0) + 1
             if self.stats["mixer_errors"] == 1:
+                from . import log
+
                 log.info("Mikseri za %s nisu procitani: %s", getattr(affordance, "__name__", "?"), exc)
             return
         for aop, result in found:
@@ -1472,6 +1474,21 @@ def object_broken(object_id):
     return any(word in v and "unbroken" not in v for v in values for word in BROKEN_VALUE_WORDS)
 
 
+BROKEN_STATES = frozenset(("brokenstate_broken", "brokenness_broken"))
+
+
+def object_unusable(object_id):
+    """Predmet je sigurno pokvaren (tacna imena stanja iz igre); u nedoumici False.
+
+    Proba 30.11. 17:11: object_broken trazi rec 'broken' bilo gde u imenu i ispravan WC je proglasio pokvarenim.
+    """
+    try:
+        obj = services.object_manager().get(int(object_id))
+    except Exception:
+        return False
+    return obj is not None and any(v.lower() in BROKEN_STATES for v in state_values(obj))
+
+
 def push_held(sim_info, option_id, pair, interrupt=False):
     """Rezerva moda za radnju koju ruke nisu stavile u red: sa sacuvanim parom ili iz liste."""
     if pair is None:
@@ -1867,12 +1884,29 @@ def _dialog_loc(dialog, value):
     return _loc_text(value)
 
 
+def _dialog_sender(dialog):
+    """Ime Sima koji zove ili pise. Igra ga drzi u _target_sim_id (drama_scheduler: _sender_sim_info.id), a vlasnik
+    prozora je nas Sim. None kad prozor nema posiljaoca."""
+    sim_id = getattr(dialog, "_target_sim_id", None)
+    if not sim_id:
+        return None
+    try:
+        owner = getattr(dialog, "owner", None)
+        if getattr(owner, "id", None) == sim_id:
+            return None
+        info = services.sim_info_manager().get(sim_id)
+        return sim_name(info) if info is not None else None
+    except Exception:
+        return None
+
+
 def describe_window(dialog, info=None):
     """Pun opis prozora koji ostaje otvoren: tekst, redovi, polja i dugmici - za LUMI i za ruke."""
     info = dict(info if info is not None else describe_dialog(dialog))
     info["title_text"] = _dialog_loc(dialog, getattr(dialog, "title", None))
     info["body_text"] = _dialog_loc(dialog, getattr(dialog, "text", None))
     info["ok_id"] = ok_response_id()
+    info["caller"] = _dialog_sender(dialog)
     try:
         info["choices"] = [{"id": int(r.dialog_response_id), "text": _loc_hash(getattr(r, "text", None)),
                             "label": _dialog_loc(dialog, getattr(r, "text", None))}

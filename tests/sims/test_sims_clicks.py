@@ -775,5 +775,94 @@ target = game_api.action_target("%d:%d" % (fg.SIM_INSTANCE.id, SELF_AFF.guid64))
 check("meta radnje na sebi je nas Sim", (target["id"], target["type"]), (fg.SIM_INSTANCE.id, "sim"))
 reset()
 
+print("\n-- predmet se pokvari dok radnja ceka (proba 30.11.) --")
+REAL_BROKEN = game_api.object_unusable
+for label, broken, want in (("sink washHands", True, True), ("object Repair Sink", True, False),
+                            ("sink washHands", False, False)):
+    reset()
+    game_api.object_unusable = lambda target, value=broken: value
+    start([FRUIT, BED], hands_max_seconds=15)
+    T._hands["items"][0]["label"] = label
+    tick()
+    item = T._hands["items"][0]
+    check("%s, pokvaren=%s: preskoceno" % (label, broken),
+          item["status"] == "skipped" and item["result"] == "predmet se pokvario", want)
+game_api.object_unusable = REAL_BROKEN
+REAL_VALUES = game_api.state_values
+for values, want in ((["BrokenState_Broken"], True), (["Brokenness_Broken"], True), (["BrokenState_Unbroken"], False),
+                     (["FlushBroken_No", "Toilet_Broken_No", "Unavailable_No"], False), ([], False)):
+    game_api.state_values = lambda obj, value=values: value
+    check("object_unusable %s" % values, game_api.object_unusable(103), want)
+game_api.state_values = REAL_VALUES
+if T._hands is not None:
+    T._hands_drop("kraj testa")
+reset()
+
+print("\n-- gost na vratima i Sim koji je otisao (proba 30.11. 17:55) --")
+REAL_DOOR, REAL_HERE = ticker.people.door_ids, ticker.people.is_here
+
+
+def with_people(door=(), here=True, first=None, seconds=15):
+    if "777" not in door:
+        T._door_dropped = {}
+    if T._hands is not None:
+        T._hands_drop("kraj testa")
+    reset()
+    CLOCK[0] = ticker.time.monotonic()
+    ticker.people.door_ids = lambda: set(door)
+    ticker.people.is_here = lambda sim_id: here
+    start([FRUIT, BED], hands_max_seconds=seconds)
+    if first:
+        T._hands["items"][0]["target"] = dict(T._hands["items"][0]["target"], **first)
+    hands = T._hands
+    hands.update(started=CLOCK[0], begun=CLOCK[0], tick_at=CLOCK[0])
+    tick(1.1)
+    return [(i["status"], i["result"]) for i in hands["items"]]
+
+
+DOOR = ("skipped", "neko je na vratima")
+check("neko zvoni: sve se pusta", with_people(["902"]), [DOOR, DOOR])
+check("grupa je gotova, ishod je kod bota", (T._hands, [r["result"] for r in T.last_batch["results"]]),
+      (None, ["neko je na vratima"] * 2))
+check("nista nije ubaceno umesto ruku", fg.PUSHED, [])
+check("radnja je bas prema gostu: nastavlja", with_people(["902"], first={"id": "902", "type": "sim"})[0][0], "waiting")
+check("hitno (WC): nastavlja", with_people(["902"], seconds=8)[0][0], "waiting")
+check("David je otisao: samo ta radnja se preskace", with_people(here=False, first={"id": "901", "type": "sim"}),
+      [("skipped", "Sim je otisao"), ("waiting", None)])
+check("ne zna se: nastavlja", with_people(here=None, first={"id": "901", "type": "sim"})[0][0], "waiting")
+check("predmet, nikoga na vratima: nastavlja", with_people()[0][0], "waiting")
+ticker.people.door_ids, ticker.people.is_here = REAL_DOOR, REAL_HERE
+check("prave funkcije rade u laznoj igri", (isinstance(ticker.people.door_ids(), dict),
+      ticker.people.is_here("999999")), (True, False))
+reset()
+
+print("\n-- lazno zvono (proba 30.11. 19:16) --")
+with_people(["777"])
+check("isti gost ne prekida opet u istom minutu", with_people(["777"])[0][0], "waiting")
+check("drugi gost prekida", with_people(["778"])[0][0], "skipped")
+if T._hands is not None:
+    T._hands_drop("kraj testa")
+reset()
+from types import SimpleNamespace as NS  # noqa: E402
+
+ticker.people.door_ids, ticker.people.is_here = REAL_DOOR, REAL_HERE
+REAL_ROW, REAL_OTHERS, REAL_LOT = ticker.people.person_row, ticker.people._others, game_api._on_active_lot
+ticker.people._others = lambda sim: [NS(id=5)]
+ticker.people.person_row = lambda sim, other, group=(): {"id": "5", "name": "Summer Holiday", "at_door": True, "service": False}
+for on_lot, want in ((True, {"5": "Summer Holiday"}), (False, {})):
+    game_api._on_active_lot = lambda obj, value=on_lot: value
+    check("zvoni %s placa" % ("sa" if on_lot else "van"), ticker.people.door_ids(), want)
+ticker.people.person_row, ticker.people._others, game_api._on_active_lot = REAL_ROW, REAL_OTHERS, REAL_LOT
+
+print("\n-- ko zove --")
+REAL_MANAGER = game_api.services.sim_info_manager
+game_api.services.sim_info_manager = lambda: NS(get=lambda sim_id: NS(first_name="Liberty", last_name="Lee") if sim_id == 42 else None)
+for label, dialog, want in (("poziv", NS(_target_sim_id=42, owner=NS(id=1)), "Liberty Lee"),
+                            ("bez posiljaoca", NS(_target_sim_id=None, owner=NS(id=1)), None),
+                            ("nas Sim", NS(_target_sim_id=42, owner=NS(id=42)), None),
+                            ("nepoznat", NS(_target_sim_id=43, owner=NS(id=1)), None), ("stari prozor", NS(), None)):
+    check(label, game_api._dialog_sender(dialog), want)
+game_api.services.sim_info_manager = REAL_MANAGER
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

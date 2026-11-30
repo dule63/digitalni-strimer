@@ -61,6 +61,9 @@ def check(label, got, want):
     print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
 
 
+from simsbot.hands.input import HandsStopped  # noqa: E402
+
+
 # ---------------------------------------------------------------- okolina za jedan posao
 ENVS = []
 
@@ -1026,6 +1029,87 @@ _sleeper = {"people": [{"id": "77", "asleep": True, "doing": "bed sleep"}, {"id"
 check("Sim u krevetu lezi", action_lead._lying({"type": "sim", "id": 77}, _sleeper), True)
 check("budan Sim ne lezi", action_lead._lying({"type": "sim", "id": 78}, _sleeper), False)
 check("predmet nikad ne lezi", action_lead._lying({"type": "object_bed", "id": 77}, _sleeper), False)
+
+# ---------------------------------------------------------------- meni NIKAD ne ostaje na ekranu (proba 30.11. 20:09)
+print("\n== meni nikad ne ostaje na ekranu (proba 30.11. 20:09) ==")
+
+
+def late_env(name, delay=0.35, **kw):
+    """Igra javi meni odmah, a nacrta ga tek posle `delay` sekundi (kao u igri)."""
+    env = make_env(name, give_up=20.0, **kw)
+    env.world.clock, env.world.draw_delay = env.clock, delay
+    return env
+
+
+env = late_env("late-noitem")
+env.world.objects[0]["want_id"] = None
+outcome = run(env)
+check("20:10:07 radnje nema u meniju, meni se jos crta: ipak je zatvoren", (outcome.why, env.world.menu), ("radnje nema u meniju", None))
+
+env = late_env("late-wrong", objs=wrong_object_world(), hover=False)
+outcome = run(env)
+check("pogodjen pogresan predmet, meni se jos crta: zatvoren", env.world.menu, None)
+
+env = late_env("late-slow", delay=0.75)
+env.world.objects[0]["want_id"] = None
+run(env)
+check("meni se crta 0.75 s: zatvoren", env.world.menu, None)
+
+env = late_env("late-window", delay=0.0)
+env.world.hidden.add("Have a Quick Meal")
+real_open = env.pie.open
+env.pie.open = lambda job, x, y: (real_open(job, x, y), setattr(env.events, "window_open", lambda: 68))[0]
+run(env)
+env.pie.open = real_open
+check("20:09:36 stigao poziv dok je meni otvoren: meni nije zaboravljen", bool(env.pie.pending), True)
+env.events.window_open = lambda: None
+check("cim poziv prodje, ruke ga zatvore", (env.pie.clear_menu(), env.world.menu, env.pie.pending), (True, None, []))
+
+env = late_env("late-next")
+env.world.menu = {"stack": [env.world.objects[1]["entries"]], "center": (960, 700), "page": 0, "at": 0.0}
+env.pie._rect, env.pie._click = GAME, (960, 700)
+env.pie.pending = [e["text"] for e in env.world.objects[1]["entries"]]
+before = len(env.backend.events)
+seen = []
+real_hover = env.world.hover
+env.world.hover = lambda x, y: (seen.append(env.world.menu is not None), real_hover(x, y))[1]
+outcome = run(env)
+check("sledeci posao prvo zatvori stari meni, pa tek onda trazi metu", (outcome.ok, env.world.menu), (True, None))
+first_click = next(e for e in env.backend.events[before:] if e[0] in ("key", "down"))
+check("prva radnja ruku je zatvaranje", first_click[0], "key")
+
+env = late_env("late-stopped")
+real_choose = env.pie.choose
+
+
+def stopped(*args):
+    raise HandsStopped("igrac je pomerio mis")
+
+
+env.pie.choose = stopped
+outcome = run(env)
+check("igrac uzeo mis usred menija: meni je zapamcen", (outcome.stopped, bool(env.pie.pending)), (True, True))
+check("posle mira ruke ga prvo zatvore", (env.pie.clear_menu(), env.world.menu), (True, None))
+
+env = late_env("late-ground", delay=0.1)
+env.memory.set_esc_opens_menu(True)
+env.world.objects[0]["want_id"] = None
+env.world.ground_menu = True
+run(env)
+check("klik u prazno otvorio nov meni (Go Here): i on je zatvoren", (env.world.menu, env.pie.pending), (None, []))
+
+env = late_env("late-missed", delay=0.0)
+env.pie.clear_menu()
+env.world.click(960, 540)
+env.mod.feed()
+check("meni koji je mod javio kasno (posle roka): ruke ga nadju i zatvore",
+      (env.world.menu is not None, env.pie.clear_menu(), env.world.menu), (True, True, None))
+
+env = late_env("late-ok", delay=0.2)
+outcome = run(env)
+esc_before = escapes(env)
+check("uspela radnja: posle nje nema zatvaranja ni Esc", (outcome.ok, env.pie.clear_menu(), escapes(env) - esc_before, env.pie.pending),
+      (True, True, 0, []))
 
 print("\nSVE PROLAZI" if ok else "\nIMA PADOVA")
 sys.exit(0 if ok else 1)

@@ -22,6 +22,7 @@ Ne radi zajedno sa scripts/hands_probe.py: oba slusaju isti port (8770).
 
 import argparse
 import asyncio
+import ctypes
 import logging
 import os
 import sys
@@ -36,6 +37,7 @@ from config import LOG_DIR, REPO_ROOT
 from simsbot import DEFAULT_PORT
 from simsbot.action_lead import ActionLead
 from simsbot.key_lead import KeyLead
+from simsbot.hands import blocker
 from simsbot.hands.input import PLAYER_QUIET_SECONDS
 from simsbot.hands.jobs import BotHands
 from simsbot.lead import LumiLead
@@ -44,7 +46,7 @@ from simsbot.memory import LifeMemory
 from simsbot import situations
 from simsbot.monitor import StateMonitor
 from simsbot.notes import game_summary
-from simsbot.rules import RuleBrain
+from simsbot.rules import RuleBrain, sleeping
 from simsbot.server import StateServer
 from simsbot.strings import GameStrings
 from simsbot.window_lead import WindowLead
@@ -53,12 +55,19 @@ log = logging.getLogger("sims-bot")
 
 # Bez stanja ovoliko sekundi = igra pauzirana, u meniju ili zatvorena.
 SILENCE_SECONDS = 15.0
+# Igra stoji, a ni LUMI, ni korisnik (prekidac), ni otvoren prozor koji mod zna nisu razlog: posle ovoliko sekundi
+# ruke traze prozor na ekranu i zatvaraju ga (proba 30.11.: "Aged Up" je drzao igru 71 s).
+STUCK_SECONDS = 4.0
+UNBLOCK_EVERY_SECONDS = 8.0
+VISION_EVERY_SECONDS = 20.0   # Claude gleda sliku najvise ovoliko cesto
 # Toliko posle prvog stanja moda koji zna za osvezavanje bot trazi da mod ucita noviju razvojnu kopiju.
 RELOAD_MOD_SECONDS = 5.0
 # Na pocetku LUMI ne odlucuje dok ruke ne krenu (igrac pusti mis, igra u prvom planu); najduze ovoliko.
 START_WAIT_MAX_SECONDS = 60.0
 # Obavestenje u igri dok prekidac korisnika (Ctrl+Alt+P) drzi pauzu.
 OPERATOR_HOLD_TEXT = "Short break - back in a moment."
+# --minutes: koliko se najduze ceka da igra stane pre nego sto se bot ugasi (mod je tada ionako pauzira).
+TIMED_PAUSE_SECONDS = 45.0
 
 
 def lumi_plays(kind: str) -> bool:
@@ -107,7 +116,12 @@ class SimsBot:
         self.stage = None
         self._stage_loop: asyncio.AbstractEventLoop | None = None
         self.operator_hold = False
+        self.game_paused = False   # dok traje prekidac: igra je javila da stoji
         self._lumi_down_said = False
+        self._stuck_since: float | None = None   # od kada igra stoji bez poznatog razloga
+        self._unblock_at = self._vision_at = float("-inf")
+        self._unblocking = False
+        self._closed_window = False              # ruke su zatvorile prozor: ako igra i dalje stoji, taster brzine
         self.windows = WindowLead(self.brain, hands) if isinstance(self.brain, LumiLead) else None
         self.actions = ActionLead(hands) if isinstance(self.brain, LumiLead) and hands is not None else None
         # Dan D: brzina i pauza tasterom (rezerva: mod, kao pre). Bez ruku sve ide kao do sada.
@@ -132,12 +146,14 @@ class SimsBot:
         # neko od sledecih stanja. Pravila (--brain rules) odgovaraju odmah.
         state = payload.get("state") or {}
         if self.operator_hold:
+            self.game_paused = bool(state.get("held")) or state.get("speed") == "PAUSED"
             # Prekidac korisnika: igra stoji (mod je drzi dok odgovor nosi 'hold'), niko nista ne zadaje.
             reply = {"ok": True, "action": None, "want_options": False, "hold": OPERATOR_HOLD_TEXT}
             if self.windows is not None:
                 reply["windows"] = True   # prozor koji iskoci ceka LUMI posle pauze (mod mu tada ne gasi rok)
             return reply
         if state.get("knock"):
+            self._check_stuck(state)
             # Mod kuca dok igra stoji: samo potvrda, LUMI ne trosi pozive.
             reply = {"ok": True, "action": None, "want_options": False}
             if self.keys is not None:
@@ -149,6 +165,7 @@ class SimsBot:
             if self._reload_wanted(state):
                 reply["reload_mod"] = True   # igra stoji, a upravo tada mod treba da se osvezi
             return reply
+        self._stuck_since, self._closed_window = None, False
         # Lako stanje (mod ga salje na 0.5 s dok ruke rade): nema potreba ni sta Sim radi. Mozak, ispis i
         # brzina ga preskacu, inace bi konzola pisala "radi: nista", a brzina skakala 2 <-> 3.
         light = bool(state.get("light"))
@@ -220,11 +237,55 @@ class SimsBot:
                     reply["hold"] = hold  # LUMI ne odgovara - mod drzi igru na pauzi
         else:
             reply["action"] = result
+        if getattr(self.brain, "door_waiting", None) and reply.get("keys") and state.get("speed") in ("SPEED2", "SPEED3"):
+            if self.brain.speed(dict(state)) == "NORMAL":
+                reply["speed"] = "NORMAL"   # neko zvoni: mod usporava odmah, taster ceka da ruke zavrse
         if wrong_sim is not None:
             reply["play_as"] = self.play_as   # mod prebacuje plumbob (game_api.switch_active_sim)
         if self._reload_wanted(state):
             reply["reload_mod"] = True  # mod ucita noviju razvojnu kopiju (build.py --install) ako postoji
         return reply
+
+    def _check_stuck(self, state: dict) -> None:
+        """Kucanje: igra stoji. Ako za to nema poznatog razloga, ruke zatvaraju prozor koji je drzi."""
+        hold = getattr(self.brain, "hold", None)
+        if (state.get("held") or state.get("window") or (hold is not None and hold())
+                or state.get("speed") not in (None, "PAUSED")):
+            self._stuck_since = None
+            return
+        now = self.clock()
+        if self._stuck_since is None:
+            self._stuck_since = now
+        if now - self._stuck_since >= STUCK_SECONDS:
+            self._unblock(now)
+
+    def _unblock(self, now: float, ask: bool = True) -> None:
+        start = getattr(self.hands, "start_unblock", None)
+        if start is None or self._unblocking or self.operator_hold or now - self._unblock_at < UNBLOCK_EVERY_SECONDS:
+            return
+        started = getattr(self.hands, "started", None)
+        if started is not None and not started():
+            return
+        if self._closed_window and hasattr(self.hands, "start_keys"):
+            self._closed_window, self._unblock_at = False, now
+            log.info("Prozor je zatvoren, a igra i dalje stoji - ruke je pustaju tasterom 2.")
+            self.hands.start_keys(["2"], lambda outcome: None)
+            return
+        ask = ask and now - self._vision_at >= VISION_EVERY_SECONDS
+        if ask:
+            self._vision_at = now
+        self._unblock_at, self._unblocking = now, True
+        log.info("Igra stoji bez poznatog razloga - ruke traze prozor na ekranu.")
+
+        def done(outcome) -> None:
+            self._unblocking = False
+            self._closed_window = outcome.ok and outcome.why.startswith("zatvoren")
+            log.info("Prozor na ekranu: %s%s", outcome.why, " (%s)" % ", ".join(outcome.steps) if outcome.steps else "")
+        try:
+            start(done, ask)
+        except Exception:
+            self._unblocking = False
+            log.exception("Zatvaranje prozora nije pokrenuto.")
 
     def _keys_stopped(self) -> bool:
         """Tasteri stoje: prekidac korisnika, ili ruke jos cekaju miran mis (proba 29.11.: to se brojalo kao neuspeh)."""
@@ -261,6 +322,7 @@ class SimsBot:
         """Prekidac korisnika (nit precica): ruke staju i igra se pauzira, ili obrnuto."""
         if on == self.operator_hold:
             return
+        self.game_paused = False
         self.operator_hold = on
         log.info("Prekidac: igra i ruke STOJE (Ctrl+Alt+R za nastavak)." if on else "Prekidac: igra i ruke nastavljaju.")
         hold = getattr(self.hands, "hold", None)
@@ -278,6 +340,7 @@ class SimsBot:
             return
         try:
             self._to_stage("set_game", game_summary(state, list(getattr(self.brain, "history", []))))
+            self._to_stage("set_sleeping", sleeping(state.get("doing")) is not None)
             hold = getattr(self.brain, "hold", None)
             down = bool(hold()) if hold is not None else False
             if down and not self._lumi_down_said:
@@ -314,6 +377,22 @@ class SimsBot:
             self._reload_since = now
         return self._reload_since is not None and now - self._reload_since <= RELOAD_MOD_SECONDS
 
+    async def pause_after(self, seconds: float, sleep=asyncio.sleep) -> bool:
+        """--minutes: od kretanja ruku odbroji, pauzira igru i vrati se. True = igra je javila da stoji."""
+        while not self._started:
+            await sleep(1.0)
+        log.info("Proba traje %.0f min, pa bot sam pauzira igru.", seconds / 60)
+        await sleep(seconds)
+        log.info("Vreme probe je isteklo - pauziram igru.")
+        self.set_operator_hold(True)
+        for _ in range(int(TIMED_PAUSE_SECONDS)):
+            if self.game_paused:
+                log.info("Igra je pauzirana.")
+                return True
+            await sleep(1.0)
+        log.warning("Igra nije potvrdila pauzu - mod je pauzira kad se bot ugasi.")
+        return False
+
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
         connected = False
@@ -343,6 +422,32 @@ class SimsBot:
                     silent_for,
                 )
                 connected = False
+                # Ni kucanje ne stize: gleda se samo slika (zatamnjen ekran), bez Claude-a - mozda je igra u meniju.
+                if silent_for < 10 * SILENCE_SECONDS:
+                    self._unblock(self.clock(), ask=False)
+
+
+def keep_console(log_dir: Path) -> None:
+    """Ispis probe i u fajl: terminal pamti samo poslednjih 1000 redova."""
+    handler = logging.FileHandler(log_dir / datetime.now().strftime("console-%Y-%m-%d_%H-%M-%S.log"), encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s  %(levelname)s  %(message)s"))
+    logging.getLogger().addHandler(handler)
+
+
+async def run_bot(bot: "SimsBot", minutes: float | None) -> None:
+    """Bot dok ga korisnik ne ugasi, ili do isteka --minutes."""
+    if minutes is None:
+        await bot.run()
+        return
+    tasks = [asyncio.create_task(bot.run()), asyncio.create_task(bot.pause_after(minutes * 60))]
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def start_stream(bot: SimsBot, fake_chat: Path | None):
@@ -391,7 +496,16 @@ async def main() -> None:
                         help=f"Sim koga LUMI igra (podrazumevano {DEFAULT_PLAY_AS}; prazno = ko god je izabran)")
     parser.add_argument("--fake-chat", type=Path, metavar="FAJL",
                         help="kao --stream, ali chat stize iz snimljenog fajla (proba bez Twitcha)")
+    parser.add_argument("--minutes", type=float, metavar="N",
+                        help="proba: posle N minuta igre bot pauzira igru i ugasi se; ispis ide i u logs/console-*.log")
     args = parser.parse_args()
+    if args.minutes is not None:
+        if args.minutes <= 0:
+            parser.error("--minutes mora biti vece od 0")
+        args.log_dir.mkdir(parents=True, exist_ok=True)
+        keep_console(args.log_dir)
+        if sys.platform == "win32":   # racunar i ekran ne spavaju dok bot radi (ES_CONTINUOUS | SYSTEM | DISPLAY)
+            ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
     if args.fake_chat is not None:
         os.environ["TWITCH_MOCK"] = "1"   # Twitch kljucevi tada nisu potrebni
     port = args.port
@@ -401,6 +515,8 @@ async def main() -> None:
     hands = None
     if lumi_plays(args.brain) and not args.no_hands and sys.platform == "win32":
         hands = BotHands(LOG_DIR / "hands" / datetime.now().strftime("bot-%Y-%m-%d_%H-%M-%S"), strings=strings)
+    if hands is not None:
+        hands.vision = blocker.Vision(anthropic.Anthropic(timeout=20.0, max_retries=1), MODEL)
     bot = SimsBot(args.log_dir, args.brain, strings, hands, play_as=args.sim.strip() or None)
     server = StateServer(port, bot.on_state)
     server.start()
@@ -413,7 +529,7 @@ async def main() -> None:
     if args.stream or args.fake_chat is not None:
         stage, chat_task = start_stream(bot, args.fake_chat)
     try:
-        await bot.run()
+        await run_bot(bot, args.minutes)
     finally:
         server.stop()
         if chat_task is not None:
@@ -424,6 +540,8 @@ async def main() -> None:
             if summary:
                 log.info("Potroseno na strimu: %s", summary)
             await stage.aclose()
+        if args.minutes is not None:
+            log.info("KRAJ PROBE.")
 
 
 if __name__ == "__main__":

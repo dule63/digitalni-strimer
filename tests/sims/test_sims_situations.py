@@ -216,5 +216,21 @@ check("obican zagrljaj nije blokiran",
       situations.blocked_reason({"action": "mixer social Hug Friendly", "target": "other"}), None)
 
 print()
+import importlib  # noqa: E402
+
+importlib.reload(situations)   # pravi QUIET_STATES (gore ih testovi menjaju)
+print("\n== probe 30.11: bare i gomila sudova ==")
+for obj_type, values, want in (
+        ("Puddle_Medium", ["Puddle_IsPuddle", "Puddle_State_Inside", "object_Existence_On", "puddle_Temperature_Values_Indoor_BG"], ["puddles"]),
+        ("Puddle_Large", ["Puddle_IsPuddle", "Puddle_State_Outside", "object_Existence_On", "puddle_Temperature_Values_Outdoor_BG"], []),
+        ("object_dish_stack", ["Is_DishStack", "DishStack_Visual_Few", "DishStack_Visual_Few_Food"], [])):
+    got = situations.findings({"house": [{"id": "1", "object": "x", "obj_type": obj_type, "states": values}]})
+    check(obj_type, [f.situation.key if f.situation else "NEPOZNATO" for f in got], want)
+
+print("\n== proba 30.11. 19:26: fotoaparat ==")
+for action, want in (("photography TakePhoto CellPhone", True), ("photography TakeSelfie CellPhone", True),
+                     ("mixer social SharePhoto", False), ("tv WatchCooking Foodie", False)):
+    check(action, situations.blocked_reason({"id": "1:1", "action": action, "object": "x"}) is not None, want)
+
 print("SVE PROLAZI" if ok else "IMA PADOVA")
 sys.exit(0 if ok else 1)

@@ -17,7 +17,7 @@ from typing import Callable
 
 from config import LOG_DIR, REPO_ROOT
 
-from . import screen, windows
+from . import blocker, screen, windows
 from .idle import Idler, SimFollow
 from .input import OPERATOR_STOP, PLAYER_QUIET_SECONDS, Hands, HandsStopped, WinBackend
 from .pie import (ATTEMPTS, QUEUED_WAIT_SECONDS, SELECT_WAIT_SECONDS, TWO_TRIES_MIN_SECONDS, ClickMemory, Failure,
@@ -34,6 +34,7 @@ AREA_CACHE_SECONDS = 5.0    # prozor igre za lutanje se trazi najvise na svakih 
 FOCUS_ACK_SECONDS = 1.5     # koliko se ceka da mod potvrdi fokus (korak 'focus' u njegovoj stavci)
 CLICK_ACK_SECONDS = 1.5     # isto za 'clicking': mod mora da trazi LUMI-inu stavku pre klika na predmet
 EVENTS_KEPT = 300           # dogadjaji kuka koje bot pamti
+MENU_LOOK_SECONDS = 3.0     # dok ruke nemaju posla: toliko izmedju pogleda da li je neki meni ostao na ekranu
 MENU_NAMES_SHOWN = 14       # imena stavki menija u JSON-u neuspeha
 ITEM_DONE = "done"
 ITEM_TAKEN = ("pushed", "failed", "skipped")   # mod je sam preuzeo radnju (ili je nije bilo)
@@ -379,6 +380,12 @@ def _stuck(pie, failure: Failure) -> Failure:
     return failure
 
 
+def _clear(pie) -> bool:
+    """Meni od ranije (ili koji je igra kasno otvorila) zatvoren; True = ekran je cist."""
+    clear = getattr(pie, "clear_menu", None)
+    return True if clear is None else clear()
+
+
 def _close(pie, failure: Failure) -> Failure:
     """Zatvori meni i vrati razlog neuspeha (ili STUCK_MENU kad meni nije nestao)."""
     pie.close()
@@ -387,6 +394,8 @@ def _close(pie, failure: Failure) -> Failure:
 
 def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int, record: dict, marks: list) -> Failure | None:
     """Jedan pokusaj: fokus kamere, smirena slika, nisanjenje, klik, put kroz meni, potvrda. None = uspelo."""
+    if not _clear(pie):
+        return Failure(STUCK_MENU, retry=False)     # nijedan pokret ka meti dok je na ekranu neki meni
     kind = job.target.get("type") or ""
     rect = pie.game_rect()
     record["rect"] = [rect.x, rect.y, rect.w, rect.h]
@@ -552,12 +561,14 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
             if not failure.retry or job.one_try:
                 break
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "?")) for t in tries]
+        if tries:
+            _save_failure(job, pie, Path(out_dir), why, tries, marks)
+        # Posle svakog neuspeha, sta god da ga je izazvalo, meni se zatvori dok mod jos drzi grupu (javlja i nove menije).
+        _clear(pie)
         if tries and failure is not None and failure.no_giveup:
             outcome = Outcome(False, why, steps)    # izbor je primljen / mod je vec odlucio: nista se vise ne naredjuje
         else:
             outcome = _give_up(events, job, max(len(tries), 1), why, steps)
-        if tries:
-            _save_failure(job, pie, Path(out_dir), why, tries, marks)
         return outcome
     except HandsStopped as exc:
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "stale ruke")) for t in tries]
@@ -602,12 +613,31 @@ class BotHands:
         self.hands.on_player = self._on_player
         self.eyes = _LastLook(windows.Eyes())
         self._area_cache: tuple[float, screen.Rect | None] = (float("-inf"), None)
+        self.vision = None    # postavlja sims_bot.main: blocker.Vision (Claude gleda sliku zaglavljenog prozora)
+        self._unblocks = 0
         self.memory = ClickMemory(REPO_ROOT / "cache" / "hands_world.json")
         # events (ModEvents) postavlja ActionLead (i stize sa svakim poslom); PieHands radi samo u niti ruku.
         self.pie = PieHands(self.hands, self.eyes, self._grab, screen.Reader().read, None, self.memory,
                             self.hands.backend.sleep, self.hands.backend.now, strings=strings, area=self._area)
         follow = SimFollow(self.pie, self._area).step
-        self.worker = HandsWorker(idle=Idler(self.hands, self._area, follow).step if idle else None)
+        self._menu_look = 0.0
+        idler = Idler(self.hands, self._area, follow)
+
+        def idle_step() -> float:
+            # Meni koji je ostao (igrac uzeo mis, stigao poziv): zatvara se cim ruke smeju, a ne tek uz sledeci posao.
+            now = time.monotonic()
+            due = self.pie.pending or now - self._menu_look >= MENU_LOOK_SECONDS
+            if due and self.hands.ready() is None and self._area() is not None:
+                self._menu_look = now
+                try:
+                    self.pie.clear_menu()
+                except HandsStopped:
+                    pass
+                finally:
+                    self.hands.release()
+            return idler.step()
+
+        self.worker = HandsWorker(idle=idle_step if idle else None)
 
     def _grab(self, region: screen.Rect | None = None):
         """Slika regiona ekrana (None = prozor igre), bez citanja teksta."""
@@ -654,7 +684,14 @@ class BotHands:
                 log.error("Tasteri %s nisu pritisnuti", keys, exc_info=error)
                 result = Outcome(False, "greska: %s" % (error,))
             done(result)
-        self.worker.submit(lambda: run_keys(self.hands, list(keys), read_seconds), finished)
+        def press():
+            if self.pie.pending and self.hands.ready() is None:
+                try:
+                    _clear(self.pie)
+                except HandsStopped as exc:
+                    return Outcome(False, str(exc), stopped=True)
+            return run_keys(self.hands, list(keys), read_seconds)
+        self.worker.submit(press, finished)
 
     def busy(self) -> bool:
         return self.worker.busy
@@ -666,7 +703,27 @@ class BotHands:
                 log.error("Provera prozora posle moda nije uspela", exc_info=error)
             elif result.why != "prozor zatvoren":
                 log.info("Prozor \"%s\" posle odgovora moda: %s", title, result.why)
-        self.worker.submit(lambda: run_close_stale(self.hands, self.eyes, title), finished)
+
+        def close():
+            # Slika pre naslova (proba 30.11.): naslov "Aged Up" nije prepoznat i igra je stajala 71 s.
+            outcome = blocker.run_unblock(self.hands, self.eyes, None, self.out_dir, "posle-moda", STALE_LOOK_DELAY_SECONDS)
+            if outcome.why == "nema prozora":
+                return run_close_stale(self.hands, self.eyes, title)
+            return outcome
+        self.worker.submit(close, finished)
+
+    def start_unblock(self, done: Callable[[Outcome], None], ask: bool = True) -> None:
+        """Igra stoji, a niko je nije pauzirao: ruke zatvaraju prozor koji je drzi (blocker.run_unblock)."""
+        self._unblocks += 1
+        tag = "%d" % self._unblocks
+
+        def finished(result, error):
+            if error is not None or result is None:
+                log.error("Zatvaranje prozora nije uspelo", exc_info=error)
+                result = Outcome(False, "greska: %s" % (error,))
+            done(result)
+        self.worker.submit(lambda: blocker.run_unblock(self.hands, self.eyes, self.vision if ask else None,
+                                                       self.out_dir, tag), finished)
 
     def start_click(self, job: ClickJob, events: ModEvents, done: Callable[[Outcome], None]) -> None:
         """Radnja klikom ide u istu nit ruku (prozori i lutanje se nikad ne preklapaju); done(ishod) na kraju."""

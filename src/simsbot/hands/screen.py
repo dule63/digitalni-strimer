@@ -335,6 +335,46 @@ def lines_in_band(lines: list["Line"], top: float, bottom: float) -> list["Line"
     return found
 
 
+# ---------------------------------------------------------------- kruzni meni
+# Delovi ekrana sa komandama igre (udeo sirine i visine: levo, gore, desno, dole) - tu nema natpisa menija.
+PIE_HUD = ((0.0, 0.68, 0.27, 1.0), (0.70, 0.67, 1.0, 1.0), (0.70, 0.0, 1.0, 0.18), (0.80, 0.18, 1.0, 0.36),
+           (0.40, 0.925, 0.60, 1.0), (0.0, 0.0, 0.09, 0.06), (0.405, 0.0, 0.595, 0.105))
+
+
+def pie_labels(image: np.ndarray | None, lines: list["Line"]) -> list["Line"]:
+    """Natpisi BILO KOG kruznog menija na slici: tekst na beloj zaobljenoj dugmadi, a oko dugmeta svet.
+
+    Proba 30.11. 20:10: ruke su trazile natpise menija koji su same otvorile, pa drugi meni (ili onaj koji se jos crta)
+    nisu videle. Mereno na 184 slike iz proba: na 10 od 46 neuspeha "hover nije potvrdio metu" stajao je neki meni.
+    """
+    if image is None:
+        return []
+    height, width = image.shape[:2]
+    k = height / 1200
+    rgb = image[:, :, :3].astype(np.int16)
+    low, high = rgb.min(axis=2), rgb.max(axis=2)
+    white = (low >= 205) & (high - low <= 22)
+
+    def part(y0, y1, x0, x1):
+        piece = white[max(0, int(y0)):max(0, int(y1)), max(0, int(x0)):max(0, int(x1))]
+        return float(piece.mean()) if piece.size else 0.0
+
+    found = []
+    for line in lines:
+        x, y, w, h = line.box
+        cx, cy = x + w / 2, y + h / 2
+        if any(a * width <= cx <= c * width and b * height <= cy <= d * height for a, b, c, d in PIE_HUD):
+            continue
+        if not 8 * k <= h <= 34 * k or w < 14 * k:
+            continue
+        around = (part(y - 6 * k, y - 2 * k, x, x + w), part(y + h + 3 * k, y + h + 7 * k, x, x + w),
+                  part(y, y + h, x - 14 * k, x - 4 * k), part(y, y + h, x + w + 4 * k, x + w + 14 * k))
+        outside = (part(cy - 34 * k, cy - 27 * k, x, x + w), part(cy + 27 * k, cy + 34 * k, x, x + w))
+        if min(around) >= 0.85 and max(outside) <= 0.5:
+            found.append(line)
+    return found
+
+
 # ---------------------------------------------------------------- citanje teksta
 class Reader:
     """Windows OCR. Pravi se jednom; read() je brz (~0,1 s za ceo ekran)."""

@@ -87,8 +87,8 @@ class LumiTurn(BaseModel):
         "The same steps again, each copied word for word from the list, in the same order. "
         "Empty list when there are no steps."))
     say: str = Field(description=(
-        "What LUMI says out loud right before it happens. One short line, at most 12 words, "
-        "about the first step you chose above. Do not reuse phrases from your recent lines. "
+        "What LUMI says out loud right before it happens. One short line, at most 16 words, "
+        "connected to the first step: a joke or an opinion about it, not the reason for it. Do not reuse phrases from your recent lines. "
         "Empty string when it is not worth a comment."))
     look: str = Field(default="", description=(
         "Name of one game panel to glance at before acting - only one listed under 'Keep in mind' this turn. "
@@ -100,16 +100,20 @@ class LumiPick(BaseModel):
     """A choice in a game window: the line LUMI says and the number of the option."""
 
     say: str = Field(description=(
-        "What LUMI says out loud about what the window offers. One short line, at most 12 words. "
+        "What LUMI says out loud about what the window offers. One short joke or opinion, at most 16 words. "
         "Empty string when it is not worth a comment."))
     choice: int = Field(description="Number of the option to pick.")
     text: str = Field(description=(
         "Only when the window has a text field: what to type, at most 3 words. Otherwise empty string."))
 
 
-SAY_MAX_WORDS = 15
+SAY_MAX_WORDS = 18
 # Haiku voli da pocne ovako bez obzira na uputstvo; na strimu to zvuci kao postapalica.
 _FILLER_OPENERS = ("right", "alright", "all right", "okay", "ok", "so", "well")
+
+
+# "Fun is 26 and food is 32" (proba nove persone 1.12.): recenica koja cita brojku potrebe se ne izgovara.
+_STAT = re.compile(r"\b(hunger|food|bladder|energy|fun|social|hygiene)(?:'s| is| at)+ (?:at )?\d", re.I)
 
 
 def tidy_say(text: str) -> str:
@@ -127,6 +131,8 @@ def tidy_say(text: str) -> str:
                 text = text[len(opener) + len(mark):]
                 text = text[:1].upper() + text[1:]
                 lowered = text.lower()
+    if _STAT.search(text):
+        text = " ".join(part for part in re.split(r"(?<=[.!?])\s+", text) if not _STAT.search(part))
     if len(text.split()) <= SAY_MAX_WORDS:
         return text
     kept: list[str] = []
@@ -177,6 +183,10 @@ class LumiPlayer:
     def cost(self) -> float:
         return tokens_cost(self.model, self.input_tokens, self.output_tokens,
                            self.cache_read_tokens, self.cache_write_tokens)
+
+    def hurry(self) -> None:
+        """Sledece pitanje ne ceka razmak izmedju poteza (neko zvoni)."""
+        self._asked_at = float("-inf")
 
     def can_ask(self, now: float) -> bool:
         if self.client is None or self._future is not None or now < self._not_before:

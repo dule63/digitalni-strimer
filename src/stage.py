@@ -21,17 +21,20 @@ import asyncio
 import json
 import logging
 import random
+import re
 import time
-from collections import namedtuple
+from collections import deque, namedtuple
 from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
 import safety
 from config import LOG_DIR
-from main import IDLE_RECHECK_SECONDS, Pipeline, record_reply
+from idle import IDLE_MIN_GAP_SECONDS, StageIdle  # noqa: F401 (IDLE_MIN_GAP_SECONDS i za testove)
+from main import IDLE_RECHECK_SECONDS, Pipeline, record_idle, record_reply
 from selector import EVENT_LABEL, OWN_LABEL
 from speech import deliver
+from worn import worn_words
 
 log = logging.getLogger("stage")
 
@@ -41,6 +44,7 @@ CHAT_WAIT_TARGET_SECONDS = 15.0   # poruka ne bi trebalo da ceka duze (meri se u
 CHAT_MAX_AGE_SECONDS = 25.0       # starija poruka se ne bira (proba 27.11: cekanja 13-28 s)
 READ_SECONDS = (1.5, 4.0)         # LUMI "cita" poruku pre odgovora: kratka 1,5 s, duga do 4 s
 READ_CHARS_PER_SECOND = 25.0      # (procena) brzina citanja posle prve 3 s
+EARLIER_LINES = 12                # toliko svojih ranijih sala LUMI vidi kad prica u tisini
 REPLY_PAUSE_SECONDS = (2.0, 5.0)  # posle odgovora chatu nasumicna pauza (bila 8-15 s, poruke su cekale predugo)
 
 CANNED = {
@@ -48,6 +52,8 @@ CANNED = {
     "resume": ["Okay, I'm back. Where were we?", "Alright, back to it."],
     "lumi_down": ["Hold on, my brain is lagging, give me a moment.", "Ugh, I'm buffering. One second, chat."],
 }
+
+_NEED_NUMBER = re.compile(r"\b(hunger|bladder|energy|fun|social|hygiene) \d+(?:\.\d+)?")
 
 Turn = namedtuple("Turn", "kind payload")
 
@@ -69,6 +75,10 @@ class Stage(Pipeline):
         self._canned: list[str] = []
         self._game_line: tuple[str, float] | None = None
         self._game_notes = ""
+        if self.idle is not None:
+            self.idle = StageIdle(config.idle_chatter_seconds, clock)
+        self._earlier: deque[str] = deque(maxlen=EARLIER_LINES)
+        self._kind = "idle"   # vrsta govora koja je upravo u toku
         self._chat_snapshot: tuple[str, ...] = ()
 
     # ------------------------------------------------------------ ulazi (nit petlje)
@@ -86,6 +96,14 @@ class Stage(Pipeline):
 
     def set_game(self, summary: str) -> None:
         self._game_notes = summary
+        if self.idle is not None:
+            self.idle.in_game = bool(summary)
+
+    def set_sleeping(self, sleeping: bool) -> None:
+        """Sim spava: LUMI tada prica monolog (StageIdle)."""
+        if self.idle is not None and self.idle.sleeping != sleeping:
+            self.idle.sleeping = sleeping
+            self._wake.set()
 
     def game_notes(self) -> str:
         return self._game_notes
@@ -116,7 +134,9 @@ class Stage(Pipeline):
             self._game_line = None
             if now - made_at <= GAME_LINE_MAX_AGE_SECONDS:
                 return Turn("game", text)
-        if self.idle is not None and self._on_screen() and self.idle.seconds_until_due() == 0.0:
+        # Poruka koju jos cita je vazna: duga sala bi joj pojela rok (CHAT_MAX_AGE_SECONDS).
+        if (self.idle is not None and not self.selector.candidates and self._on_screen()
+                and self.idle.seconds_until_due() == 0.0):
             return Turn("idle", None)
         return None
 
@@ -126,7 +146,8 @@ class Stage(Pipeline):
         if self.events.pending():
             waits.append(self.selector.cooldown_left())
         if self.idle is not None:
-            waits.append(self.idle.seconds_until_due() if self._on_screen() else IDLE_RECHECK_SECONDS)
+            due = self.idle.seconds_until_due()
+            waits.append(due if due > 0.0 and self._on_screen() else IDLE_RECHECK_SECONDS)
         waits = [w for w in waits if w is not None]
         return min(waits) if waits else None
 
@@ -142,7 +163,19 @@ class Stage(Pipeline):
             except TimeoutError:
                 pass
 
+    async def _turn(self, speech) -> None:
+        try:
+            await speech
+        except Exception:
+            # Jedna losa poruka ne sme da ugasi LUMI za ostatak strima.
+            log.exception("Greska pri odgovoru - nastavljam.")
+        finally:
+            self.selector.done()
+            if self.idle is not None:
+                self.idle.spoke(self._kind)
+
     async def _perform(self, turn: Turn) -> None:
+        self._kind = turn.kind
         if turn.kind in ("canned", "game"):
             await self._speak(turn.kind, turn.payload)
         elif turn.kind == "event":
@@ -151,6 +184,20 @@ class Stage(Pipeline):
             await self._reply(*turn.payload)
         else:
             await self._idle_line()
+
+    async def _idle_line(self) -> None:
+        move, quiet = self.idle.next_move(), self.idle.quiet_for()
+        log.info("Tisina %.0f s - LUMI sama prica: %s", quiet, move[:60])
+        # Brojke potreba ostaju u igri: u sali zvuce kao status ("a stomach at thirty").
+        game = _NEED_NUMBER.sub(r"\1", self.game_notes())
+        own = [m.text for m in self.selector.context if m.user == OWN_LABEL]
+        worn = worn_words(own, re.findall(r"[A-Z][a-z]+", game))
+        line = await self.brain.idle(move, list(self.selector.context), quiet, game, list(self._earlier), worn)
+        if not line:
+            return
+        self._earlier.append(line)
+        record_idle(move, line)
+        await self._speak("idle", line)
 
     async def _speak(self, kind: str, text: str, waited: float | None = None, since: float | None = None) -> None:
         print(f"\n  >> {text}\n")

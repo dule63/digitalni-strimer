@@ -46,7 +46,7 @@ class FakeBrain:
     async def react(self, description, context):
         return "Thanks for the follow!"
 
-    async def idle(self, move, context, quiet):
+    async def idle(self, move, context, quiet, game="", earlier=(), worn=()):
         return "So, chat."
 
     def usage_summary(self):
@@ -289,6 +289,9 @@ class FakeStage:
     def say_canned(self, kind):
         self.canned.append(kind)
 
+    def set_sleeping(self, sleeping):
+        pass
+
     def set_game(self, summary):
         self.game = summary
 
@@ -348,6 +351,42 @@ check("posle pauze nema hold", bot.on_state({"state": dict(FULL_STATE)}).get("ho
 check("LUMI kaze da nastavlja", (fake_stage.canned, fake_hands.held), (["pause", "resume"], False))
 check("opis igre ide u stage", fake_stage.game.startswith("In The Sims 4 you play Andrew Ivanov."), True)
 check("lako stanje ne menja opis igre", (bot.on_state({"state": {"light": True}}), fake_stage.game.startswith("In The Sims 4"))[1], True)
+
+print("\n== --minutes: posle isteka bot sam pauzira igru ==")
+
+
+def timed_run(paused_state):
+    """Vraca (rezultat, koliko je cekao do pauze, da li je prekidac ukljucen)."""
+    timed = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-timed-")), "rules")
+    slept = []
+
+    async def fake_sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            timed._started = True          # ruke krenu posle 2 s; tek tada tece vreme
+        if timed.operator_hold and paused_state is not None:
+            timed.on_state({"state": dict(paused_state)})
+
+    result = asyncio.run(timed.pause_after(7200, sleep=fake_sleep))
+    return result, slept[:3], timed.operator_hold
+
+
+check("igra javi pauzu", timed_run({"knock": True, "held": "lumi"}), (True, [1.0, 1.0, 7200], True))
+check("pauza tasterom P", timed_run({"light": True, "speed": "PAUSED"})[0], True)
+check("igra i dalje tece: nije potvrdjeno", timed_run({"light": True, "speed": "NORMAL"})[0], False)
+check("igra se ne javlja: bot ne visi", timed_run(None)[0], False)
+
+
+async def ends_itself():
+    timed = sims_bot.SimsBot(Path(tempfile.mkdtemp(prefix="simsbot-timed-")), "rules")
+    timed._started = timed.game_paused = True
+    sims_bot.TIMED_PAUSE_SECONDS = 1
+    await asyncio.wait_for(sims_bot.run_bot(timed, 0.001), timeout=10)
+    return timed.operator_hold
+
+
+check("run_bot se zavrsi sam i ostavi prekidac ukljucen", asyncio.run(ends_itself()), True)
+
 bot.brain = StubBrain(HOLD_TEXT)
 bot.on_state({"state": dict(FULL_STATE)})
 bot.on_state({"state": dict(FULL_STATE)})

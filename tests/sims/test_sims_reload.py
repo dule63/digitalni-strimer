@@ -54,7 +54,7 @@ py_compile.compile(tmp_src, cfile=os.path.join(dev, "ticker.pyc"), doraise=True)
 
 fg.CONSOLE.clear()
 fg.REGISTERED["lumi.reload"](_connection=1)
-check("ispis", fg.CONSOLE[-1].startswith("LUMI: nova verzija od") and "(6 modula)" in fg.CONSOLE[-1], True)
+check("ispis", fg.CONSOLE[-1].startswith("LUMI: nova verzija od") and "(7 modula)" in fg.CONSOLE[-1], True)
 check("nov kod je aktivan", ticker.SEND_EVERY_SECONDS, 9.5)
 check("stari tajmer ugasen", old_alarm.cancelled, True)
 check("nov tajmer pokrenut", len(fg.ALARMS), 2)
@@ -74,7 +74,22 @@ fg.REGISTERED["lumi.status"](_connection=1)
 check("lumi.status", fg.CONSOLE[1], "Sim: Lumi Lovelace")
 
 log_text = open(os.path.join(sims, "mod_logs", "lumi_sims.log"), encoding="utf-8").read()
-check("reload u logu", "lumi.reload: osvezeno log, game_api, snapshot, bridge, ticker, commands" in log_text, True)
+check("reload u logu", "lumi.reload: osvezeno log, game_api, people, snapshot, bridge, ticker, commands" in log_text, True)
+from lumi_sims import reload as reload_module  # noqa: E402
+
+files = {name[:-3] for name in os.listdir(os.path.join(REPO, "sims_mod", "lumi_sims")) if name.endswith(".py")}
+check("svaki modul moda je na spisku za osvezavanje (osim __init__ i reload)",
+      sorted(files - {"__init__", "reload"}), sorted(reload_module.ORDER))
+
+print("\n== igra upaljena sa starim reload.py (bez people na spisku) ==")
+from lumi_sims import people  # noqa: E402
+
+full_order = reload_module.ORDER
+reload_module.ORDER = tuple(name for name in full_order if name != "people")
+del people.door_ids
+fg.REGISTERED["lumi.reload"](_connection=1)
+check("people je ipak osvezen", (hasattr(people, "door_ids"), hasattr(ticker.people, "door_ids")), (True, True))
+reload_module.ORDER = full_order
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

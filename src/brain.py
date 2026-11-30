@@ -42,6 +42,7 @@ def is_skip(text: str) -> bool:
     return not re.search(r"\w", rest) or rest[:1] in ("-", ",", ":", ";", "(", "–", "—")
 
 
+IDLE_MAX_WORDS = 60   # sala u tisini: poenta je na kraju, pa granica samo hvata zaista predugo (trazi se do 35)
 REPLY_MAX_WORDS = 22   # (proba 27.11.: odgovori od 25-45 reci drze chat u redu i zvuce kao AI)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
@@ -85,8 +86,13 @@ class Brain:
         on_screen = f"On screen right now: {game}" if game else NO_GAME
         return render("chat_reply", game=on_screen, history=self._history(context), user=target_user, text=target_text)
 
-    def _build_idle_prompt(self, move: str, context, quiet_seconds: float) -> str:
-        return render("chat_idle", history=self._history(context), seconds=int(quiet_seconds), move=move)
+    def _build_idle_prompt(self, move: str, context, quiet_seconds: float, game: str = "", earlier=(),
+                           worn=()) -> str:
+        on_screen = f"On screen right now: {game}" if game else NO_GAME
+        bits = "\n".join(f"- {line}" for line in earlier) or "- nothing yet"
+        tired = ", ".join(worn) or "none"
+        return render("chat_idle", game=on_screen, history=self._history(context), earlier=bits, worn=tired,
+                      seconds=int(quiet_seconds), move=move)
 
     def _build_event_prompt(self, description: str, context) -> str:
         return render("chat_event", history=self._history(context), description=description)
@@ -98,15 +104,17 @@ class Brain:
         """
         return await self._complete("reply", self._build_prompt(target_user, target_text, context, game))
 
-    async def idle(self, move: str, context, quiet_seconds: float) -> str | None:
-        """LUMI sama zapocinje nesto dok chat cuti."""
-        return await self._complete("idle", self._build_idle_prompt(move, context, quiet_seconds))
+    async def idle(self, move: str, context, quiet_seconds: float, game: str = "", earlier=(),
+                   worn=()) -> str | None:
+        """LUMI sama prica dok chat cuti; game je opis ekrana, earlier su njene ranije sale (da se na njih vraca)."""
+        prompt = self._build_idle_prompt(move, context, quiet_seconds, game, earlier, worn)
+        return await self._complete("idle", prompt, IDLE_MAX_WORDS)
 
     async def react(self, description: str, context) -> str | None:
         """Reakcija na follow, sub ili raid."""
         return await self._complete("event", self._build_event_prompt(description, context))
 
-    async def _complete(self, kind: str, prompt: str) -> str | None:
+    async def _complete(self, kind: str, prompt: str, max_words: int = REPLY_MAX_WORDS) -> str | None:
         started = time.perf_counter()
         try:
             response = await self.client.messages.create(
@@ -146,7 +154,14 @@ class Brain:
         if is_skip(text):
             self._log_call(kind + "-skip", response.usage, ms, 0)
             return None
-        text = shorten_reply(safety.clean_for_speech(text))
+        text = safety.clean_for_speech(text)
+        if kind == "idle" and response.stop_reason == "max_tokens":
+            # Odsecena na pola: poslednja, nedovrsena recenica se ne izgovara.
+            text = " ".join(_SENTENCE_END.split(text.strip())[:-1])
+            if not text:
+                self._log_call(kind, response.usage, ms, 0)
+                return None
+        text = shorten_reply(text, max_words)
         self._log_call(kind, response.usage, ms, len(text))
 
         allowed, reason = safety.allow_outgoing(text)

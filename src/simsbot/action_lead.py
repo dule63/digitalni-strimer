@@ -32,7 +32,8 @@ def _passerby(target: dict, state: dict) -> bool:
     """Meta radnje je Sim koji prolazi ulicom (social.passersby): on ne ceka ruke."""
     if target.get("type") != "sim":
         return False
-    return any(str(row.get("id")) == str(target.get("id")) for row in social.passersby(state))
+    # I gost na vratima ne ceka drugi pokusaj (proba 30.11. 18:28: Liberty je otisla dok su ruke trazile metu).
+    return any(str(row.get("id")) == str(target.get("id")) for row in social.passersby(state) + social.at_door(state))
 
 
 def _lying(target: dict, state: dict) -> bool:

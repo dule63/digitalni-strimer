@@ -32,7 +32,30 @@ import sys
 import time
 
 from . import VERSION, game_api, log, people, snapshot
+from . import reload as _reload
 from .bridge import BotBridge
+
+
+def _refresh_people():
+    """Proba 30.11. 18:13: reload.py u igri ne osvezava sam sebe, a u starom 'people' nije bio na spisku.
+
+    Igra upaljena sa starom verzijom bi do gasenja radila sa starim people.py; ovde se ucita jednom i tu.
+    """
+    if "people" in _reload.ORDER:
+        return
+    import importlib.machinery
+
+    folder = _reload.dev_folder()
+    path = os.path.join(folder, "people.pyc") if folder else None
+    if path and os.path.exists(path):
+        importlib.machinery.SourcelessFileLoader("lumi_sims.people", path).exec_module(people)
+        log.info("Osvezen i people (reload.py u igri je stariji).")
+
+
+try:
+    _refresh_people()
+except Exception:
+    log.exception("people nije osvezen.")
 
 # Stanje ide botu na ovoliko stvarnih sekundi. Krace = LUMI brze reaguje (od
 # trenutka kad nesto treba odluciti do njene radnje prodju dva slanja + njen odgovor).
@@ -60,6 +83,9 @@ WINDOW_BOT_MAX_SECONDS = 20.0
 TEST_WINDOW_DELAY_SECONDS = 5.0
 # Dok igra stoji, mod kuca botu lakim stanjem ('knock') - inace bot ne zna da je mod tu.
 KNOCK_EVERY_SECONDS = 5.0
+# Radnje kojih nema na pokvarenom predmetu; popravka i ciscenje uvek smeju.
+BROKEN_USE_WORDS = {"wash", "use", "take", "shower", "bath", "brush", "watch", "sitting"}
+BROKEN_FIX_WORDS = {"repair", "replace", "unclog", "clean", "mop", "upgrade"}
 # Proba sveta (faza R, R2.1): stanje ide botu na 0.5 s; bez bota 15 s proba se sama zavrsava.
 WORLD_SEND_EVERY_SECONDS = 0.5
 WORLD_IDLE_SECONDS = 15.0
@@ -71,6 +97,10 @@ HANDS_ACTION_MAX_SECONDS = 20.0   # najduzi rok ruku po radnji (drustvene radnje
 HANDS_URGENT_SECONDS = 10.0       # rok do ovoliko = hitna grupa (opasnost); posle prve radnje vazi HANDS_NORMAL_SECONDS
 HANDS_NORMAL_SECONDS = 15.0
 HANDS_SILENT_SECONDS = 3.0      # bot ne javlja (nema 'hands_job') ovoliko - mod preuzima
+HANDS_PEOPLE_EVERY_SECONDS = 1.0   # dok ruke rade: da li neko zvoni i da li je meta jos tu
+DOOR_DROP_EVERY_SECONDS = 60.0
+SOMEONE_AT_DOOR = "neko je na vratima"
+TARGET_LEFT = "Sim je otisao"
 HANDS_SEND_EVERY_SECONDS = 0.5  # lako stanje botu dok grupa radnji postoji
 HANDS_OPEN = ("waiting", "focus", "clicking")         # radnja jos nije gotova
 MENU_MISSING = "radnje nema u meniju"          # razlog ruku kad stavke nema u meniju igre (jobs.py)
@@ -150,6 +180,7 @@ class Ticker:
         self._held = None            # mod je pauzirao igru: "bot" (bot nestao) ili "lumi" (LUMI ne odgovara)
         self._hold_ignored = False   # igrac je sam pustio igru dok LUMI ne odgovara - ne pauziramo ponovo
         self._resume_speed = None
+        self._door_dropped = {}      # gost na vratima -> kad je poslednji put prekinuo ruke
         self._last_hold = False      # poslednji odgovor bota je jos nosio 'hold' (dan D: tasteri)
         self._last_probe = 0.0
 
@@ -357,9 +388,9 @@ class Ticker:
         if now - self._last_probe >= PROBE_EVERY_SECONDS:
             self._last_probe = now
             snap = snapshot.build()
-        if self._held:
-            snap["held"] = self._held
-        self.bridge.offer(snap)
+            if self._held:
+                snap["held"] = self._held
+            self.bridge.offer(snap)
 
     def open_test_window_later(self, kind):
         """lumi.window: prozor se otvara malo kasnije. Vraca za koliko sekundi."""
@@ -916,6 +947,14 @@ class Ticker:
                 self._hands_flush("pozar - mod odmah")
                 return
             self.bridge.offer(self._attach(snapshot.light()))
+        if now - hands.get("people_at", 0.0) >= HANDS_PEOPLE_EVERY_SECONDS:
+            hands["people_at"] = now
+            if self._hands_people(item):
+                self._hands_sync(now)
+                return
+        if self._hands_broken(item):
+            self._hands_sync(now)
+            return
         urgent = hands["max"] <= HANDS_URGENT_SECONDS
         first = item["index"] == hands.get("first", item["index"])
         if urgent and first and now - hands["begun"] > hands["max"]:
@@ -926,6 +965,55 @@ class Ticker:
         elif now - hands["heard"] > HANDS_SILENT_SECONDS:
             self._hands_push(item, "bot ne javlja")
         self._hands_sync(now)
+
+    def _hands_people(self, item):
+        """Proba 30.11. 17:55: ruke su klikale po meniju Davida koji je otisao, a Liberty je cekala na vratima.
+
+        Neko zvoni: sve sto ceka se pusta (osim hitnog i radnje bas prema tom gostu). Meta otisla: ta radnja se preskace.
+        """
+        hands = self._hands
+        try:
+            waiting = people.door_ids()
+            names = dict(waiting) if isinstance(waiting, dict) else {}
+            target = item["target"]
+            gone = target.get("type") == "sim" and people.is_here(target["id"]) is False
+        except Exception:
+            log.exception("Ljudi nisu procitani dok ruke rade.")
+            return False
+        targets = {str((other.get("target") or {}).get("id")) for other in hands["items"]}
+        # Jedan gost prekida najvise jednom u DOOR_DROP_EVERY_SECONDS: ako ga bot ne docekuje, nema smisla ponavljati.
+        now = time.monotonic()
+        waiting = {pid for pid in waiting if now - self._door_dropped.get(pid, float("-inf")) >= DOOR_DROP_EVERY_SECONDS}
+        if waiting and not waiting & targets and hands["max"] > HANDS_URGENT_SECONDS:
+            dropped = [other for other in hands["items"] if other["status"] in HANDS_OPEN]
+            why = SOMEONE_AT_DOOR
+            self._door_dropped.update((pid, now) for pid in waiting)
+            log.info("Na vratima: %s", ", ".join(str(names.get(pid, pid)) for pid in sorted(waiting)))
+            self._set_speed("NORMAL")   # gost ne ceka dugo, a na brzini 3 su to sekunde
+        elif gone:
+            dropped, why = [item], TARGET_LEFT
+        else:
+            return False
+        for other in dropped:
+            self._hands_guard(other, -1)
+            self._hands_reject(other, why)
+        game_api.want_menu_item(None)
+        return True
+
+    def _hands_broken(self, item):
+        """Predmet se pokvario dok je radnja cekala (proba 30.11.: pranje ruku): preskace se, jednom po radnji."""
+        if item["status"] not in ("waiting", "focus") or item.get("broken_checked"):
+            return False
+        item["broken_checked"] = True
+        words = game_api.name_words(str(item.get("label") or ""))
+        if not words & BROKEN_USE_WORDS or words & BROKEN_FIX_WORDS:
+            return False
+        if not game_api.object_unusable(item["target"]["id"]):
+            return False
+        self._hands_guard(item, -1)
+        game_api.want_menu_item(None)
+        self._hands_reject(item, "predmet se pokvario")
+        return True
 
     def _hands_confirm(self, item):
         """Radnja je u redu od igraca (izvor pie_menu) posle izbora LUMI-ine stavke: gotovo."""

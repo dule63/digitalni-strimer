@@ -23,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import screen, view, windows
+from . import blocker, screen, view, windows
 from .world_probe import (FRAME_EVERY_SECONDS, GAME_MENU_WORDS, HOVER_EDGE_PX, MOVE_MIN_DIFF, frame_diff,
                           menu_labels, submenu_labels)
 from ..strings import loc_text
@@ -59,6 +59,12 @@ DEFAULT_DY = (0.0, -0.05, -0.10, 0.05, -0.15, -0.20)   # udeo visine prozora; mi
 PIE_RADIUS = 0.35                 # udeo visine: isecak oko tacke klika
 EMPTY_DY = 0.30                   # zatvaranje klikom u prazno: ispod sredine
 CLOSE_LOOK_SECONDS = 0.4
+MENU_DRAWN_SECONDS = 0.7            # toliko posle dogadjaja meni sigurno stoji nacrtan (proba 30.11.: u crtanju 2 od 9 natpisa)
+MORE_TEXT = "More Choices"
+IGNORE_SECONDS = 120.0
+# Mesta za klik van menija (udeo sirine, udeo visine): traka sa satom, pa svet daleko od sredine (kuca je u sredini).
+CLOSE_SPOTS = {"hud": ((0.505, 0.982),), "ground": ((0.06, 0.45), (0.94, 0.48)), "ground2": ((0.30, 0.90), (0.66, 0.90))}
+EMPTY_MARGIN_PX = 40
 MORE_CATEGORY = "MORE_CATEGORY"
 MORE_TEXT = "More Choices"
 LABEL_SAMPLES = 5
@@ -572,6 +578,11 @@ class PieHands:
         self._rect: screen.Rect | None = None
         self._click: tuple[int, int] | None = None
         self._texts: list[str] = []          # natpisi menija koji je (verovatno) na ekranu
+        self.pending: list[str] = []         # natpisi menija za koji jos nije potvrdjeno da je nestao sa ekrana
+        self._menu_at = float("-inf")        # kad je mod javio poslednji meni (crta se jos MENU_DRAWN_SECONDS)
+        self._close_stats: dict[str, list[int]] = {}   # nacin zatvaranja -> [uspeha, pokusaja] u ovoj sesiji
+        self._ignored: dict[str, float] = {}           # natpis koji lici na meni a nije -> do kad se ne gleda
+        self._menu_n: int | None = None      # poslednji obradjen dogadjaj 'menu'
         self.left_open: list[str] = []       # dan D: meni koji ni Esc ni klik u prazno nisu zatvorili
         self.trail: list[str] = []           # sta se desilo, za sliku neuspeha
         self.search: dict = {}               # prvi pokusaj: poza, meta, tacke i hoveri (za JSON neuspeha)
@@ -1088,12 +1099,10 @@ class PieHands:
     # ------------------------------------------------------------ otvaranje
     def open(self, job, x: int, y: int) -> dict | Failure:
         """Klik na predmet. Vraca 'menu' dogadjaj moda ako je to meni mete, inace Failure (meni je zatvoren)."""
-        if self.left_open:
+        if not self.clear_menu():
             # Dan D: meni od proslog posla je ostao na ekranu - klik na predmet bi ga pogodio (proba 28.11.).
-            self._texts = list(self.left_open)
-            if not self.close():
-                self._note("meni od proslog posla je i dalje na ekranu - bez klika na predmet")
-                return Failure("meni je ostao na ekranu", retry=False)
+            self._note("meni od proslog posla je i dalje na ekranu - bez klika na predmet")
+            return Failure("meni je ostao na ekranu", retry=False)
         n0 = self.events.last_n()
         self._click = (x, y)
         blocked = self._blocked()
@@ -1104,7 +1113,7 @@ class PieHands:
         if event is None:
             self._note("klik (%d, %d) nije otvorio meni" % (x, y))
             return Failure("klik nije otvorio meni", missed_target=True)
-        self._texts = [label.text for label in menu_labels(event, self.strings)]
+        self._menu_opened(event)
         target = job.target
         if event.get("target_id") == target.get("id"):
             return event
@@ -1265,47 +1274,157 @@ class PieHands:
     def _visible(self, view, texts) -> list[str]:
         return [text for text in texts if screen.find_text(view.lines, text)]
 
+    def _late_menu(self) -> None:
+        """Meni koji je mod javio posle roka, ili koji je otvorio klik u prazno: i on mora da se zatvori."""
+        if self._menu_n is None:
+            self._menu_n = self.events.last_n()
+            return
+        late = self.events.since(self._menu_n, "menu")
+        if late:
+            self._menu_opened(late[-1])
+
+    def _menu_opened(self, event: dict) -> None:
+        self._menu_n = max(self._menu_n or 0, event.get("n") or self.events.last_n())
+        self._menu_at = self.now()
+        self._texts = [label.text for label in menu_labels(event, self.strings) if label.text]
+        self.pending = list(self._texts)
+
+    def menu_on_screen(self, view, texts) -> bool:
+        """Da li se na slici vidi BILO KOJI kruzni meni: po izgledu natpisa, ili po natpisima koje ruke ocekuju."""
+        labels = [line for line in screen.pie_labels(view.image, view.lines)
+                  if self.now() >= self._ignored.get(screen.normalize(line.text), float("-inf"))]
+        if labels:
+            return True
+        near = self._near(view) if self._click is not None and self._rect is not None else view
+        if self._visible(near, texts) or self._visible(near, [MORE_TEXT]):
+            return True
+        # Natpisi van kruga oko klika: meni je negde drugde; jedna rec moze biti slucajna (HUD), dve nisu.
+        return len(set(self._visible(view, list(texts) + [MORE_TEXT]))) >= 2
+
+    def clear_menu(self) -> bool:
+        """Pre svakog posla i posle svakog neuspeha: ekran mora da bude bez ijednog menija. True = jeste.
+
+        Proba 30.11. 20:10: meni od Summer je ostao 53 s, a ruke su dva puta trazile Liberty ispod njega.
+        """
+        if self._rect is None:
+            self._rect = self.game_rect()
+        self._late_menu()
+        texts = list(self.pending or self.left_open)
+        if not texts:
+            view = self.eyes.look(1)
+            if view.image is not None and blocker.is_blocked(view.image):
+                return True       # zatamnjen ekran: to je prozor igre (dugmad lice na natpise), njega resavaju drugi
+            if not self.menu_on_screen(view, []):
+                return True
+            self._note("na ekranu je meni koji ruke nisu zapamtile (%s) - prvo se zatvara" % ", ".join(
+                line.text for line in screen.pie_labels(view.image, view.lines)[:4]))
+        return self._close(texts)
+
     def close(self) -> bool:
-        """Zatvara meni koji je na ekranu. Esc samo ako se vidi natpis menija; True = meni vise nije vidljiv."""
-        texts, self._texts = self._texts, []
+        """Zatvara meni koji su ruke otvorile i proveri da ga nema; True = ekran je bez menija."""
+        texts, self._texts = list(self._texts or self.pending), []
         if not texts or self._rect is None:
             self.left_open = []
             return True
-        window_open = getattr(self.events, "window_open", None)
-        if window_open is not None and window_open() is not None:
-            return False      # prozor igre je otvoren: Esc/klik bi ga pogodili, a meni je ionako nestao
-        if not self._visible(self.eyes.look(1), texts):
-            self.left_open = []
+        return self._close(texts)
+
+    def _settle_menu(self) -> None:
+        """Mod javi meni cim je otvoren, a igra ga crta jos malo: pre toga se sa slike ne sme nista zakljuciti."""
+        wait = MENU_DRAWN_SECONDS - (self.now() - self._menu_at)
+        if wait > 0:
+            self.sleep(wait)
+
+    def _close(self, texts: list[str]) -> bool:
+        """`pending` se brise TEK kad su dva pogleda (posle crtanja) potvrdila da menija nema.
+
+        Dotle ga pamte i sledeci posao i lutanje kursora (clear_menu), pa meni ne moze da ostane zaboravljen.
+        """
+        self.pending, self._texts = list(texts), []
+        self._settle_menu()
+        if self._window_open():
+            view = self.eyes.look(1)
+            if view.image is None or blocker.is_blocked(view.image):
+                return False      # pravi prozor preko ekrana: meni ostaje u `pending` dok prozor ne nestane
+            # Poziv ili poruka je samo mali telefon dole levo: meni i dalje stoji i zatvara se odmah (bez Esc).
+        for way in self._close_ways() + [None]:
+            if self._gone(texts):
+                self._late_menu()
+                if not self.pending or self.pending == list(texts):
+                    self.pending, self.left_open = [], []
+                    return True
+                texts = list(self.pending)       # klik u prazno je otvorio nov meni: i on se zatvara
+                self._texts = []
+                self._settle_menu()
+                if self._gone(texts):
+                    self.pending, self.left_open = [], []
+                    return True
+            if way is None:
+                break
+            if way == "esc" and self._window_open():
+                continue          # Esc bi odbio poziv
+            self._dismiss(way)
+            self.sleep(CLOSE_LOOK_SECONDS)
+            if way == "esc":
+                self._esc_opened_game_menu()
+            closed = not self.menu_on_screen(self.eyes.look(1), texts)
+            self._close_stats[way] = [n + d for n, d in zip(self._close_stats.get(way, [0, 0]), (closed, 1))]
+        known = {screen.normalize(text) for text in texts}
+        labels = screen.pie_labels(*(lambda v: (v.image, v.lines))(self.eyes.look(1)))
+        if labels and not any(screen.normalize(line.text) in known for line in labels):
+            # Nista ga ne zatvara, a nije nas meni: nije ni meni (neki natpis igre). Da ruke ne stoje zauvek.
+            self._note("natpis koji lici na meni, a ne zatvara se (%s) - neko vreme se ne gleda" % ", ".join(
+                line.text for line in labels[:3]))
+            for line in labels:
+                self._ignored[screen.normalize(line.text)] = self.now() + IGNORE_SECONDS
+            self.pending, self.left_open = [], []
             return True
-        by_click = self.memory.esc_opens_menu
-        self._dismiss(by_click)
-        self.sleep(CLOSE_LOOK_SECONDS)
-        view = self.eyes.look(1)
-        words = self._visible(view, GAME_MENU_WORDS)
-        if len(words) >= 2 and not by_click:
+        self.left_open = list(texts)
+        self._note("meni je ostao na ekranu (probano: %s)" % ", ".join(self._close_stats))
+        return False
+
+    def _close_ways(self) -> list[str]:
+        """Redom nacini zatvaranja. Esc u ovoj igri ume da otvori meni igre, pa je tada poslednji."""
+        clicks = sorted(("hud", "ground", "ground2"), key=lambda w: -(lambda ok, n: ok / n if n else 0.5)(*self._close_stats.get(w, [0, 0])))
+        return clicks + ["esc"] if self.memory.esc_opens_menu else ["esc"] + clicks
+
+    def _esc_opened_game_menu(self) -> None:
+        words = self._visible(self.eyes.look(1), GAME_MENU_WORDS)
+        if len(words) >= 2:
             self._note("Esc je otvorio meni igre (%s) - drugi Esc, od sada zatvaranje klikom u prazno" % ", ".join(words))
             self.hands.press("esc")
             self.memory.set_esc_opens_menu(True)
             self.sleep(CLOSE_LOOK_SECONDS)
-            view = self.eyes.look(1)
-            if self._visible(view, texts):
-                self._dismiss(True)
-                self.sleep(CLOSE_LOOK_SECONDS)
-                view = self.eyes.look(1)
-        closed = not self._visible(view, texts)
-        if not closed:
-            # Dan D: Esc nije zatvorio meni (proba 28.11.) - jos jedan klik u prazno, pa nov pogled.
-            self._dismiss(True)
-            self.sleep(CLOSE_LOOK_SECONDS)
-            closed = not self._visible(self.eyes.look(1), texts)
-        self.left_open = [] if closed else list(texts)
-        if not closed:
-            self._note("meni je ostao na ekranu")
-        return closed
 
-    def _dismiss(self, by_click: bool) -> None:
-        if by_click:
-            rect = self._rect
-            self.hands.click(*self._inside(rect.x + rect.w // 2, rect.y + rect.h // 2 + EMPTY_DY * rect.h))
-        else:
+    def _gone(self, texts) -> bool:
+        """Menija nema: dva pogleda sa razmakom (jedan moze da padne usred crtanja ili lose da procita)."""
+        for look in range(2):
+            if look:
+                self.sleep(CLOSE_LOOK_SECONDS)
+            if self.menu_on_screen(self.eyes.look(1), texts):
+                return False
+        return True
+
+    def _window_open(self) -> bool:
+        window_open = getattr(self.events, "window_open", None)
+        return window_open is not None and window_open() is not None
+
+    def _dismiss(self, way: str) -> None:
+        """'esc' ili klik van menija: 'hud' na traku sa satom (ispod nje nema sveta, pa ne otvara nov meni), 'ground' u svet.
+
+        Proba 30.11.: stari klik u prazno (sredina, +30%) je pogodio frizider i otvorio njegov meni.
+        """
+        if way == "esc":
             self.hands.press("esc")
+            return
+        rect, view = self._rect, self.eyes.look(1)
+        spots = [(int(round(rect.x + rect.w * fx)), int(round(rect.y + rect.h * fy))) for fx, fy in CLOSE_SPOTS[way]]
+        if way != "hud":          # traka sa satom je uz ivicu: uvlacenje od ivice bi je pomerilo na dugmad brzine
+            spots = [self._inside(*spot) for spot in spots]
+        boxes = []
+        for line in (screen.pie_labels(view.image, view.lines) or view.lines):
+            x, y, w, h = line.box
+            boxes.append((rect.x + x - EMPTY_MARGIN_PX, rect.y + y - EMPTY_MARGIN_PX, w + 2 * EMPTY_MARGIN_PX, h + 2 * EMPTY_MARGIN_PX))
+        free = [spot for spot in spots if not any(x <= spot[0] <= x + w and y <= spot[1] <= y + h for x, y, w, h in boxes)]
+        # Sto dalje od menija: klik ne sme ni slucajno na natpis koji citanje nije videlo.
+        cx, cy = self._click or (rect.x + rect.w // 2, rect.y + rect.h // 2)
+        self.hands.click(*(max(free or spots, key=lambda spot: math.hypot(spot[0] - cx, spot[1] - cy))))

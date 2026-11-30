@@ -585,5 +585,26 @@ check("sam u kuci: bez napomene o porciji", "cook for the household" in window_p
 check("izbor Sima u telefonu", [c.label for c in window_lead.offer(SIM_PICKER_CHAT, C_STRINGS)],
       ["David Rogers", "Mia Moon"])
 
+print("\n== poziv 'mogu li da dodjem' (proba 30.11. 18:20) ==")
+from simsbot import window_lead as wl  # noqa: E402
+
+VISIT = {"id": 46, "type": "choice", "text": "0xA623C36A", "ok_id": 10001, "cancel_id": 10002,
+         "body_text": {"key": None, "tokens": ["Liberty Lee would like to come over to hang out. Is that okay?"]},
+         "choices": []}
+OK_C, CANCEL_C = wl.Choice(1, "OK", [], 10001, None, "OK"), wl.Choice(2, "Cancel", [], 10002, None, "Cancel")
+DAY, NIGHT = {"time": ["13:54", 4]}, {"time": ["23:30", 4]}
+pick_of = lambda choice, st: wl.final_choice(VISIT, [OK_C, CANCEL_C], choice, None, [], st).label  # noqa: E731
+check("dolazak nije izlazak", (wl.is_visit(VISIT, None), wl.is_outing(VISIT, None)), (True, False))
+check("danju se prihvata", (pick_of(CANCEL_C, DAY), pick_of(OK_C, DAY)), ("OK", "OK"))
+check("nocu LUMI bira", (pick_of(CANCEL_C, NIGHT), pick_of(OK_C, NIGHT)), ("Cancel", "OK"))
+OUT = dict(VISIT, text="0x1", body_text={"key": None, "tokens": ["Want to go out tonight?"]})
+check("izlazak se i dalje odbija", wl.final_choice(OUT, [OK_C, wl.Choice(2, "No", [], 10002, None, "No")], OK_C, None, [], DAY).label, "No")
+
+print("\n== ko zove (proba 30.11. 19:13) ==")
+CALL = {"id": 50, "type": "choice", "title_text": None, "body_text": {"key": None, "tokens": ["Should I get to know Javon?"]}}
+check("bez posiljaoca: kao i do sada", "It is from" in wl._window_text(CALL, None), False)
+check("sa posiljaocem: LUMI zna ko prica",
+      "It is from Liberty Lee: they are the one talking" in wl._window_text(dict(CALL, caller="Liberty Lee"), None), True)
+
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

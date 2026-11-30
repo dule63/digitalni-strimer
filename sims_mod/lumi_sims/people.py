@@ -225,6 +225,36 @@ def people(sim_info):
     return rows
 
 
+def door_ids():
+    """{id: ime} Simova koji cekaju na nasim vratima (nisu ukucani). Dok ruke rade zove se jednom u sekundi.
+
+    Samo ko je vec na placu: Sim koji tek dolazi i 'zvoni' sa ulice nije gost (proba 30.11. 19:16: pet lazno
+    prekinutih poteza, a bot - koji gleda do SEARCH_RADIUS - nikoga nije video na vratima).
+    """
+    sim_info = game_api.active_sim_info()
+    sim = sim_info.get_sim_instance() if sim_info is not None else None
+    if sim is None:
+        return {}
+    found = {}
+    for other in _others(sim):
+        if not _try(lambda: game_api._on_active_lot(other), False):
+            continue
+        row = _try(lambda: person_row(sim, other), None)
+        if row and row["at_door"] and not row["service"]:
+            found[row["id"]] = row["name"]
+    return found
+
+
+def is_here(sim_id):
+    """Sim je u svetu i vidi se; False = otisao (posao, kuci). None kad se ne zna."""
+    sim_info = game_api.active_sim_info()
+    sim = sim_info.get_sim_instance() if sim_info is not None else None
+    if sim is None:
+        return None
+    present = {str(other.id) for other in _others(sim)} | {str(sim.id)}
+    return str(sim_id) in present
+
+
 def _mixer_category(interaction):
     affordance = getattr(interaction, "affordance", None)
     category = _try(lambda: affordance.get_pie_menu_category()) if hasattr(affordance, "get_pie_menu_category") else None

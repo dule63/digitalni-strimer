@@ -871,8 +871,8 @@ check("razgovor bez posla koji ceka: nije prinudan", (lambda b: (b.talk_ours.add
 brain = new_brain()
 brain.meal_step = "clean"
 m = moment_c([PLATE_C, CHAT_MIA], people=[MIA_INSIDE], brain=brain)
-check("gost u kuci: tanjir ceka", (m.kind, any("guest is here" in n for n in m.notes)), ("free", True))
-check("gost u kuci: popravka ceka", moment_c([FIX_STOVE_C, CHAT_MIA], people=[MIA_INSIDE]).kind, "free")
+check("gost u kuci: tanjir ceka", (m.key, any("guest is here" in n for n in m.notes)), ("host:902", True))
+check("gost u kuci: popravka ceka", moment_c([FIX_STOVE_C, CHAT_MIA], people=[MIA_INSIDE]).key, "host:902")
 brain = new_brain()
 brain.meal_step = "clean"
 check("sobarica u kuci: tanjir se radi", moment_c([PLATE_C], people=[MAID_C], brain=brain).key, "meal-clean")
@@ -883,7 +883,7 @@ check("ispracaj u 22h nije prinudan", moment_c([GOODBYE_MIA, CHAT_MIA], people=[
 check("ispracaj pred skolu", moment_c([GOODBYE_MIA, CHAT_MIA], people=[MIA_INSIDE], time=["06:30", 3],
                                       jobs=school(next_in=90, next_start="08:00", next_end="15:00")).key,
       "guest-leave:902")
-check("popodne bez ispracaja", moment_c([GOODBYE_MIA, CHAT_MIA], people=[MIA_INSIDE], time=["15:00", 3]).kind, "free")
+check("popodne bez ispracaja", moment_c([GOODBYE_MIA, CHAT_MIA], people=[MIA_INSIDE], time=["15:00", 3]).key, "host:902")
 brain = new_brain()
 first = moment_c([GOODBYE_MIA, CHAT_MIA], people=[MIA_INSIDE], time=["01:00", 3], brain=brain)
 mark_c(brain, first, people=[MIA_INSIDE], time=["01:00", 3])
@@ -1355,6 +1355,154 @@ brain._note_change(state(skills={"Logic": 2}))
 notes, panels = brain._panel_offer(free_m, state(skills={"Logic": 2}), [], [])
 check("nova vestina: skills ponudjen i posle 1 poteza", ("skills" in panels,
       "Something just changed in skills: a good moment to glance at it." in notes), (True, True))
+
+print("\n== proba 30.11.: radnje koje bi sigurno propale ==")
+INTRO = on_person("904", "4:0", "mixer social FriendlyIntroduction", "Walker Lee", "7001")
+shown_for = lambda brain=None, **f: ids(moment_c([INTRO, TV], brain=brain, **f).shown)  # noqa: E731
+check("prolaznik blizu: upoznavanje se nudi", INTRO["id"] in shown_for(people=[dict(WALKER_C, distance=6.0)]), True)
+check("prolaznik na 22 m: ne nudi se", INTRO["id"] in shown_for(people=[dict(WALKER_C, distance=22.1)]), False)
+check("neko na vratima nije predaleko", INTRO["id"] in shown_for(people=[dict(WALKER_C, distance=22.1, at_door=True)]), True)
+check("dalek prolaznik se ne pominje", events_over([dict(WALKERS[0], distance=22.1)]), [])
+brain = new_brain()
+brain.passerby_seen.add(("904", 3))
+brain.pending = {"batch": 5, "texts": ["Friendly Introduction (Walker)"], "at": 1000.0}
+brain._confirm(state(time=["15:00", 3], last_batch={"batch": 5, "results": [{"id": "904:4:0", "ok": False, "result": "x"}]}),
+               1001.0, [])
+NEAR = [dict(WALKER_C, distance=6.0)]
+check("posle promasaja pauza od sat vremena igre",
+      (INTRO["id"] in shown_for(brain, people=NEAR, time=["15:30", 3]), INTRO["id"] in shown_for(brain, people=NEAR, time=["16:05", 3])),
+      (False, True))
+brain = new_brain()
+brain._notice_dishes(state(doing=["sink washDish After Eat Counter"], time=["20:35", 3]))
+busy = moment_c([PLATE_C, TV], brain=brain, time=["20:41", 3])
+free = moment_c([PLATE_C, TV], brain=brain, time=["20:46", 3])
+check("Sim upravo opere sud: tanjir se ne nudi 10 min igre, pa opet",
+      (PLATE_C["id"] in ids(busy.shown), PLATE_C["id"] in ids(free.shown)), (False, True))
+check("panel: dovoljan je i sam naziv panela",
+      bool({"career", "panel", "first"} & lead.panel_words(state(), "career")), True)
+
+print("\n== proba 30.11. 17:31: tekst aspiracije je kljuc igre ==")
+KEYED = {"name": {"key": "0xA5683150"}, "milestone": {"key": "0x0D850ACE"}, "objectives": [{"text": {"key": "0x1A2A00D6"}}]}
+check("bez tekstova igre: prazna napomena, bez greske", lead.panel_hint(state(aspiration=KEYED), "aspiration"), "")
+check("reci panela bez kljuca igre", lead.panel_words(state(aspiration=KEYED), "aspiration"), {"aspiration"})
+
+
+class KeyStrings:
+    strings = {0xA5683150: "Master Chef", 0x0D850ACE: "Aluminum Chef"}
+
+
+check("sa tekstovima igre", lead.panel_hint(state(aspiration=KEYED), "aspiration", KeyStrings()), " (Master Chef, Aluminum Chef)")
+real_hint = lead.panel_hint
+for panel in lead.PANEL_DATA:
+    for value in (KEYED, None, [], {}):
+        try:
+            good = isinstance(real_hint(state(aspiration=value), panel), str)
+        except Exception as exc:
+            good = repr(exc)
+        if good is not True:
+            check("panel %s uz aspiraciju %r" % (panel, value), good, True)
+
+print("\n== gost je uvek pre ukucana (proba 30.11. 17:55) ==")
+CHAT_SET = [CHAT_DAVID, GOODBYE_DAVID, CHAT_MIA, GOODBYE_MIA, GREET_MIA, TV]
+GO_AWAY_MIA = on_person("902", "9", "mixer social GoAway", "Mia Moon", "7001")
+day_c = dict(time=["15:00", 3], needs={"social": 80})
+m = moment_c(CHAT_SET, people=[DAVID_C, MIA_AT_DOOR], **day_c)
+check("na vratima: samo doček, odmah", (m.key, m.must, m.interrupt, ids(m.shown)), ("door:902:3", True, True, [GREET_MIA["id"]]))
+check("danju se gost ne tera", GO_AWAY_MIA["id"] in ids(moment_c(CHAT_SET + [GO_AWAY_MIA], people=[MIA_AT_DOOR], **day_c).shown), False)
+m = moment_c(CHAT_SET, people=[DAVID_C, MIA_INSIDE], **day_c)
+check("gost u kuci, niko ne prica: LUMI prilazi gostu", (m.key, m.must, ids(m.shown)), ("host:902", True, [CHAT_MIA["id"]]))
+brain = new_brain()
+brain.host_at["902"] = moment_c.__globals__["lead"].game_minutes(state(time=["14:50", 3]))
+m = moment_c(CHAT_SET, people=[DAVID_C, MIA_INSIDE], brain=brain, **day_c)
+check("posle toga slobodan potez, ali bez price sa Davidom", (m.kind, CHAT_DAVID["id"] in ids(m.shown), CHAT_MIA["id"] in ids(m.shown)),
+      ("free", False, True))
+check("bez gosta David se nudi kao i do sada", CHAT_DAVID["id"] in ids(moment_c(CHAT_SET, people=[DAVID_C], **day_c).shown), True)
+check("ukucanin u nevolji sme i uz gosta", CHAT_DAVID["id"] in ids(moment_c(CHAT_SET, people=[dict(DAVID_C, trouble=["fire"]), MIA_INSIDE],
+                                                                               brain=brain, **day_c).shown), True)
+brain = new_brain()
+free_moment = moment_c(CHAT_SET, people=[DAVID_C], brain=brain, **day_c)
+rings = state(people=[MIA_AT_DOOR], time=["15:00", 3])
+check("zazvonila je dok je LUMI birala: izbor se baca", brain._guest_came(free_moment, rings), True)
+check("potez je vec o njoj: ne baca se", brain._guest_came(moment_c(CHAT_SET, people=[MIA_AT_DOOR], **day_c), rings), False)
+brain.door_asked["door:902:3"] = 900
+check("vec je docekana: ne baca se", brain._guest_came(free_moment, rings), False)
+for result, visitor, waits in (("neko je na vratima", [], False), ("Sim je otisao", [], False), ("x", [MIA_AT_DOOR], False), ("x", [], True)):
+    brain = new_brain()
+    brain.pending = {"batch": 7, "texts": ["Apologize (David)"], "at": 1000.0}
+    brain._confirm(state(people=visitor, last_batch={"batch": 7, "results": [{"id": "901:1:0", "ok": False, "result": result}]}), 1001.0, [])
+    check("posle '%s'%s: pauza %s" % (result, " i gosta na vratima" if visitor else "", waits), brain.quiet_until > 1001.0, waits)
+
+print("\n== zabava dok je gost u kuci (proba 30.11. 21:30: 51 -> 41 i 20 -> 14) ==")
+
+
+def host_turn(fun, spoke_at="14:30", came_at="14:00", shown=CHAT_SET, social=80, **f):
+    """Potez u 15:00, gost u kuci od came_at; spoke_at = poslednji prinudni potez za njega (None = jos nijedan)."""
+    brain = new_brain()
+    brain.guest_since["902"] = lead.game_minutes(state(time=[came_at, 3]))
+    if spoke_at:
+        brain.host_at["902"] = lead.game_minutes(state(time=[spoke_at, 3]))
+    return moment_c(shown, people=[DAVID_C, MIA_INSIDE], brain=brain, time=["15:00", 3],
+                    needs={"social": social, "fun": fun}, **f)
+
+
+both = sorted([CHAT_MIA["id"], TV["id"]])
+m = host_turn(16)
+check("zabava 16: razgovor sa gostom i zabava", (m.key, m.must, sorted(ids(m.shown))), ("host:902", True, both))
+check("kaze joj da razgovor ne dize zabavu", any("Talking does not fix Fun" in n for n in m.notes), True)
+check("zabava 24: isto", sorted(ids(host_turn(24).shown)), both)
+check("zabava 25: samo razgovor, kao do sada", ids(host_turn(25).shown), [CHAT_MIA["id"]])
+check("gost tek usao: prvo razgovor, i sa zabavom 5", ids(host_turn(5, spoke_at=None).shown), [CHAT_MIA["id"]])
+check("razgovor iz prosle posete se ne racuna", ids(host_turn(5, spoke_at="13:00").shown), [CHAT_MIA["id"]])
+check("David se ne nudi ni tada", CHAT_DAVID["id"] in ids(host_turn(5).shown), False)
+check("nema zabave na spisku: razgovor", ids(host_turn(5, shown=[CHAT_MIA]).shown), [CHAT_MIA["id"]])
+m = host_turn(5, shown=[TV])
+check("sa gostom nema razgovora: nije potez domacina", getattr(m, "key", None) == "host:902", False)
+watch = dict(doing=["tv WatchCooking Foodie", "seating Sit"])
+host_key = lambda m: getattr(m, "key", None) == "host:902"  # noqa: E731
+check("zabava koju je izabrala se ne prekida", host_key(host_turn(16, **watch)), False)
+check("a sa zabavom 35 se vraca gostu", host_key(host_turn(35, **watch)), True)
+check("TV koji je Sim sam upalio: gost ide", host_key(host_turn(16, auto=["tv WatchCooking Foodie"], **watch)), True)
+check("gost tek usao: TV ne ceka", host_key(host_turn(16, spoke_at=None, **watch)), True)
+m = moment_c(CHAT_SET, people=[DAVID_C, MIA_AT_DOOR], time=["15:00", 3], needs={"social": 80, "fun": 3})
+check("vrata i dalje prva, samo docek", (m.key, ids(m.shown)), ("door:902:3", [GREET_MIA["id"]]))
+
+print("\n== brzina na vratima i gost koji ostaje (proba 30.11. 18:28) ==")
+guest_must = lead.guest_must_leave
+speed_of = lambda **f: new_brain().speed(state(**dict({"doing": ["tv Watch"]}, **f)))  # noqa: E731
+check("neko zvoni dok gleda TV: brzina 1", speed_of(people=[MIA_AT_DOOR]), "NORMAL")
+check("niko ne zvoni: kao i do sada", speed_of(people=[]) != "NORMAL", True)
+check("spava: ne usporava", speed_of(people=[MIA_AT_DOOR], doing=["bed sleep"]), "SPEED3")
+STAY = [CHAT_MIA, GOODBYE_MIA, TV]
+
+
+def stay(minutes, clock, day=3, **f):
+    brain = new_brain()
+    now_at = moment_c.__globals__["lead"].game_minutes(state(time=[clock, day]))
+    brain.guest_since["902"] = now_at - minutes
+    m = moment_c(STAY, people=[dict(MIA_INSIDE, with_us=True)], brain=brain, time=[clock, day],
+                 talk={"with": ["902"], "incoming": []}, **f)
+    return GOODBYE_MIA["id"] in ids(m.shown)
+
+
+check("posle 10 min u 22:50: bez oprostaja", stay(10, "22:50"), False)
+check("posle 100 min u 22:50: LUMI sme da se oprosti", stay(100, "22:50"), True)
+check("posle 10 min u 01:00: sme", stay(10, "01:00"), True)
+check("Ervin je umoran: sme i odmah", stay(10, "16:00", needs={"energy": 5}) or guest_must(state(time=["16:00", 3], needs={"energy": 5})), True)
+
+print("\n== zabava (proba 30.11. 19:22) ==")
+JOG = {"id": "900:7", "action": "terrain-jog", "object": "Ervin Rogers", "distance": 0.0, "target": "self"}
+check("zabava 27: dzogiranje se ne nudi", JOG["id"] in ids(moment_c([JOG, TV], needs={"fun": 27}).shown), False)
+check("zabava 70: nudi se", JOG["id"] in ids(moment_c([JOG, TV], needs={"fun": 70}).shown), True)
+DIRTY_WC = {"id": "103:8", "action": "toilet Clean", "object": "toiletC 02", "distance": 3.0}
+watching = dict(doing=["tv WatchCooking Foodie", "seating Sit"])
+key_of = lambda m: m.key if m else None  # noqa: E731
+check("slobodan, zabava 9: ciscenje ide prvo (redosled kucnih poslova je isti)",
+      key_of(moment_c([DIRTY_WC, TV], needs={"fun": 9})), "cleaning")
+check("gleda TV, zabava 9: ciscenje ceka", key_of(moment_c([DIRTY_WC, TV], needs={"fun": 9}, **watching)) == "cleaning", False)
+check("gleda TV, zabava 40: ciscenje ide", key_of(moment_c([DIRTY_WC, TV], needs={"fun": 40}, **watching)), "cleaning")
+check("TV je sam upalio: ciscenje ide", key_of(moment_c([DIRTY_WC, TV], needs={"fun": 9}, auto=["tv WatchCooking Foodie"], **watching)), "cleaning")
+check("gleda TV, zabava 9, a nesto je pokvareno: popravka ide",
+      key_of(moment_c([FIX_STOVE_C, DIRTY_WC, TV], needs={"fun": 9}, **watching)), "repair")
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)
