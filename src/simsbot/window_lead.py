@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from prompts import render
 from simsbot.hands.jobs import MOVE_LEAD_SECONDS, HandsJob
 from simsbot.hands.windows import Target, Task, Typing
+from simsbot import social
 from simsbot.lead import LumiLead
 from simsbot.lumi import tidy_say
 from simsbot.strings import GameStrings, loc_text
@@ -105,14 +106,95 @@ def rows_for_hands(window: dict, strings: GameStrings | None) -> list[str]:
     return names
 
 
-def fallback(window: dict, choices: list[Choice]) -> Choice | None:
-    """Sta bira pravilo kad LUMI ne odgovori: prvi red; za dugmice Cancel ako ga ima, inace prvo. None = ni jedne stavke."""
+# Korak C: poziv za izlazak ili zurku van kuce se odbija (van obima strima).
+OUTING_WORDS = ("go out", "hang out", "meet up", "meet at", "party at", "date", "join them", "come over to")
+DECLINE_WORDS = ("no", "decline", "not now", "later", "sorry", "can't", "cannot")
+VISIT_TEXT_KEY = "0xA623C36A"   # "{Sim} would like to come over to hang out. Is that okay?"
+VISIT_WORDS = ("would like to come over",)
+VISIT_NOTE = "They want to visit your house. You are a good host and guests come first: say yes."
+OUTING_NOTE = "Going out is not possible on this stream: say no politely."
+GROUP_SERVING_WORDS = ("group", "family", "large", "grand")
+SERVING_WORDS = ("serving",) + GROUP_SERVING_WORDS
+
+
+def _window_words(window: dict, strings: GameStrings | None) -> str:
+    parts = [loc_text(window.get("title_text"), strings), loc_text(window.get("body_text"), strings),
+             str(window.get("source") or "")]
+    return " ".join(p for p in parts if p).lower()
+
+
+def is_visit(window: dict, strings: GameStrings | None) -> bool:
+    """Neko pita da dodje kod nas. Proba 30.11. 18:20: 'come over to hang out' je citano kao izlazak i odbijano."""
+    text = _window_words(window, strings)
+    return window.get("text") == VISIT_TEXT_KEY or any(word in text for word in VISIT_WORDS)
+
+
+def accept_choice(window: dict, choices: list[Choice]) -> Choice | None:
+    return next((c for c in choices if c.response == window.get("ok_id")), None)
+
+
+def is_outing(window: dict, strings: GameStrings | None) -> bool:
+    """Prozor poziva Sima van kuce (izlazak, zurka, sastanak na drugom placu)."""
+    if is_visit(window, strings):
+        return False
+    text = _window_words(window, strings)
+    return any(word in text for word in OUTING_WORDS)
+
+
+def decline_choice(choices: list[Choice]) -> Choice | None:
+    for choice in choices:
+        label = choice.label.strip().lower()
+        if any(label == w or label.startswith(w + " ") or label.startswith(w + ",") or (" " + w) in " " + label
+               for w in DECLINE_WORDS):
+            return choice
+    return None
+
+
+def _group_serving(choices: list[Choice]) -> Choice | None:
+    return next((c for c in choices if any(w in c.label.lower() for w in GROUP_SERVING_WORDS)), None)
+
+
+def _has_servings(choices: list[Choice]) -> bool:
+    return any(any(w in c.label.lower() for w in SERVING_WORDS) for c in choices)
+
+
+def _housemates(household) -> list[str]:
+    return [str(name) for name in household or []]
+
+
+def fallback(window: dict, choices: list[Choice], household=None) -> Choice | None:
+    """Sta bira pravilo kad LUMI ne odgovori: prvi red; za dugmice Cancel ako ga ima, inace prvo. None = ni jedne stavke.
+
+    Korak C: kad u kuci zivi vise Simova, a prozor nudi porciju za vise, pravilo bira tu porciju.
+    """
     if not choices:
         return None
     if window.get("type") != "picker":
         cancel = window.get("cancel_id")
         return next((c for c in choices if cancel is not None and c.response == cancel), choices[0])
+    if len(_housemates(household)) >= 2:
+        group = _group_serving(choices)
+        if group is not None:
+            return group
     return choices[0]
+
+
+def final_choice(window: dict, choices: list[Choice], choice: Choice, strings: GameStrings | None,
+                 messages: list[str], state: dict | None = None) -> Choice:
+    """LUMI-in (ili pravilom izabran) izbor, osim kad bi Sim prihvatio izlazak van kuce: tada odbijanje."""
+    if is_visit(window, strings) and state is not None and not social.is_quiet_time(state):
+        accept = accept_choice(window, choices)
+        if accept is not None and accept is not choice:
+            messages.append("  (gost je dobrodosao: %s umesto %s)" % (accept.label, choice.label))
+            return accept
+        return choice
+    if not is_outing(window, strings):
+        return choice
+    decline = decline_choice(choices)
+    if decline is None or decline is choice:
+        return choice
+    messages.append("  (izlazak odbijen (van obima): %s umesto %s)" % (decline.label, choice.label))
+    return decline
 
 
 def clean_text(text: str) -> str:
@@ -141,6 +223,10 @@ def _window_text(window: dict, strings: GameStrings | None) -> str:
         if body[-1] not in ".!?":
             body += "."
         text += ' It says: "%s"' % body
+    caller = window.get("caller")
+    if caller:
+        text += (" It is from %s: they are the one talking to your Sim. Any other name in it is somebody they "
+                 "talk about." % caller)
     if window.get("type") == "text":
         text += " It has a text field."
     return text
@@ -157,8 +243,16 @@ def build_window_prompt(state: dict, window: dict, choices: list[Choice], string
         ask = "Pick a button, and write what to type in the field: a short name, at most 3 words."
     else:
         ask = "Pick one button by its number."
-    return render("sims_window", sim=_sim_text(state), window=_window_text(window, strings),
-                  options="\n".join(options), ask=ask)
+    text = _window_text(window, strings)
+    if is_outing(window, strings):
+        text += " " + OUTING_NOTE
+    elif is_visit(window, strings) and not social.is_quiet_time(state):
+        text += " " + VISIT_NOTE
+    others = [name.split()[0] for name in _housemates(state.get("household"))
+              if name != state.get("name")]
+    if others and kind == "picker" and _has_servings(choices) and _group_serving(choices) is not None:
+        text += " Cook for the household (a group serving) if it is offered, so %s eats too." % ", ".join(others)
+    return render("sims_window", sim=_sim_text(state), window=text, options="\n".join(options), ask=ask)
 
 
 # ---------------------------------------------------------------- tok jednog prozora
@@ -265,9 +359,10 @@ class WindowLead:
             any(len(c.clicks) > 1 for c in choices) or len(choices) > SHORT_LIST_ROWS)
         cur = _Open(window["id"], window, choices, opened, LONG_OPEN_SECONDS if long else SHORT_OPEN_SECONDS, None)
         self._cur = cur
-        messages.append('PROZOR %s (%s, %s): "%s" - %d izbora' % (
+        messages.append('PROZOR %s (%s, %s): "%s"%s - %d izbora' % (
             window.get("id"), window.get("type"), window.get("kind"),
-            loc_text(window.get("title_text"), strings) or "", len(choices)))
+            loc_text(window.get("title_text"), strings) or "",
+            ", zove %s" % window["caller"] if window.get("caller") else "", len(choices)))
         if not choices:
             cur.decided, cur.decided_at, cur.immediate = True, now, True
             messages.append("  -> nema sta da se bira - mod predaje cancel")
@@ -324,19 +419,20 @@ class WindowLead:
         if choice is None:
             note = "LUMI je izabrala nepostojeci broj"
             messages.append(note)
-            choice = fallback(cur.window, cur.choices)
+            choice = fallback(cur.window, cur.choices, state.get("household"))
         messages.append('LUMI: "%s"' % say if say else "LUMI: (cuti)")
         self._decide(cur, state, now, messages, result, choice, say, pick.text, note)
 
     def _by_rule(self, cur: _Open, state: dict, now: float, messages: list[str], reason: str,
                  result: dict | None = None) -> None:
-        choice = fallback(cur.window, cur.choices)
+        choice = fallback(cur.window, cur.choices, state.get("household"))
         messages.append("%s - prozor bira pravilo: %s" % (reason, choice.label))
         self._decide(cur, state, now, messages, result or {}, choice, "", "", reason)
 
     def _decide(self, cur: _Open, state: dict, now: float, messages: list[str], result: dict, choice: Choice,
                 say: str, text_raw: str, note: str | None) -> None:
         window = cur.window
+        choice = final_choice(window, cur.choices, choice, self.lead.player.strings, messages, state)
         inputs = window.get("inputs") or []
         typed = None
         # Tekst se kuca samo kad se potvrdjuje: uz Cancel nema sta da se pise.
@@ -357,6 +453,17 @@ class WindowLead:
         if typed is not None:
             did += ' and typed "%s"' % typed
         self.lead.note_window(state, say, did)
+
+    def _close_stale(self, cur: _Open) -> None:
+        """Proba 29.11.: posle odgovora moda prozor je ostao na ekranu (igra na pauzi) - ruke ga zatvaraju Esc-om."""
+        title = loc_text(cur.window.get("title_text"), self.lead.player.strings)
+        start = getattr(self.hands, "start_close_stale", None)
+        if not title or start is None:
+            return
+        try:
+            start(title)
+        except Exception:
+            log.exception("Provera prozora posle moda nije pokrenuta.")
 
     # ------------------------------------------------------------ kad mod preuzima
     def _hand_over(self, cur: _Open, now: float) -> bool:
@@ -397,6 +504,7 @@ class WindowLead:
         elif by == "mod":
             messages.append("  -> mod predao LUMI-in izbor" + (" (%s)" % why if why else ""))
             self.by_mod += 1
+            self._close_stale(cur)
         elif by == "player":
             messages.append("  -> ruke: igra primila LUMI-in izbor")
             self.by_hands += 1

@@ -308,6 +308,15 @@ dialog.show_dialog()
 T._window["opened"] -= ticker.WINDOW_BOT_MAX_SECONDS + 1
 T._scan_tick()
 check("bez plana po pravilu", (len(answers), T._window), (1, None))
+answers, dialog = school_dialog()
+dialog.show_dialog()
+T._held = "lumi"   # prekidac korisnika: bot drzi igru
+T._window["opened"] -= ticker.WINDOW_BOT_MAX_SECONDS + 1
+T._scan_tick()
+check("za vreme pauze prozor ceka (rok stoji)", (answers, T._window is not None), ([], True))
+T._held = None
+T._scan_tick()
+check("posle pauze rok opet vazi", (len(answers), T._window), (1, None))
 open_test("picker")
 picker = fg.SHOWN_DIALOGS[0]
 T._window["opened"] -= ticker.WINDOW_BOT_MAX_SECONDS + 1

@@ -40,6 +40,8 @@ RESULT_MAX_AGE_SECONDS = 20.0
 WINDOW_RESULT_MAX_AGE_SECONDS = 10.0
 # Posle greske mreze/servera (429, 5xx) pauza pre novog pitanja.
 ERROR_BACKOFF_SECONDS = 30.0
+# Prvo odbijanje (refusal) u nizu: brzo novo pitanje, bez chata i dogadjaja (lead.LumiLead); drugo: ERROR_BACKOFF.
+REFUSAL_RETRY_SECONDS = 2.0
 # Posle greske koja se ne popravlja sama (los kljuc, nema kredita) proba se redje -
 # kredit moze da se dopuni i dok bot radi.
 FATAL_BACKOFF_SECONDS = 60.0
@@ -66,31 +68,52 @@ def tokens_cost(model: str, tokens_in: int, tokens_out: int, cache_read: int = 0
             + cache_write * price_in * CACHE_WRITE_FACTOR) / 1_000_000
 
 
+# Jedan LUMI-in potez: izgovori se pre radnje, ali se pise posle izbora.
+# Polja idu redom kojim ih model pise: razlog (za nju, ne izgovara se), brojevi, prepisana imena, pa
+# recenica o njima. Proba 24.11: recenica je bila prva ("Bathroom now"), a brojevi posle nje su pogodili
+# tus i knjigu. Proba 26.11: brojevi su bili prvi, bez razmisljanja - u 23:33 sa energijom 33 dva TV programa.
+# Docstring klase ide MODELU kao opis seme: samo kratko uputstvo na engleskom. Proba 27.11: ove beleske su bile
+# docstring i Haiku 5.5 je zbog njih odbijao svaki potez (refusal).
 class LumiTurn(BaseModel):
-    """Jedan LUMI-in potez: prvo kaze, pa uradi."""
+    """One turn in The Sims 4: a private reason, the chosen steps, their names, and the line LUMI says."""
 
-    say: str = Field(description=(
-        "What LUMI says out loud right before it happens. One short line, at most 12 words, "
-        "about the first step. Empty string when it is not worth a comment."))
+    why: str = Field(description=(
+        "One short private sentence, not spoken: what matters most for your Sim right now and what you will do. "
+        "Look at the needs, the time and the notes."))
     steps: list[int] = Field(description=(
         "Numbers of the actions to do next, in order - like queuing clicks. One to three numbers. "
         "Empty list = leave the Sim doing what they are doing."))
+    names: list[str] = Field(description=(
+        "The same steps again, each copied word for word from the list, in the same order. "
+        "Empty list when there are no steps."))
+    say: str = Field(description=(
+        "What LUMI says out loud right before it happens. One short line, at most 16 words, "
+        "connected to the first step: a joke or an opinion about it, not the reason for it. Do not reuse phrases from your recent lines. "
+        "Empty string when it is not worth a comment."))
+    look: str = Field(default="", description=(
+        "Name of one game panel to glance at before acting - only one listed under 'Keep in mind' this turn. "
+        "Empty string almost always."))
 
 
+# LUMI-in izbor u prozoru igre: recenica o ponudjenom i broj stavke (docstring ide modelu, kao gore).
 class LumiPick(BaseModel):
-    """LUMI-in izbor u prozoru igre: recenica o ponudjenom i broj stavke."""
+    """A choice in a game window: the line LUMI says and the number of the option."""
 
     say: str = Field(description=(
-        "What LUMI says out loud about what the window offers. One short line, at most 12 words. "
+        "What LUMI says out loud about what the window offers. One short joke or opinion, at most 16 words. "
         "Empty string when it is not worth a comment."))
     choice: int = Field(description="Number of the option to pick.")
     text: str = Field(description=(
         "Only when the window has a text field: what to type, at most 3 words. Otherwise empty string."))
 
 
-SAY_MAX_WORDS = 15
+SAY_MAX_WORDS = 18
 # Haiku voli da pocne ovako bez obzira na uputstvo; na strimu to zvuci kao postapalica.
 _FILLER_OPENERS = ("right", "alright", "all right", "okay", "ok", "so", "well")
+
+
+# "Fun is 26 and food is 32" (proba nove persone 1.12.): recenica koja cita brojku potrebe se ne izgovara.
+_STAT = re.compile(r"\b(hunger|food|bladder|energy|fun|social|hygiene)(?:'s| is| at)+ (?:at )?\d", re.I)
 
 
 def tidy_say(text: str) -> str:
@@ -99,7 +122,8 @@ def tidy_say(text: str) -> str:
     Predugacka se skracuje na cele recenice (nikad usred recenice), a ako je i
     prva predugacka, ostaje cela - bolje duza nego odsecena.
     """
-    text = " ".join((text or "").split())
+    # Zagrade se ne izgovaraju (proba 27.11: "...for everyone.}" - glas bi ih procitao ili zastao).
+    text = " ".join(re.sub(r"[{}\[\]]", "", text or "").split())
     lowered = text.lower()
     for opener in _FILLER_OPENERS:
         for mark in (", ", ". ", "! "):
@@ -107,6 +131,8 @@ def tidy_say(text: str) -> str:
                 text = text[len(opener) + len(mark):]
                 text = text[:1].upper() + text[1:]
                 lowered = text.lower()
+    if _STAT.search(text):
+        text = " ".join(part for part in re.split(r"(?<=[.!?])\s+", text) if not _STAT.search(part))
     if len(text.split()) <= SAY_MAX_WORDS:
         return text
     kept: list[str] = []
@@ -143,6 +169,7 @@ class LumiPlayer:
         self._window_asked_at = float("-inf")
         self._not_before = float("-inf")
         self._recent_calls: deque[float] = deque()
+        self.refusals = 0   # odbijanja zaredom; dok nije 0, pitanje za potez ide bez chata i dogadjaja
 
     @property
     def available(self) -> bool:
@@ -156,6 +183,10 @@ class LumiPlayer:
     def cost(self) -> float:
         return tokens_cost(self.model, self.input_tokens, self.output_tokens,
                            self.cache_read_tokens, self.cache_write_tokens)
+
+    def hurry(self) -> None:
+        """Sledece pitanje ne ceka razmak izmedju poteza (neko zvoni)."""
+        self._asked_at = float("-inf")
 
     def can_ask(self, now: float) -> bool:
         if self.client is None or self._future is not None or now < self._not_before:
@@ -239,9 +270,16 @@ class LumiPlayer:
                             f"tokena (kes: {self.cache_read_tokens} procitano, {self.cache_write_tokens} upisano), "
                             f"~${self.cost():.2f}")
         if result["stop_reason"] == "refusal":
-            self._not_before = now + ERROR_BACKOFF_SECONDS
-            messages.append(f"LUMI je odbila ovaj potez (refusal) - nova proba za {ERROR_BACKOFF_SECONDS:.0f} s.")
-            return {"failed": "odbijeno"}
+            self.refusals += 1
+            if self.refusals == 1:
+                self._not_before = now + REFUSAL_RETRY_SECONDS
+                messages.append(f"LUMI je odbila ovaj potez (refusal) - pitam ponovo za {REFUSAL_RETRY_SECONDS:.0f} s, "
+                                "bez chata i dogadjaja.")
+            else:
+                self._not_before = now + ERROR_BACKOFF_SECONDS
+                messages.append(f"LUMI je odbila ovaj potez (refusal) - nova proba za {ERROR_BACKOFF_SECONDS:.0f} s.")
+            return {"failed": "odbijeno", "refused": True}
+        self.refusals = 0
         if result["turn"] is None:
             messages.append(f"LUMI-in odgovor nije razumljiv (stop: {result['stop_reason']}) - pitam ponovo.")
             return {"failed": "nerazumljiv odgovor"}
@@ -291,7 +329,10 @@ class LumiPlayer:
             "game_time": result.get("game_time"),
             "kind": kind,
             "say": say,
+            "why": getattr(turn, "why", None) if turn else None,
             "steps": (list(turn.steps) if hasattr(turn, "steps") else [turn.choice]) if turn else None,
+            "names": list(getattr(turn, "names", None) or []) if turn else None,
+            "look": getattr(turn, "look", None) or None if turn else None,
             "did": did,
             "note": note,
             "tokens": result.get("usage"),

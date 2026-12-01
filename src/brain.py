@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,46 @@ log = logging.getLogger(__name__)
 
 MODEL = "claude-haiku-5-5"
 MAX_TOKENS = 150  # namerno malo: odgovori se izgovaraju naglas, kratki su
+# Ovim odgovorom LUMI preskace poruku koja joj se ne svidja (chat_reply.v2): nista se ne izgovara.
+SKIP_WORD = "SKIP"
+NO_GAME = "You are not playing a game right now."
+_SKIP_RE = re.compile(r"\W*(skip)\b(.*)", re.I | re.S)
+
+
+def is_skip(text: str) -> bool:
+    """Da li je odgovor preskakanje (nista se ne izgovara).
+
+    Odgovor pocinje recju SKIP (posle znakova kao ** ` " ( ), pa: velikim slovima i bilo sta iza
+    ('SKIP boring', 'SKIP\\n\\nThis repeats.'), ili bilo kako napisano bez reci iza ('skip.', 'Skip!')
+    ili sa razlogom posle crte, dvotacke, zareza, tacke-zareza ili zagrade ('skip - boring').
+    'Skip school? Never.' i 'Skipping rope...' su obicne recenice.
+    """
+    match = _SKIP_RE.match(text or "")
+    if match is None:
+        return False
+    word, rest = match.group(1), match.group(2).strip()
+    if word.isupper():
+        return True
+    return not re.search(r"\w", rest) or rest[:1] in ("-", ",", ":", ";", "(", "–", "—")
+
+
+IDLE_MAX_WORDS = 60   # sala u tisini: poenta je na kraju, pa granica samo hvata zaista predugo (trazi se do 35)
+REPLY_MAX_WORDS = 22   # (proba 27.11.: odgovori od 25-45 reci drze chat u redu i zvuce kao AI)
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+def shorten_reply(text: str, max_words: int = REPLY_MAX_WORDS) -> str:
+    """Zadrzava cele recenice dok ne predje max_words; prva recenica uvek ostaje (nikad se ne sece usred)."""
+    sentences = [part for part in _SENTENCE_END.split(text.strip()) if part]
+    if not sentences:
+        return text
+    kept, words = [sentences[0]], len(sentences[0].split())
+    for sentence in sentences[1:]:
+        words += len(sentence.split())
+        if words > max_words:
+            break
+        kept.append(sentence)
+    return " ".join(kept)
 
 
 class Brain:
@@ -41,28 +82,39 @@ class Brain:
             lines.append(f"{msg.user}: {msg.text}")
         return "\n".join(lines)
 
-    def _build_prompt(self, target_user: str, target_text: str, context) -> str:
-        return render("chat_reply", history=self._history(context), user=target_user, text=target_text)
+    def _build_prompt(self, target_user: str, target_text: str, context, game: str = "") -> str:
+        on_screen = f"On screen right now: {game}" if game else NO_GAME
+        return render("chat_reply", game=on_screen, history=self._history(context), user=target_user, text=target_text)
 
-    def _build_idle_prompt(self, move: str, context, quiet_seconds: float) -> str:
-        return render("chat_idle", history=self._history(context), seconds=int(quiet_seconds), move=move)
+    def _build_idle_prompt(self, move: str, context, quiet_seconds: float, game: str = "", earlier=(),
+                           worn=()) -> str:
+        on_screen = f"On screen right now: {game}" if game else NO_GAME
+        bits = "\n".join(f"- {line}" for line in earlier) or "- nothing yet"
+        tired = ", ".join(worn) or "none"
+        return render("chat_idle", game=on_screen, history=self._history(context), earlier=bits, worn=tired,
+                      seconds=int(quiet_seconds), move=move)
 
     def _build_event_prompt(self, description: str, context) -> str:
         return render("chat_event", history=self._history(context), description=description)
 
-    async def respond(self, target_user: str, target_text: str, context) -> str | None:
-        """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti."""
-        return await self._complete("reply", self._build_prompt(target_user, target_text, context))
+    async def respond(self, target_user: str, target_text: str, context, game: str = "") -> str | None:
+        """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti (i kad LUMI kaze SKIP).
 
-    async def idle(self, move: str, context, quiet_seconds: float) -> str | None:
-        """LUMI sama zapocinje nesto dok chat cuti."""
-        return await self._complete("idle", self._build_idle_prompt(move, context, quiet_seconds))
+        game: kratak opis onoga sto je sad na ekranu (simsbot/notes.py), prazno kad LUMI ne igra.
+        """
+        return await self._complete("reply", self._build_prompt(target_user, target_text, context, game))
+
+    async def idle(self, move: str, context, quiet_seconds: float, game: str = "", earlier=(),
+                   worn=()) -> str | None:
+        """LUMI sama prica dok chat cuti; game je opis ekrana, earlier su njene ranije sale (da se na njih vraca)."""
+        prompt = self._build_idle_prompt(move, context, quiet_seconds, game, earlier, worn)
+        return await self._complete("idle", prompt, IDLE_MAX_WORDS)
 
     async def react(self, description: str, context) -> str | None:
         """Reakcija na follow, sub ili raid."""
         return await self._complete("event", self._build_event_prompt(description, context))
 
-    async def _complete(self, kind: str, prompt: str) -> str | None:
+    async def _complete(self, kind: str, prompt: str, max_words: int = REPLY_MAX_WORDS) -> str | None:
         started = time.perf_counter()
         try:
             response = await self.client.messages.create(
@@ -99,7 +151,17 @@ class Brain:
             return None
 
         text = "".join(b.text for b in response.content if b.type == "text")
+        if is_skip(text):
+            self._log_call(kind + "-skip", response.usage, ms, 0)
+            return None
         text = safety.clean_for_speech(text)
+        if kind == "idle" and response.stop_reason == "max_tokens":
+            # Odsecena na pola: poslednja, nedovrsena recenica se ne izgovara.
+            text = " ".join(_SENTENCE_END.split(text.strip())[:-1])
+            if not text:
+                self._log_call(kind, response.usage, ms, 0)
+                return None
+        text = shorten_reply(text, max_words)
         self._log_call(kind, response.usage, ms, len(text))
 
         allowed, reason = safety.allow_outgoing(text)

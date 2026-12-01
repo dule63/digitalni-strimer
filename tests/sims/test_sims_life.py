@@ -224,6 +224,46 @@ T.bridge._reply = {"ok": True}
 scan.fire()
 check("i opet nastavlja", fg.GAME["speed"], "NORMAL")
 
+print("\n== pauza tasterom dok LUMI ne odgovara (dan D) ==")
+T._held, T._hold_ignored = None, False
+fg.GAME["speed"] = "SPEED2"
+T._handle_reply({"ok": True, "keys": True, "hold": HOLD})
+check("keys+hold dok igra tece: mod NE pauzira", (fg.GAME["speed"], T._held), ("SPEED2", None))
+fg.GAME["speed"] = "PAUSED"            # bot je pritisnuo P
+shown_before = len(fg.SHOWN_DIALOGS)
+T._handle_reply({"ok": True, "keys": True, "hold": HOLD})
+check("keys+hold, igra pauzirana: mod drzi (held=lumi), obavestenje",
+      (T._held, len(fg.SHOWN_DIALOGS) - shown_before), ("lumi", 1))
+check("stanje nosi held", T._attach({}).get("held"), "lumi")
+T.bridge._reply = {"ok": True, "keys": True}
+scan.fire()
+check("LUMI se vratila (keys, bez hold): mod ne pusta igru sam", (fg.GAME["speed"], T._held), ("PAUSED", "lumi"))
+fg.GAME["speed"] = "SPEED2"            # bot je pritisnuo 2
+scan.fire()
+check("bot pritisnuo 2: held nestaje, hold_ignored ostaje False", (T._held, T._hold_ignored), (None, False))
+fg.GAME["speed"] = "PAUSED"
+T._handle_reply({"ok": True, "keys": True, "hold": HOLD})
+fg.GAME["speed"] = "NORMAL"            # igrac je sam pustio igru
+scan.fire()
+check("igrac pustio dok hold traje: hold_ignored", (T._held, T._hold_ignored), (None, True))
+T._handle_reply({"ok": True, "keys": True})
+fg.GAME["speed"] = "PAUSED"
+T._handle_reply({"ok": True, "unpause": "SPEED2"})
+check("unpause SPEED2 na pauziranu igru: SPEED2", fg.GAME["speed"], "SPEED2")
+T._handle_reply({"ok": True, "unpause": "SPEED3"})
+check("unpause na igru koja tece: ne dira", fg.GAME["speed"], "SPEED2")
+T._held, T._hold_ignored = None, False
+fg.GAME["speed"] = "PAUSED"            # bot je pritisnuo P, mod jos ne zna (kuca dok igra stoji)
+T.bridge._reply = {"ok": True, "keys": True, "hold": HOLD}
+scan.fire()
+check("kucanje: odgovor sa keys+hold -> mod drzi (held=lumi)", T._held, "lumi")
+T.bridge._reply = {"ok": True, "keys": True}
+scan.fire()
+fg.GAME["speed"] = "SPEED2"
+scan.fire()
+check("posle kucanja: bot pustio tasterom, held nestaje", (T._held, T._hold_ignored), (None, False))
+fg.GAME["speed"] = "NORMAL"
+
 log_text = open(os.path.join(root, "The Sims 4", "mod_logs", "lumi_sims.log"), encoding="utf-8").read()
 check("u logu: pauza", "Sims bot je nestao - igra je PAUZIRANA" in log_text, True)
 check("u logu: povratak", "Sims bot se vratio - igra se nastavlja" in log_text, True)

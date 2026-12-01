@@ -25,10 +25,11 @@ from simsbot.hands import jobs as jobs_module  # noqa: E402
 from simsbot.hands import pie  # noqa: E402
 from simsbot.hands.input import KEYS, Hands  # noqa: E402
 from simsbot.hands.jobs import ClickJob, ModEvents, run_click_job  # noqa: E402
+from simsbot.hands.input import OPERATOR_STOP  # noqa: E402
 from simsbot.hands.windows import Outcome  # noqa: E402
 from simsbot.lead import LumiLead  # noqa: E402
 from simsbot.lumi import LumiPlayer, LumiTurn  # noqa: E402
-from hands_fakes import Clock, FakeEyes  # noqa: E402
+from hands_fakes import GAME, Clock, FakeEyes  # noqa: E402
 from pie_fakes import FRIDGE_TARGET, SIM_TARGET, STRINGS, FakeMod, FakeWorld, WorldBackend, objects  # noqa: E402
 
 
@@ -60,6 +61,9 @@ def check(label, got, want):
     print("  %s %s: %r%s" % ("OK  " if passed else "FAIL", label, got, "" if passed else " (ocekivano %r)" % (want,)))
 
 
+from simsbot.hands.input import HandsStopped  # noqa: E402
+
+
 # ---------------------------------------------------------------- okolina za jedan posao
 ENVS = []
 
@@ -71,6 +75,7 @@ def make_env(name, objs=None, labels=("Have a Quick Meal: Cereal (fridge)",), ta
     backend = WorldBackend(clock, world)
     ENVS.append(backend)
     hands = Hands(backend, random.Random(seed))
+    backend.hands = hands
     events = ModEvents()
     commands = []
     original = events.command
@@ -237,11 +242,37 @@ outcome = run(env)
 check("radnje nema u meniju: bez drugog pokusaja", (outcome.ok, outcome.why, env.commands), (False, "radnje nema u meniju", [(1, "focus"), (1, "clicking"), (1, "giveup")]))
 check("meni je zatvoren jednim Esc-om", (escapes(env), env.world.menu), (1, None))
 
-env = make_env("ignored", give_up=20.0)     # oba pokusaja staju u rok (test je o odbijenom izboru, ne o vremenu)
+env = make_env("nolabel", give_up=20.0)
+env.world.hidden.add("Have a Quick Meal")
+outcome = run(env)
+check("natpis nije nadjen: jedan pokusaj, giveup, meni zatvoren (dan D)",
+      (outcome.ok, outcome.why, [c for c in env.commands if c[1] == "giveup"], env.world.menu),
+      (False, "natpis nije nadjen: Have a Quick Meal", [(1, "giveup")], None))
+
+env = make_env("stuckjob", give_up=20.0)
+env.world.objects[0]["want_id"] = None
+env.world.sticky_menu = 99
+outcome = run(env)
+check("meni ostao i posle klika u prazno: posao staje, jedan pokusaj (dan D)",
+      (outcome.ok, outcome.why, [c[0] for c in env.commands if c[1] == "clicking"]), (False, "meni je ostao na ekranu", [1]))
+
+env = make_env("ignored", give_up=20.0)    # oba pokusaja staju u rok (test je o odbijenom izboru, ne o vremenu)
 env.world.refuse_select = True
 outcome = run(env)
 check("mod odbio izbor: 'pogresna stavka' u oba pokusaja", (outcome.ok, outcome.why, env.world.selected), (False, "pogresna stavka", []))
 check("meni zatvoren posle svakog pokusaja", (escapes(env), env.world.menu), (2, None))
+
+env = make_env("says-no")
+env.world.select_says_no = True
+outcome = run(env)
+check("igra rekla 'ne', a radnja je u redu (proba 29.11.): uspeh rukama, jedan izbor",
+      (outcome.ok, env.world.selected, [c for c in env.commands if c[1] == "giveup"]), (True, [11], []))
+
+env = make_env("says-no-noqueue", confirm=False, give_up=20.0)
+env.world.select_says_no = True
+outcome = run(env)
+check("igra rekla 'ne' i radnje nema u redu: i dalje 'nije prihvatila'", (outcome.ok, outcome.why),
+      (False, "igra nije prihvatila izbor"))
 
 env = make_env("noqueue", confirm=False)
 outcome = run(env)
@@ -264,6 +295,13 @@ check("slika i trag: sta je pomerilo kursor (gde smo ga ostavili, gde je bio)",
       (saved, json.loads(next(env.out.glob("*.json")).read_text(encoding="utf-8"))["tries"][-1]["jump"] is not None
        if saved else None), ([".json", ".png"], True))
 check("nalog giveup ostaje modu", env.events.reply_fields()["hands_job"]["do"], "giveup")
+
+env = make_env("operator")
+env.backend.operator_at = 40   # posle 40 pomeraja korisnik pritisne Ctrl+Alt+P
+outcome = run(env)
+check("prekidac korisnika: ruke stanu, stale", (outcome.ok, outcome.stopped, outcome.why), (False, True, OPERATOR_STOP))
+check("prekidac korisnika: bez giveup naloga (mod ne sme da ubaci radnju dok igra stoji)",
+      [c for c in env.commands if c[1] == "giveup"], [])
 
 env = make_env("late", wrong_object_world(), hover=False)
 close_menu = env.pie.close
@@ -412,9 +450,12 @@ check("i visina klika za frizider (prava 0.9 m)", abs(learned.lift("object_fridg
 info = env.mod.items[0]
 check("radnja je u redu od igraca", info["status"], "done")
 
+# Strelice su iskljucene (proba 27.11: odvele su kameru daleko); ovi testovi cuvaju njihovo ponasanje za dan D.
+pie.PAN_WITH_KEYS = True
 env = view_env("view2", fridge_pos=(-14.0, 0.0, 0.0))  # desno van slike
 outcome = run(env)
-check("predmet van ekrana: strelica desno, pa klik rukama", (outcome.ok, set(arrows(env)), env.mod.focus_calls), (True, {RIGHT_SCAN}, []))
+check("predmet van ekrana: taster D (desno), pa klik rukama", (outcome.ok, set(arrows(env)), env.mod.focus_calls), (True, {KEYS["d"][0]}, []))
+check("kamera se pomera W A S D, ne strelicama", set(arrows(env)) <= {KEYS[k][0] for k in "wasd"}, True)
 check("kamera je klizila strelicom (ne skok iz moda)", env.world.camera["target"][0] < -5, True)
 check("naucena brzina kamere (prava 8 m/s)", abs(pie.ClickMemory(TMP / "view2.json").pan_speed() - 8.0) < 0.5, True)
 check("izabrana LUMI-ina stavka", env.world.selected, [11])
@@ -447,6 +488,35 @@ env = view_env("view6", fridge_pos=(-14.0, 0.0, 0.0), pan_speed=0.0)
 outcome = run(env)
 check("strelice ne pomeraju kameru: odustane od njih, drugi pokusaj preko moda", (outcome.ok, env.mod.focus_calls), (True, [2]))
 check("posle dva mrtva pritiska strelice se pamte kao neispravne", pie.ClickMemory(TMP / "view6.json").pan_works(), False)
+pie.PAN_WITH_KEYS = False
+env = view_env("view2off", fridge_pos=(-14.0, 0.0, 0.0))
+outcome = run(env)
+check("strelice iskljucene: predmet van ekrana - bez strelica, kamera iz moda",
+      (outcome.ok, arrows(env), env.mod.focus_calls), (True, [], [2]))
+
+print("\n== Enter vraca kameru na Sima (dan D) ==")
+env = view_env("enter1")
+sim_at = (9.0, 0.0, 6.0)
+env.world.enter_pos = sim_at
+env.pie._rect = GAME
+check("Enter, hover kod Sima: uspeh", (env.pie.center_on_sim(list(sim_at)), env.memory.enter_works()), (True, True))
+check("Enter je jedan pritisak tastera", arrows(env), [KEYS["enter"][0]])
+env = view_env("enter_slow")
+env.world.enter_pos, env.world.enter_after = sim_at, 2.0
+env.world.clock = env.clock
+env.pie._rect = GAME
+check("Enter, kamera klizi 2 s: ruke sacekaju i vide Sima (proba 29.11.)", env.pie.center_on_sim(list(sim_at)), True)
+env = view_env("enter2")
+env.pie._rect = GAME
+check("Enter ne pomeri kameru: neuspeh", env.pie.center_on_sim([9.0, 0.0, 6.0]), False)
+env.pie.center_on_sim([9.0, 0.0, 6.0])
+check("posle 2 neuspeha Enter se pamti kao neispravan", pie.ClickMemory(TMP / "enter2.json").enter_works(), False)
+(TMP / "old_view.json").write_text(json.dumps({"version": 1, "offsets": {}, "hover": {"seen": 0, "jobs_without": 0},
+                                              "esc_opens_menu": False, "settle": {"count": 0, "max": 0.0}, "layout": {},
+                                              "view": {"focal": [], "mirror": {"1": 0, "-1": 0}, "lift": {},
+                                                       "pan": {"speed": [], "sign": {"forward": 1, "right": 1},
+                                                               "dead": 0, "skips": 0}}}), encoding="utf-8")
+check("stari hands_world.json bez 'enter': enter_works() je True", pie.ClickMemory(TMP / "old_view.json").enter_works(), True)
 
 env = view_env("view7", true_focal=view.DEFAULT_FOCAL * 1200)
 env.world.objects[0].update(size=(20, 20), lift=pie.DEFAULT_LIFT)   # sitan predmet (tanjir), model ga tacno racuna
@@ -699,6 +769,31 @@ def hb(batch=3, current=0, statuses=("waiting", "waiting", "waiting"), why=None)
         for i, status in enumerate(statuses)]}
 
 
+print("\n== ActionLead: prolaznik (dan D) ==")
+WALKER = {"id": 904, "type": "sim", "name": "Walker Lee", "level": 0}
+walker_hands = FakeHands()
+walker_lead = lead_with(walker_hands)
+walker_lead.mark(dict(ACTIONS), {}, False, False)
+walk_batch = hb()
+for row in walk_batch["items"]:
+    row["target"] = dict(WALKER)
+walker_lead.on_state({"hands_batch": walk_batch, "people": [{"id": "904", "name": "Walker Lee", "here": "street",
+                                                             "household": False, "service": False}]}, [])
+check("upoznavanje sa prolaznikom: rok ruku 6 s (jedan pokusaj)", walker_hands.jobs[0].give_up_at - NOW[0], 6.0)
+
+print("\n== ActionLead: rokovi (proba 29.11.) ==")
+urgent_hands = FakeHands()
+urgent_lead = lead_with(urgent_hands)
+check("hitna grupa: 8 s", urgent_lead.mark(dict(ACTIONS), {}, True, False)["hands_max_seconds"], 8.0)
+urgent_lead.on_state({"hands_batch": hb()}, [])
+check("hitna grupa: prva radnja 6 s", urgent_hands.jobs[0].give_up_at - NOW[0], 6.0)
+urgent_hands.jobs[0].outcome = Outcome(True, "rukama")
+urgent_lead.on_state({"hands_batch": hb(current=1, statuses=("done", "waiting", "waiting"))}, [])
+check("hitna grupa: sledeca radnja obican rok 13 s", urgent_hands.jobs[-1].give_up_at - NOW[0], 13.0)
+SOCIAL_STATE = {"options": [{"id": "101:5004:0", "category": "7001", "person": "901"}]}
+social_mark = lead_with().mark(dict(ACTIONS), SOCIAL_STATE, False, False)
+check("drustvena radnja (podmeniji): 20 s", social_mark["hands_max_seconds"], 20.0)
+
 print("\n== ActionLead: lose popunjeno stanje ==")
 bad_hands = FakeHands()
 bad_lead = lead_with(bad_hands)
@@ -775,6 +870,17 @@ lead.on_state({"hands_batch": hb(batch=6)}, [])
 check("grupa koje mod nema 20 s se zaboravlja", hands.jobs, [])
 
 hands = FakeHands()
+lead = lead_with(hands)
+lead.mark(dict(ACTIONS, batch=9), {}, False, False)
+lead.on_state({"hands_batch": hb(batch=9)}, [])
+hands.dones[0](Outcome(False, OPERATOR_STOP, stopped=True))
+lead.on_state({"hands_batch": hb(batch=9)}, [])
+check("posle prekidaca ista radnja ponovo ide rukama", (len(hands.jobs), hands.jobs[-1].index), (2, 0))
+hands.dones[1](Outcome(False, "igrac koristi mis", stopped=True))
+lead.on_state({"hands_batch": hb(batch=9)}, [])
+check("druga stala ruka (igrac): bez novog posla, kao do sada", len(hands.jobs), 2)
+
+hands = FakeHands()
 hands.fail = RuntimeError("nema ruku")
 lead = lead_with(hands)
 lead.mark(dict(ACTIONS, batch=8), {}, False, False)
@@ -802,7 +908,7 @@ class FakeMessages:
         self.say, self.steps = "Cereal.", [1]
 
     def parse(self, **kwargs):
-        return SimpleNamespace(parsed_output=LumiTurn(say=self.say, steps=list(self.steps)), stop_reason="end_turn",
+        return SimpleNamespace(parsed_output=LumiTurn(why="", steps=list(self.steps), names=[], say=self.say), stop_reason="end_turn",
                                usage=SimpleNamespace(input_tokens=100, output_tokens=10, cache_read_input_tokens=0,
                                                      cache_creation_input_tokens=0))
 
@@ -912,11 +1018,98 @@ check("izuzetak je u logu", any(level == logging.ERROR and "nije uspeo" in text 
 
 print("\n== ulazi ruku ==")
 kinds = {e[0] for backend in ENVS for e in backend.events}
-ARROW_SCANS = {KEYS[name][0] for name in ("up", "down", "left", "right")}
-check("samo Esc i strelice (kamera), nema char/wheel",
+ARROW_SCANS = {KEYS[name][0] for name in ("w", "a", "s", "d", "enter")}   # dan D: kamera W A S D i Enter
+check("samo Esc, W A S D i Enter (kamera), nema char/wheel",
       ({e[1] for backend in ENVS for e in backend.events if e[0] == "key"} <= {KEYS["esc"][0]} | ARROW_SCANS, "char" in kinds, "wheel" in kinds),
       (True, False, False))
 check("svi klikovi u prozoru igre", all(0 <= x < 1920 and 0 <= y < 1200 for backend in ENVS for x, y in backend.clicks()), True)
+
+print("\n== Sim koji spava: ruke ciljaju nize (proba 29.11.: Wake Up David) ==")
+_sleeper = {"people": [{"id": "77", "asleep": True, "doing": "bed sleep"}, {"id": "78", "asleep": False, "doing": "sim-stand"}]}
+check("Sim u krevetu lezi", action_lead._lying({"type": "sim", "id": 77}, _sleeper), True)
+check("budan Sim ne lezi", action_lead._lying({"type": "sim", "id": 78}, _sleeper), False)
+check("predmet nikad ne lezi", action_lead._lying({"type": "object_bed", "id": 77}, _sleeper), False)
+
+# ---------------------------------------------------------------- meni NIKAD ne ostaje na ekranu (proba 30.11. 20:09)
+print("\n== meni nikad ne ostaje na ekranu (proba 30.11. 20:09) ==")
+
+
+def late_env(name, delay=0.35, **kw):
+    """Igra javi meni odmah, a nacrta ga tek posle `delay` sekundi (kao u igri)."""
+    env = make_env(name, give_up=20.0, **kw)
+    env.world.clock, env.world.draw_delay = env.clock, delay
+    return env
+
+
+env = late_env("late-noitem")
+env.world.objects[0]["want_id"] = None
+outcome = run(env)
+check("20:10:07 radnje nema u meniju, meni se jos crta: ipak je zatvoren", (outcome.why, env.world.menu), ("radnje nema u meniju", None))
+
+env = late_env("late-wrong", objs=wrong_object_world(), hover=False)
+outcome = run(env)
+check("pogodjen pogresan predmet, meni se jos crta: zatvoren", env.world.menu, None)
+
+env = late_env("late-slow", delay=0.75)
+env.world.objects[0]["want_id"] = None
+run(env)
+check("meni se crta 0.75 s: zatvoren", env.world.menu, None)
+
+env = late_env("late-window", delay=0.0)
+env.world.hidden.add("Have a Quick Meal")
+real_open = env.pie.open
+env.pie.open = lambda job, x, y: (real_open(job, x, y), setattr(env.events, "window_open", lambda: 68))[0]
+run(env)
+env.pie.open = real_open
+check("20:09:36 stigao poziv dok je meni otvoren: meni nije zaboravljen", bool(env.pie.pending), True)
+env.events.window_open = lambda: None
+check("cim poziv prodje, ruke ga zatvore", (env.pie.clear_menu(), env.world.menu, env.pie.pending), (True, None, []))
+
+env = late_env("late-next")
+env.world.menu = {"stack": [env.world.objects[1]["entries"]], "center": (960, 700), "page": 0, "at": 0.0}
+env.pie._rect, env.pie._click = GAME, (960, 700)
+env.pie.pending = [e["text"] for e in env.world.objects[1]["entries"]]
+before = len(env.backend.events)
+seen = []
+real_hover = env.world.hover
+env.world.hover = lambda x, y: (seen.append(env.world.menu is not None), real_hover(x, y))[1]
+outcome = run(env)
+check("sledeci posao prvo zatvori stari meni, pa tek onda trazi metu", (outcome.ok, env.world.menu), (True, None))
+first_click = next(e for e in env.backend.events[before:] if e[0] in ("key", "down"))
+check("prva radnja ruku je zatvaranje", first_click[0], "key")
+
+env = late_env("late-stopped")
+real_choose = env.pie.choose
+
+
+def stopped(*args):
+    raise HandsStopped("igrac je pomerio mis")
+
+
+env.pie.choose = stopped
+outcome = run(env)
+check("igrac uzeo mis usred menija: meni je zapamcen", (outcome.stopped, bool(env.pie.pending)), (True, True))
+check("posle mira ruke ga prvo zatvore", (env.pie.clear_menu(), env.world.menu), (True, None))
+
+env = late_env("late-ground", delay=0.1)
+env.memory.set_esc_opens_menu(True)
+env.world.objects[0]["want_id"] = None
+env.world.ground_menu = True
+run(env)
+check("klik u prazno otvorio nov meni (Go Here): i on je zatvoren", (env.world.menu, env.pie.pending), (None, []))
+
+env = late_env("late-missed", delay=0.0)
+env.pie.clear_menu()
+env.world.click(960, 540)
+env.mod.feed()
+check("meni koji je mod javio kasno (posle roka): ruke ga nadju i zatvore",
+      (env.world.menu is not None, env.pie.clear_menu(), env.world.menu), (True, True, None))
+
+env = late_env("late-ok", delay=0.2)
+outcome = run(env)
+esc_before = escapes(env)
+check("uspela radnja: posle nje nema zatvaranja ni Esc", (outcome.ok, env.pie.clear_menu(), escapes(env) - esc_before, env.pie.pending),
+      (True, True, 0, []))
 
 print("\nSVE PROLAZI" if ok else "\nIMA PADOVA")
 sys.exit(0 if ok else 1)

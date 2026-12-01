@@ -4,10 +4,10 @@ Svako polje se cita posebno: ako jedno pukne posle patcha igre, ostala i dalje
 stizu, a greska se upise u 'errors' i u log.
 """
 
-from . import game_api, log
+from . import game_api, log, people
 
 # Sta ovaj mod ume, da bot zna sta sme da trazi (stariji mod ovo polje nema).
-FEATURES = ("world", "reload_mod", "knock", "hands_actions")
+FEATURES = ("world", "reload_mod", "knock", "hands_actions", "people")
 
 
 def _field(snap, key, fn, *args):
@@ -70,6 +70,13 @@ def build():
     field("fire", game_api.fire_count)
     field("time", game_api.game_time)
     field("speed", game_api.game_speed)
+    field("age", people.age_of, sim_info)
+    field("people", people.people, sim_info)
+    field("talk", people.talk, sim_info)
+    field("aspiration", people.aspiration, sim_info)
+    field("wants", people.wants, sim_info)
+    keys = [i.get("category") for i in (snap.get("talk") or {}).get("incoming") or []]
+    field("categories", people.categories, [k for k in keys if k])
     return snap
 
 

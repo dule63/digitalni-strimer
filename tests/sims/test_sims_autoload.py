@@ -78,7 +78,7 @@ def child(sims, script):
         "alarm_owner_is_ticker": bool(fg.ALARMS) and fg.ALARMS[-1].owner is ticker.TICKER,
         "status_ok": fg.CONSOLE[1:2] == ["Sim: Lumi Lovelace"],
         "log_says_newer": "je novija od LumiSims.ts4script (" in log_text,
-        "log_reloaded": "lumi.reload: osvezeno log, game_api, snapshot, bridge, ticker, commands" in log_text,
+        "log_reloaded": "lumi.reload: osvezeno log, game_api, people, snapshot, bridge, ticker, commands" in log_text,
         "log_errors": log_text.count("ERROR"),
     })
 

@@ -11,6 +11,8 @@ import logging
 import threading
 import time
 
+from simsbot import social
+from simsbot.hands.input import OPERATOR_STOP
 from simsbot.hands.jobs import ClickJob, ModEvents
 from simsbot.hands.windows import Outcome
 
@@ -18,9 +20,28 @@ log = logging.getLogger(__name__)
 
 HANDS_MAX_SECONDS = 15.0        # mod ne ceka ruke duze od ovoga po radnji
 URGENT_HANDS_SECONDS = 8.0      # radnja zbog opasnosti (glad, WC, energija) ceka ruke krace
+SOCIAL_HANDS_SECONDS = 20.0     # drustvena radnja ide kroz 2-3 podmenija (proba 29.11.: Witty Takedown nije stigao)
 HANDS_GIVE_UP_SECONDS = 13.0    # posle ovoga ruke ne pocinju nov pokusaj
 GIVE_UP_MARGIN_SECONDS = 2.0    # ruke odustaju bar toliko pre roka moda
 FORGET_SECONDS = 20.0           # grupa koje mod vise nema, a ishod ne stize: zaboravi je
+# Dan D: prolaznik ne ceka drugi pokusaj ruku - jedan pokusaj sa ovoliko vremena, pa mod (proba 28.11.).
+INTRO_HANDS_SECONDS = 6.0
+
+
+def _passerby(target: dict, state: dict) -> bool:
+    """Meta radnje je Sim koji prolazi ulicom (social.passersby): on ne ceka ruke."""
+    if target.get("type") != "sim":
+        return False
+    # I gost na vratima ne ceka drugi pokusaj (proba 30.11. 18:28: Liberty je otisla dok su ruke trazile metu).
+    return any(str(row.get("id")) == str(target.get("id")) for row in social.passersby(state) + social.at_door(state))
+
+
+def _lying(target: dict, state: dict) -> bool:
+    """Meta je Sim koji spava (lezi u krevetu): telo mu je nisko, ruke ciljaju nize (proba 29.11.: Wake Up)."""
+    if target.get("type") != "sim":
+        return False
+    row = next((r for r in state.get("people") or [] if str(r.get("id")) == str(target.get("id"))), None)
+    return bool(row and (row.get("asleep") or "sleep" in str(row.get("doing") or "").lower()))
 
 
 class ActionLead:
@@ -49,6 +70,9 @@ class ActionLead:
         if self.hands is None or fire or not result or not result.get("actions") or result.get("batch") is None:
             return result
         seconds = URGENT_HANDS_SECONDS if urgent else HANDS_MAX_SECONDS
+        social = {str(o.get("id")) for o in (state or {}).get("options") or [] if o.get("category")}
+        if not urgent and any(str(a.get("id")) in social for a in result["actions"]):
+            seconds = SOCIAL_HANDS_SECONDS
         marked = dict(result, hands=True, hands_max_seconds=seconds)
         with self._lock:
             self._group = {"batch": result["batch"], "max": seconds, "created": self.clock(), "seen_at": None, "jobs": {}}
@@ -80,14 +104,28 @@ class ActionLead:
                 self.events.clear_command()
             return
         group["seen_at"] = now
+        # Ruke je zaustavio prekidac korisnika: posle nastavka ista radnja ponovo ide rukama.
+        for index, done in list(group["jobs"].items()):
+            if done.outcome is not None and done.outcome.stopped and done.outcome.why == OPERATOR_STOP:
+                del group["jobs"][index]
         item = next((i for i in batch.get("items") or [] if isinstance(i, dict) and i.get("index") == batch.get("current")), None)
         if (item is None or item.get("status") != "waiting" or not isinstance(item.get("index"), int)
                 or item["index"] in group["jobs"] or not isinstance(item.get("target"), dict) or not item["target"]):
             return
         if any(job.outcome is None for job in group["jobs"].values()) or state.get("window"):
             return    # ruke su zauzete ili je otvoren prozor igre (njega resava WindowLead)
-        job = ClickJob(group["batch"], item["index"], item.get("id") or "", item.get("label") or "", dict(item["target"]),
-                       give_up_at=now + min(HANDS_GIVE_UP_SECONDS, group["max"] - GIVE_UP_MARGIN_SECONDS))
+        if group.get("first") is None:
+            group["first"] = item["index"]
+        # Hitno je samo prva radnja (WC na ivici); posle nje obican rok (proba 29.11.: WC je pojeo rok kreveta).
+        base = group["max"] if (group["max"] > URGENT_HANDS_SECONDS or item["index"] == group["first"]) else HANDS_MAX_SECONDS
+        seconds = base - GIVE_UP_MARGIN_SECONDS
+        if _passerby(item["target"], state):
+            seconds = min(seconds, INTRO_HANDS_SECONDS)
+        target = dict(item["target"])
+        if _lying(target, state):
+            target["lying"] = True
+        job = ClickJob(group["batch"], item["index"], item.get("id") or "", item.get("label") or "", target,
+                       give_up_at=now + seconds)
         group["jobs"][job.index] = job
         self.events.command(job.batch, job.index, 0, "wait")   # mod zna da je bot ziv dok ruke stignu na red
         try:

@@ -120,6 +120,15 @@ check("bez teksta radnje -> tehnicko", S.option_text(plate, names), "generic con
 plate["name_key"] = "0x1"
 check("oznaka tanjira ostaje", S.option_text(plate, names), "Grab a Snack... (Plate (spoiled))")
 check("bez tekstova uopste", S.option_text(snack, None), "fridge GrabSnack PieMenu: Food Snack Chips (fridgeLOW 01)")
+# Proba 27.11: obe porcije su imale isto ime, pa je grupna ispadala kao duplikat i Ervin je kuvao samo za sebe.
+cook_names = FakeStrings({"0xK": "Cook: Grilled Cheese", "0x3": "Fridgerator Classic"})
+single = {"action": "fridge Cook PieMenu Dinner 1Serving Ingredients: Food Homestyle GrilledCheese-Single",
+          "object": "fridgeLOW 01", "name_key": "0xK", "object_key": "0x3"}
+group = dict(single, action="fridge Cook PieMenu Dinner 8Servings Ingredients: Food Homestyle GrilledCheese-Large")
+check("porcija za jednog i grupna imaju razlicita imena",
+      (S.option_text(single, cook_names), S.option_text(group, cook_names)),
+      ("Cook: Grilled Cheese, for one (Fridgerator Classic)",
+       "Cook: Grilled Cheese, group meal (Fridgerator Classic)"))
 brands = FakeStrings({"0xU": "Use", "0xA": "The Ambassador", "0xS": "Post Modern Shower Stall", "0xC": "Clean Up", "0xP": "Plate"})
 check("brend bez vrste -> dodata vrsta predmeta",
       S.option_text({"action": "toilet-use-sitting", "object": "toiletC 02", "name_key": "0xU", "object_key": "0xA"}, brands),

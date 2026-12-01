@@ -21,7 +21,7 @@ import sys
 from . import log
 
 # Redosled je bitan: svaki modul vidi vec osvezene module pre sebe.
-ORDER = ("log", "game_api", "snapshot", "bridge", "ticker", "commands")
+ORDER = ("log", "game_api", "people", "snapshot", "bridge", "ticker", "commands")
 
 
 def dev_folder():

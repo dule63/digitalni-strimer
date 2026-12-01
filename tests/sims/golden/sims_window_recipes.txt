@@ -1,6 +1,6 @@
 Your Sim: Andrew Lewandowski. Time in game: 14:05, day 2. Needs: hunger 60, energy 70, fun 50, social 0, hygiene 80, bladder 90.
 
-A window popped up in the game: "Cook...".
+A window popped up in the game: "Cook...". Cook for the household (a group serving) if it is offered, so Mila eats too.
 What it offers:
 1. Garden Salad - Single Serving, 3 simoleons
 2. Garden Salad - Family Size (4), 9 simoleons

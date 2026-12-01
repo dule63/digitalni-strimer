@@ -252,6 +252,29 @@ def lumi_reload(_connection=None):
         output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
 
 
+@sims4.commands.Command("lumi.coverage", command_type=sims4.commands.CommandType.Live)
+def lumi_coverage(_connection=None):
+    """Izvestaj pokrivenosti -> mod_logs/lumi_coverage.json. Samo cita igru, u delovima (igra ne staje)."""
+    import os
+
+    from . import game_api
+    from .ticker import TICKER
+
+    output = sims4.commands.CheatOutput(_connection)
+    try:
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            output("LUMI: nema aktivnog Sima.")
+            return
+        path = os.path.join(os.path.dirname(log.path()), "lumi_coverage.json")
+        TICKER.start_coverage(sim_info, path)
+        output("LUMI: izvestaj pokrivenosti krenuo - stize obavestenje kad je upisan u %s" % path)
+        log.info("lumi.coverage: krenuo -> %s", path)
+    except Exception:
+        log.exception("lumi.coverage nije uspeo.")
+        output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
+
+
 @sims4.commands.Command("lumi.catalog", command_type=sims4.commands.CommandType.Live)
 def lumi_catalog(_connection=None):
     """Istrazivanje: sta sve postoji u ovoj igri -> mod_logs/lumi_catalog.json (traje par sekundi)."""

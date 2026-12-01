@@ -14,6 +14,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import statistics
 from collections.abc import Callable
@@ -22,7 +23,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import screen, view, windows
+from . import blocker, screen, view, windows
 from .world_probe import (FRAME_EVERY_SECONDS, GAME_MENU_WORDS, HOVER_EDGE_PX, MOVE_MIN_DIFF, frame_diff,
                           menu_labels, submenu_labels)
 from ..strings import loc_text
@@ -50,11 +51,20 @@ GLANCE_SECONDS = (0.7, 1.2)
 GLANCE_DX = (30, 90)              # pogled: kursor stane ovoliko desno od natpisa
 GLANCE_DY = 6
 LOOSE_MATCH = 0.55
+# Natpis od jedne reci (kategorija 'Friendly', 'Funny') trazi skoro tacno citanje: proba 27.11 je 'Friendly'
+# prihvatila kao 'Friends' (0.80, prelomljeno 'Become Best Friends') i kao 'Family' (0.57). Igra ga pise 'Friendly...' (1.00).
+ONE_WORD_MATCH = 0.9
 MORE_PAGES = 2
 DEFAULT_DY = (0.0, -0.05, -0.10, 0.05, -0.15, -0.20)   # udeo visine prozora; minus = nagore
 PIE_RADIUS = 0.35                 # udeo visine: isecak oko tacke klika
 EMPTY_DY = 0.30                   # zatvaranje klikom u prazno: ispod sredine
 CLOSE_LOOK_SECONDS = 0.4
+MENU_DRAWN_SECONDS = 0.7            # toliko posle dogadjaja meni sigurno stoji nacrtan (proba 30.11.: u crtanju 2 od 9 natpisa)
+MORE_TEXT = "More Choices"
+IGNORE_SECONDS = 120.0
+# Mesta za klik van menija (udeo sirine, udeo visine): traka sa satom, pa svet daleko od sredine (kuca je u sredini).
+CLOSE_SPOTS = {"hud": ((0.505, 0.982),), "ground": ((0.06, 0.45), (0.94, 0.48)), "ground2": ((0.30, 0.90), (0.66, 0.90))}
+EMPTY_MARGIN_PX = 40
 MORE_CATEGORY = "MORE_CATEGORY"
 MORE_TEXT = "More Choices"
 LABEL_SAMPLES = 5
@@ -65,6 +75,8 @@ NEAR_FACTOR = 1.2                 # natpisi menija se traze najvise PIE_RADIUS *
 # Kamera i ekran (R2.2b): koliko iznad poda predmeta ide klik dok se ne nauci (metri), koliko uzoraka se pamti.
 DEFAULT_LIFT = 0.6
 SIM_LIFT = 1.0
+# Proba 29.11.: David je spavao, ruke su ciljale 1 m iznad poda (Sim koji stoji) i pogadjale krevet iznad njega.
+LYING_SIM_LIFT = 0.45              # (procena) telo Sima koji lezi u krevetu
 VIEW_SAMPLES = 9
 PAN_SPEED_LIMITS = (0.2, 100.0)   # m/s; van toga je pogresno merenje
 PAN_DEAD_LIMIT = 2                # toliko pritisaka zaredom bez pomeranja kamere = strelice ne rade
@@ -72,6 +84,11 @@ PAN_RETRY_AFTER = 10              # strelice koje "ne rade" se ipak probaju jedn
 # Trazenje predmeta na ekranu (R2.2c, ispravka posle probe 2026-10-26): kursor ode na izracunato mesto; svaki
 # hover javlja tacku sveta pod kursorom, pa se iz nje i polozaja mete racuna kratka ispravka ka meti.
 VIEW_CORRECTIONS = 3              # najvise ispravki posle prvog pokreta
+# Proba 29.11: hover sa putanje kursora (igra ga javlja sa zakasnjenjem) je primljen kao "meta pod kursorom",
+# a klik je pao u pod (WC, David). Pre klika se ceka jos jedno javljanje: novi hover koji nije meta = nema klika.
+# Tanjir: Ervin sedi ispred njega - hover na Simu ne sluzi za racun, a blizu mete ispravke su sitne.
+NEAR_TARGET_METERS = 0.8          # (procena) tacka hovera ovoliko blizu mete (po podu) = ispravka je sitna
+NEAR_STEP_PX = 24                 # (procena) najduza ispravka blizu mete
 VIEW_UP_PX = 35                   # model kaze "tu je", a hover nije meta: jos malo nagore (telo predmeta)
 VIEW_MIN_STEP_PX = 8              # ispravka kraca od ovoga = model misli da je kursor vec na meti
 VIEW_PROBE_PX = 160               # bez polozaja kamere: jedan pokret u stranu da se vidi kako pod ide po ekranu
@@ -98,10 +115,23 @@ PAN_SECONDS = (0.12, 0.9)         # najkraci i najduzi pritisak
 PAN_SETTLE_SECONDS = 0.35         # posle pritiska: kamera stane, igra javi nov polozaj
 PAN_POSE_WAIT_SECONDS = 0.6       # posle toga jos najvise ovoliko ceka nov polozaj (inace: zastareo/ne pomera se)
 PAN_MIN_MOVE = 0.05               # metara; manje = kamera se nije pomerila
-PAN_KEYS = {("forward", 1): "up", ("forward", -1): "down", ("right", 1): "right", ("right", -1): "left"}
+PAN_KEYS = {("forward", 1): "w", ("forward", -1): "s", ("right", 1): "d", ("right", -1): "a"}   # dan D: W A S D
+# Dan D: Enter vraca kameru na Sima (kao igrac). Uspeh se meri iz hovera kod sredine ekrana, ne iz polozaja kamere
+# iz moda (igra ga osvezava samo kad klijent posalje update_camera_information - ne posle tastera).
+ENTER_NEAR_METERS = 2.0           # tacka pod kursorom kod sredine ekrana ovoliko blizu Sima = kamera je na njemu
+ENTER_DEAD_LIMIT = 2              # toliko neuspeha zaredom = Enter ne radi (preskace se)
+ENTER_RETRY_AFTER = 10            # Enter koji "ne radi" se ipak proba jednom posle ovoliko preskakanja
+CENTER_SPREAD_PX = (6, 15)        # kursor ide blizu sredine, ne u isti piksel
+ENTER_WAIT_SECONDS = 3.0          # (procena) kamera u igri klizi do Sima - toliko se ceka pre nego sto Enter "ne radi"
+ENTER_CHECK_EVERY = 0.6           # izmedju dve provere hoverom
 # Klik ne ide uvek u isti piksel predmeta (R2.2d): svaka tacka koju hover proverava pomeri se malo nasumicno,
 # pa klik ide u tacku koju je hover potvrdio kao metu - nikad u nepotvrdjen pomak (bez hovera: bez pomaka).
 CLICK_SPREAD_PX = (4, 14)         # (procena) koliko daleko od izracunate tacke
+# Dan D: klik u meniju ide tek kad je natpis procitan na tom mestu posle poslednjeg pomeranja menija.
+LABEL_CONFIRM_PX = 40             # (procena) natpis potvrdjen najvise ovoliko od mesta klika
+CONFIRM_HALF_W_PX = 260           # pola sirine isecka za potvrdu (natpisi su siroki do ~500 px)
+GUESS_READ_SCALE = 3              # zapamceno mesto natpisa: tu se cita uvecano, ne klikce naslepo
+COUNT_SUFFIX = re.compile(r"\s*\(\s*[\u00a7$]?\s*\d+\s*\)\s*$")
 
 
 # ---------------------------------------------------------------- pamcenje
@@ -125,7 +155,8 @@ class ClickMemory:
     @staticmethod
     def _empty_view() -> dict:
         return {"focal": [], "mirror": {"1": 0, "-1": 0}, "lift": {},
-                "pan": {"speed": [], "sign": {"forward": 1, "right": 1}, "dead": 0, "skips": 0}}
+                "pan": {"speed": [], "sign": {"forward": 1, "right": 1}, "dead": 0, "skips": 0},
+                "enter": {"dead": 0, "skips": 0}}
 
     @staticmethod
     def _parse_view(raw: dict) -> dict:
@@ -136,7 +167,9 @@ class ClickMemory:
                 "lift": {str(kind): [float(v) for v in values][-VIEW_SAMPLES:] for kind, values in raw["lift"].items()},
                 "pan": {"speed": [float(v) for v in pan["speed"]][-VIEW_SAMPLES:],
                         "sign": {axis: (-1 if int(pan["sign"][axis]) < 0 else 1) for axis in ("forward", "right")},
-                        "dead": int(pan["dead"]), "skips": int(pan.get("skips", 0))}}
+                        "dead": int(pan["dead"]), "skips": int(pan.get("skips", 0))},
+                "enter": {"dead": int((raw.get("enter") or {}).get("dead", 0)),
+                          "skips": int((raw.get("enter") or {}).get("skips", 0))}}
 
     def _load(self) -> dict:
         try:
@@ -291,7 +324,7 @@ class ClickMemory:
         samples = self._data["view"]["lift"].get(str(obj_type))
         if samples:
             return round(statistics.median(samples), 3)
-        return SIM_LIFT if obj_type == "sim" else DEFAULT_LIFT
+        return {"sim": SIM_LIFT, "sim-lying": LYING_SIM_LIFT}.get(obj_type, DEFAULT_LIFT)
 
     def add_lift(self, obj_type: str, meters: float | None) -> None:
         if meters is None:
@@ -328,6 +361,24 @@ class ClickMemory:
         pan["dead"] = 0 if moved else pan["dead"] + 1
         self._save()
 
+    def enter_moved(self, ok: bool) -> None:
+        enter = self._data["view"]["enter"]
+        enter["dead"] = 0 if ok else enter["dead"] + 1
+        self._save()
+
+    def enter_works(self) -> bool:
+        return self._data["view"]["enter"]["dead"] < ENTER_DEAD_LIMIT
+
+    def enter_retry(self) -> bool:
+        """Enter je proglasen neispravnim: True jednom na ENTER_RETRY_AFTER poziva."""
+        enter = self._data["view"]["enter"]
+        enter["skips"] += 1
+        retry = enter["skips"] >= ENTER_RETRY_AFTER
+        if retry:
+            enter["skips"] = 0
+        self._save()
+        return retry
+
     def pan_works(self) -> bool:
         return self._data["view"]["pan"]["dead"] < PAN_DEAD_LIMIT
 
@@ -360,6 +411,12 @@ class ClickMemory:
 
 
 # ---------------------------------------------------------------- smirena slika
+def lift_kind(target: dict) -> str:
+    """Kljuc za visinu tela mete: Sim koji lezi ima svoju (nizu), da se ne mesa sa Simom koji stoji."""
+    kind = target.get("type") or ""
+    return "sim-lying" if kind == "sim" and target.get("lying") else kind
+
+
 def wait_still(grab, region, sleep, now) -> float:
     """Ceka da se slika smiri (kamera stala). Vraca koliko je trajalo.
 
@@ -382,8 +439,38 @@ def wait_still(grab, region, sleep, now) -> float:
             return elapsed
 
 
+# Proba 27.11: strelice su odvele kameru daleko od placa - polozaj kamere iz moda ne prati pritiske, pa je bot
+# mislio da se kamera ne mice i pritiskao dalje. I smer ka meti se racuna iz tog polozaja, pa dok bot sam ne prati
+# pomeraj kamere (30.11.), kameru na metu vraca mod (drugi pokusaj). Tasteri su od dana D W A S D.
+PAN_WITH_KEYS = False
+
+
 # ---------------------------------------------------------------- natpis na ekranu
+def strip_count(text: str) -> str:
+    """Natpis bez broja u zagradi na kraju: "Pan Fried Tilapia (6)" -> "Pan Fried Tilapia" (proba 28.11.)."""
+    return COUNT_SUFFIX.sub("", text or "")
+
+
 def find_label(view, wanted: str, expected, strings_fallback=None) -> screen.Match | None:
+    """Gde je na ekranu natpis `wanted` (vidi _find_label); natpis sa brojem se trazi i bez broja.
+
+    Bez broja samo kad je jednoznacno: nijedna druga stavka tog nivoa nema isto ime bez broja.
+    """
+    found = _find_label(view, wanted, expected, strings_fallback)
+    short = strip_count(wanted)
+    if short == wanted or not short:
+        return found
+    want = screen.normalize(short)
+    if sum(1 for text in expected or [] if screen.normalize(strip_count(text)) == want) > 1:
+        # Isto ime u dve stavke ("Spaghetti (8)", "Spaghetti (25)"): vazi samo red u kome se vidi i broj.
+        digits = re.sub(r"\D", "", wanted[len(short):])
+        return found if found is not None and digits in re.sub(r"\D", "", found.text) else None
+    if found is not None:
+        return found
+    return _find_label(view, short, [strip_count(text) for text in expected or []], strings_fallback)
+
+
+def _find_label(view, wanted: str, expected, strings_fallback=None) -> screen.Match | None:
     """Gde je na ekranu natpis `wanted`: tacno citanje, pa uz pomoc tacnog spiska iz moda.
 
     (a) obicno trazenje teksta (pa, ako ga ima, drugi nacini pisanja u strings_fallback);
@@ -393,14 +480,26 @@ def find_label(view, wanted: str, expected, strings_fallback=None) -> screen.Mat
     texts = [wanted]
     if strings_fallback:
         texts += [strings_fallback] if isinstance(strings_fallback, str) else list(strings_fallback)
-    for text in texts:
-        matches = screen.find_text(view.lines, text)
-        if matches:
-            return matches[0]
     candidates = list(expected or [])
     if all(screen.normalize(text) != screen.normalize(wanted) for text in candidates):
         candidates.append(wanted)
     want = screen.normalize(wanted)
+    # Red koji je neka DRUGA stavka istog menija nije trazeni natpis, ni kad deo reci lici
+    # (proba 27.11: "Friendly" je nadjen u "Become Best Friends" - klik je pokrenuo pogresnu radnju).
+    own = {want} | {screen.normalize(text) for text in texts}
+    others = [text for text in candidates if screen.normalize(text) not in own]
+
+    def taken(line) -> bool:
+        mine = max((m.score for text in texts for m in screen.find_text([line], text, min_score=0.0)), default=0.0)
+        theirs = max((m.score for text in others for m in screen.find_text([line], text, min_score=0.0)), default=0.0)
+        return theirs > mine
+    free = [line for line in view.lines if not taken(line)]
+    one_word = len(want.split()) == 1
+    for text in texts:
+        matches = screen.find_text(free, text, min_score=ONE_WORD_MATCH if one_word else screen.MIN_MATCH)
+        if matches:
+            return matches[0]
+    loose = ONE_WORD_MATCH if one_word else LOOSE_MATCH
     best = None
     for line in view.lines:
         scored = []
@@ -411,12 +510,30 @@ def find_label(view, wanted: str, expected, strings_fallback=None) -> screen.Mat
         if not scored:
             continue
         score, text, match = max(scored, key=lambda row: row[0])
-        if screen.normalize(text) == want and score >= LOOSE_MATCH and (best is None or score > best.score):
+        if screen.normalize(text) == want and score >= loose and (best is None or score > best.score):
             best = match
     return best
 
 
 # ---------------------------------------------------------------- ruke na kruznom meniju
+def model_hovers(hovers: list[dict], target: dict) -> list[dict]:
+    """Hoveri za racun ispravke: bez Sima koji nije meta (zaklanja tanjir, proba 29.11.)."""
+    if target.get("type") == "sim":
+        return list(hovers)
+    return [h for h in hovers if not ((h.get("pick") or {}).get("type") == "PICK_SIM"
+                                      and h.get("target_id") != target.get("id"))]
+
+
+def damp_step(here: tuple[int, int], nxt: tuple[float, float], near: bool) -> tuple[float, float]:
+    """Blizu mete ispravka je najvise NEAR_STEP_PX (sitan predmet se ne preskace levo-desno)."""
+    dx, dy = nxt[0] - here[0], nxt[1] - here[1]
+    length = math.hypot(dx, dy)
+    if not near or length <= NEAR_STEP_PX:
+        return nxt
+    scale = NEAR_STEP_PX / length
+    return int(round(here[0] + dx * scale)), int(round(here[1] + dy * scale))
+
+
 def _pick_pos(event: dict) -> tuple[float, float, float] | None:
     """Tacka sveta pod kursorom iz hover/menu dogadjaja ('pick.pos'), ili None."""
     try:
@@ -461,9 +578,16 @@ class PieHands:
         self._rect: screen.Rect | None = None
         self._click: tuple[int, int] | None = None
         self._texts: list[str] = []          # natpisi menija koji je (verovatno) na ekranu
+        self.pending: list[str] = []         # natpisi menija za koji jos nije potvrdjeno da je nestao sa ekrana
+        self._menu_at = float("-inf")        # kad je mod javio poslednji meni (crta se jos MENU_DRAWN_SECONDS)
+        self._close_stats: dict[str, list[int]] = {}   # nacin zatvaranja -> [uspeha, pokusaja] u ovoj sesiji
+        self._ignored: dict[str, float] = {}           # natpis koji lici na meni a nije -> do kad se ne gleda
+        self._menu_n: int | None = None      # poslednji obradjen dogadjaj 'menu'
+        self.left_open: list[str] = []       # dan D: meni koji ni Esc ni klik u prazno nisu zatvorili
         self.trail: list[str] = []           # sta se desilo, za sliku neuspeha
         self.search: dict = {}               # prvi pokusaj: poza, meta, tacke i hoveri (za JSON neuspeha)
         self._stale: view.Pose | None = None  # poza koja se nije promenila posle strelica (zastarela)
+        self._late_hovers: list[dict] = []   # hoveri koji su stigli posle "meta pod kursorom" (_hover_holds)
 
     # ------------------------------------------------------------ pomocno
     def _note(self, text: str) -> None:
@@ -497,6 +621,20 @@ class PieHands:
             if math.hypot(view.rect.x + x + w / 2 - cx, view.rect.y + y + h / 2 - cy) <= limit:
                 lines.append(line)
         return windows.View(view.rect, view.image, lines)
+
+    def _hover_holds(self, job) -> bool:
+        """Meta je i dalje pod kursorom: posle jos jednog javljanja igre nema novog hovera koji nije meta.
+
+        Novi hoveri (ako ih ima) ostaju u self._late_hovers - iz njih se racuna sledeca ispravka.
+        """
+        mark = self.events.last_n()
+        self._hover_wait()
+        later = self.events.since(mark, "hover")
+        self._late_hovers = later
+        if later and later[-1].get("target_id") != job.target.get("id"):
+            self._note("hover je zakasnio: pod kursorom je %s, ne meta - bez klika" % (later[-1].get("target") or "pod"))
+            return False
+        return True
 
     def _hover_wait(self) -> None:
         """Posle pokreta: bar HOVER_SETTLE_SECONDS, pa do prvog novog stanja moda, najduze HOVER_WAIT_SECONDS."""
@@ -558,7 +696,7 @@ class PieHands:
         pos = self._target_pos(job)
         if pose is None or pos is None:
             return None
-        point = view.lifted(pos, self.memory.lift(job.target.get("type") or ""))
+        point = view.lifted(pos, self.memory.lift(lift_kind(job.target)))
         return view.project(pose, point, rect, self.memory.focal(rect.h), self.memory.mirror() or 1)
 
     def view_aim(self, job, rect) -> tuple[int, int, str] | Failure:
@@ -577,7 +715,7 @@ class PieHands:
             until = min(began + FIRST_TRY_SECONDS, _last_click(job) - SECOND_TRY_SECONDS)
         pose = self._pose()
         pos = self._target_pos(job)
-        aim = view.lifted(pos, self.memory.lift(job.target.get("type") or ""))     # telo mete, ne pod
+        aim = view.lifted(pos, self.memory.lift(lift_kind(job.target)))     # telo mete, ne pod
         camera = getattr(self.events, "camera", None)
         self.search = {"pose": dict(camera() or {}) if camera is not None else None, "fresh": pose is not None,
                        "pos": list(pos), "focal": round(self.memory.focal(rect.h), 1), "mirror": self.memory.mirror(),
@@ -650,20 +788,23 @@ class PieHands:
                                               "pos": pick.get("pos"), "target_id": hover.get("target_id")})
             if hovers and hovers[-1].get("target_id") == job.target.get("id"):
                 self.memory.hover_seen(True)
-                if step:
-                    self._note("meta nadjena posle %d ispravki (%d, %d)" % (step, x, y))
-                return x, y, "hover"
+                if self._hover_holds(job):
+                    if step:
+                        self._note("meta nadjena posle %d ispravki (%d, %d)" % (step, x, y))
+                    return x, y, "hover"
+                hovers = hovers + self._late_hovers
             touched = [_pick_pos(h) for h in hovers if h.get("target_id") == job.target.get("id")]
             touched = [t for t in touched if t is not None]
             if touched:
                 # Kursor je presao preko mete; ta tacka je na ivici mete (tu je usao), pa cilj ide pola puta ka njoj.
                 aim = tuple((a + b) / 2.0 for a, b in zip(aim, touched[-1]))
-            picked = _pick_pos(hovers[-1]) if hovers else None
+            usable = model_hovers(hovers, job.target)
+            picked = _pick_pos(usable[-1]) if usable else None
             if pose is not None:
                 after = self._pose()
                 pose = after or pose
                 if picked is not None and after is not None and after == before:
-                    found = self.learn_from_hover(after, hovers, path, rect)
+                    found = self.learn_from_hover(after, usable, path, rect)
                     if found is not None:
                         pairs.append(found + (step,))
                         self.search["hovers"][-1]["hit"] = list(found[0])
@@ -685,6 +826,8 @@ class PieHands:
                 if nudged or (hovers and not fresh):
                     break                 # nista novo (hover bez tacke sveta): ista tacka bi dala isti hover
                 nudged, nxt = True, (computed[0], computed[1] - VIEW_UP_PX)   # od izracunate tacke, bez pomaka
+            near = picked is not None and math.hypot(picked[0] - floor[0], picked[2] - floor[2]) <= NEAR_TARGET_METERS
+            nxt = damp_step((x, y), nxt, near)
             nxt = (int(round(nxt[0])), int(round(nxt[1])))
             if not view.in_safe(rect, *nxt):
                 self._note("ispravka vodi van sigurnog dela ekrana (%d, %d)" % nxt)
@@ -787,6 +930,8 @@ class PieHands:
         until: posle ovoga se ne pritiska (rok prvog pokusaja). Ako se polozaj kamere posle pritiska
         nije nimalo promenio, smatra se zastarelim (self._stale) dok igra ne javi drugi.
         """
+        if not PAN_WITH_KEYS:
+            return Failure("kamera tasterima iskljucena")
         retry = False
         if not self.memory.pan_works():
             if not self.memory.pan_retry():
@@ -867,7 +1012,40 @@ class PieHands:
             low, high = view.LIFT_LIMITS
             lift = picked[1] - pos[1]
             if low <= lift <= high:
-                self.memory.add_lift(job.target.get("type") or "", lift)
+                self.memory.add_lift(lift_kind(job.target), lift)
+
+    # ------------------------------------------------------------ Enter: kamera na Sima (dan D)
+    def ground_at(self, x: int, y: int) -> tuple[float, float, float] | None:
+        """Kursor (ljudski, bez zamaha) do (x, y): tacka sveta pod njim iz poslednjeg hovera, ili None."""
+        n0 = self.events.last_n()
+        self.hands.move_to(x, y, overshoot=False, precise=False)
+        self._hover_wait()
+        hovers = self.events.since(n0, "hover")
+        return _pick_pos(hovers[-1]) if hovers else None
+
+    def center_on_sim(self, pos: list) -> bool:
+        """Enter (kamera na Sima), pa provera hoverom kod sredine ekrana. Pamti uspeh u ClickMemory."""
+        rect = self._rect or (self.area() if self.area is not None else None)
+        if rect is None or not pos:
+            return False
+        self._rect, self.hands.bounds = rect, rect
+        self.hands.tap("enter")
+        self.sleep(PAN_SETTLE_SECONDS)
+        rng = self.hands.rng
+        deadline = self.now() + ENTER_WAIT_SECONDS
+        ok = False
+        while True:
+            # Proba 29.11: provera odmah posle Entera je videla kameru na pola puta - ceka se dok ne stigne.
+            angle, radius = rng.uniform(0.0, 2.0 * math.pi), rng.uniform(*CENTER_SPREAD_PX)
+            x, y = self._inside(rect.x + rect.w / 2 + radius * math.cos(angle), rect.y + rect.h / 2 + radius * math.sin(angle))
+            ground = self.ground_at(x, y)
+            ok = ground is not None and math.hypot(ground[0] - float(pos[0]), ground[2] - float(pos[2])) <= ENTER_NEAR_METERS
+            if ok or self.now() >= deadline:
+                break
+            self.sleep(ENTER_CHECK_EVERY)
+        self.memory.enter_moved(ok)
+        self._note("Enter: kamera %s" % ("na Simu" if ok else "nije na Simu"))
+        return ok
 
     def path_texts(self, menu: dict) -> list[str | None]:
         """Natpisi puta do LUMI-ine stavke (kategorije pa stavka) iz `want.path` meni-dogadjaja."""
@@ -912,7 +1090,8 @@ class PieHands:
             self._learn_focused(job, hovers, path, rect)
             if hovers and hovers[-1].get("target_id") == target.get("id"):
                 self.memory.hover_seen(True)
-                return x, y, dy, "hover"
+                if self._hover_holds(job):
+                    return x, y, dy, "hover"
         self.memory.hover_seen(seen)
         self._note("hover nije potvrdio metu ni u jednoj od %d tacaka - bez klika naslepo" % tried)
         return Failure("hover nije potvrdio metu")
@@ -920,6 +1099,10 @@ class PieHands:
     # ------------------------------------------------------------ otvaranje
     def open(self, job, x: int, y: int) -> dict | Failure:
         """Klik na predmet. Vraca 'menu' dogadjaj moda ako je to meni mete, inace Failure (meni je zatvoren)."""
+        if not self.clear_menu():
+            # Dan D: meni od proslog posla je ostao na ekranu - klik na predmet bi ga pogodio (proba 28.11.).
+            self._note("meni od proslog posla je i dalje na ekranu - bez klika na predmet")
+            return Failure("meni je ostao na ekranu", retry=False)
         n0 = self.events.last_n()
         self._click = (x, y)
         blocked = self._blocked()
@@ -930,7 +1113,7 @@ class PieHands:
         if event is None:
             self._note("klik (%d, %d) nije otvorio meni" % (x, y))
             return Failure("klik nije otvorio meni", missed_target=True)
-        self._texts = [label.text for label in menu_labels(event, self.strings)]
+        self._menu_opened(event)
         target = job.target
         if event.get("target_id") == target.get("id"):
             return event
@@ -960,7 +1143,8 @@ class PieHands:
             if spot is None:
                 self._note("natpis nije nadjen: %s" % text)
                 self.close()
-                return Failure("natpis nije nadjen: %s" % text)
+                # Dan D: isti meni nece imati drugacije stavke - drugi pokusaj je samo zaglavljivanje na ekranu.
+                return Failure("natpis nije nadjen: %s" % text, retry=False)
             blocked = self._blocked()
             if blocked:
                 self._note("klik zabranjen: %s" % blocked)
@@ -973,6 +1157,17 @@ class PieHands:
                     self._note("klik zabranjen: %s" % blocked)
                     self.close()
                     return Failure(blocked, retry=False)
+            confirmed = self._confirm_spot(text, spot, current)
+            if confirmed is None:
+                # Meni se pomerio posle citanja (proba 28.10. i 28.11.: "pogresna stavka"): procitaj ponovo.
+                self._note("natpis \"%s\" nije potvrdjen na (%d, %d) - citam ponovo" % (text, spot[0], spot[1]))
+                spot = self._locate(menu, text, current)
+                confirmed = None if spot is None else self._confirm_spot(text, spot, current)
+            if confirmed is None:
+                self._note("natpis se pomerio: %s" % text)
+                self.close()
+                return Failure("natpis se pomerio", retry=False)
+            spot = confirmed
             self.hands.click(*spot)
             if depth < len(labels) - 1:
                 label = next((l for l in current if screen.normalize(l.text) == screen.normalize(text)), None)
@@ -991,6 +1186,7 @@ class PieHands:
                 match = find_label(found_in, text, expected)
             if match is not None:
                 spot = found_in.at(match)
+                self._note("natpis \"%s\": procitano \"%s\" (%.2f)" % (text, match.text, match.score))
                 if index is not None:
                     self._remember(len(expected), index, spot)
                 return spot
@@ -1009,9 +1205,39 @@ class PieHands:
                 cx, cy = self._click
                 x, y = self._inside(cx + radius * self._rect.h * math.cos(math.radians(angle)),
                                     cy + radius * self._rect.h * math.sin(math.radians(angle)))
-                self._note("natpis \"%s\" nije procitan - klik na zapamceno mesto (%d, %d)" % (text, x, y))
-                return x, y
+                # Dan D: zapamceno mesto je samo mesto gde se cita uvecano - nikad klik naslepo.
+                seen = self._guess_view((x, y))
+                match = find_label(seen, text, expected)
+                if match is not None:
+                    self._note("natpis \"%s\" procitan uvecano na zapamcenom mestu" % text)
+                    return seen.at(match)
+                self._note("natpis \"%s\" nije procitan ni na zapamcenom mestu (%d, %d) - bez klika" % (text, x, y))
         return None
+
+    def _confirm_spot(self, text: str, spot: tuple[int, int], current) -> tuple[int, int] | None:
+        """Natpis procitan ponovo oko `spot` neposredno pre klika: mesto iz tog citanja, ili None (pomerio se)."""
+        rect, (x, y) = self._rect, spot
+        left, top = max(rect.x, x - CONFIRM_HALF_W_PX), max(rect.y, y - LABEL_CONFIRM_PX)
+        right = min(rect.x + rect.w, x + CONFIRM_HALF_W_PX)
+        bottom = min(rect.y + rect.h, y + LABEL_CONFIRM_PX)
+        region = screen.Rect(left, top, right - left, bottom - top)
+        image = self.grab(region)
+        seen = windows.View(region, image, self.read_crop(image, 2))
+        match = find_label(seen, text, [label.text for label in current])
+        if match is None:
+            return None
+        found = seen.at(match)
+        return found if math.hypot(found[0] - x, found[1] - y) <= LABEL_CONFIRM_PX else None
+
+    def _guess_view(self, spot: tuple[int, int]) -> windows.View:
+        """Isecak oko zapamcenog mesta natpisa, procitan uvecano (GUESS_READ_SCALE)."""
+        rect, (x, y) = self._rect, spot
+        left, top = max(rect.x, x - CONFIRM_HALF_W_PX), max(rect.y, y - 2 * LABEL_CONFIRM_PX)
+        right = min(rect.x + rect.w, x + CONFIRM_HALF_W_PX)
+        bottom = min(rect.y + rect.h, y + 2 * LABEL_CONFIRM_PX)
+        region = screen.Rect(left, top, right - left, bottom - top)
+        image = self.grab(region)
+        return windows.View(region, image, self.read_crop(image, GUESS_READ_SCALE))
 
     def _crop_view(self) -> windows.View:
         """Isecak PIE_RADIUS oko tacke klika, procitan uvecano (sitna slova)."""
@@ -1048,39 +1274,157 @@ class PieHands:
     def _visible(self, view, texts) -> list[str]:
         return [text for text in texts if screen.find_text(view.lines, text)]
 
+    def _late_menu(self) -> None:
+        """Meni koji je mod javio posle roka, ili koji je otvorio klik u prazno: i on mora da se zatvori."""
+        if self._menu_n is None:
+            self._menu_n = self.events.last_n()
+            return
+        late = self.events.since(self._menu_n, "menu")
+        if late:
+            self._menu_opened(late[-1])
+
+    def _menu_opened(self, event: dict) -> None:
+        self._menu_n = max(self._menu_n or 0, event.get("n") or self.events.last_n())
+        self._menu_at = self.now()
+        self._texts = [label.text for label in menu_labels(event, self.strings) if label.text]
+        self.pending = list(self._texts)
+
+    def menu_on_screen(self, view, texts) -> bool:
+        """Da li se na slici vidi BILO KOJI kruzni meni: po izgledu natpisa, ili po natpisima koje ruke ocekuju."""
+        labels = [line for line in screen.pie_labels(view.image, view.lines)
+                  if self.now() >= self._ignored.get(screen.normalize(line.text), float("-inf"))]
+        if labels:
+            return True
+        near = self._near(view) if self._click is not None and self._rect is not None else view
+        if self._visible(near, texts) or self._visible(near, [MORE_TEXT]):
+            return True
+        # Natpisi van kruga oko klika: meni je negde drugde; jedna rec moze biti slucajna (HUD), dve nisu.
+        return len(set(self._visible(view, list(texts) + [MORE_TEXT]))) >= 2
+
+    def clear_menu(self) -> bool:
+        """Pre svakog posla i posle svakog neuspeha: ekran mora da bude bez ijednog menija. True = jeste.
+
+        Proba 30.11. 20:10: meni od Summer je ostao 53 s, a ruke su dva puta trazile Liberty ispod njega.
+        """
+        if self._rect is None:
+            self._rect = self.game_rect()
+        self._late_menu()
+        texts = list(self.pending or self.left_open)
+        if not texts:
+            view = self.eyes.look(1)
+            if view.image is not None and blocker.is_blocked(view.image):
+                return True       # zatamnjen ekran: to je prozor igre (dugmad lice na natpise), njega resavaju drugi
+            if not self.menu_on_screen(view, []):
+                return True
+            self._note("na ekranu je meni koji ruke nisu zapamtile (%s) - prvo se zatvara" % ", ".join(
+                line.text for line in screen.pie_labels(view.image, view.lines)[:4]))
+        return self._close(texts)
+
     def close(self) -> bool:
-        """Zatvara meni koji je na ekranu. Esc samo ako se vidi natpis menija; True = meni vise nije vidljiv."""
-        texts, self._texts = self._texts, []
+        """Zatvara meni koji su ruke otvorile i proveri da ga nema; True = ekran je bez menija."""
+        texts, self._texts = list(self._texts or self.pending), []
         if not texts or self._rect is None:
+            self.left_open = []
             return True
-        window_open = getattr(self.events, "window_open", None)
-        if window_open is not None and window_open() is not None:
-            return False      # prozor igre je otvoren: Esc/klik bi ga pogodili, a meni je ionako nestao
-        if not self._visible(self.eyes.look(1), texts):
+        return self._close(texts)
+
+    def _settle_menu(self) -> None:
+        """Mod javi meni cim je otvoren, a igra ga crta jos malo: pre toga se sa slike ne sme nista zakljuciti."""
+        wait = MENU_DRAWN_SECONDS - (self.now() - self._menu_at)
+        if wait > 0:
+            self.sleep(wait)
+
+    def _close(self, texts: list[str]) -> bool:
+        """`pending` se brise TEK kad su dva pogleda (posle crtanja) potvrdila da menija nema.
+
+        Dotle ga pamte i sledeci posao i lutanje kursora (clear_menu), pa meni ne moze da ostane zaboravljen.
+        """
+        self.pending, self._texts = list(texts), []
+        self._settle_menu()
+        if self._window_open():
+            view = self.eyes.look(1)
+            if view.image is None or blocker.is_blocked(view.image):
+                return False      # pravi prozor preko ekrana: meni ostaje u `pending` dok prozor ne nestane
+            # Poziv ili poruka je samo mali telefon dole levo: meni i dalje stoji i zatvara se odmah (bez Esc).
+        for way in self._close_ways() + [None]:
+            if self._gone(texts):
+                self._late_menu()
+                if not self.pending or self.pending == list(texts):
+                    self.pending, self.left_open = [], []
+                    return True
+                texts = list(self.pending)       # klik u prazno je otvorio nov meni: i on se zatvara
+                self._texts = []
+                self._settle_menu()
+                if self._gone(texts):
+                    self.pending, self.left_open = [], []
+                    return True
+            if way is None:
+                break
+            if way == "esc" and self._window_open():
+                continue          # Esc bi odbio poziv
+            self._dismiss(way)
+            self.sleep(CLOSE_LOOK_SECONDS)
+            if way == "esc":
+                self._esc_opened_game_menu()
+            closed = not self.menu_on_screen(self.eyes.look(1), texts)
+            self._close_stats[way] = [n + d for n, d in zip(self._close_stats.get(way, [0, 0]), (closed, 1))]
+        known = {screen.normalize(text) for text in texts}
+        labels = screen.pie_labels(*(lambda v: (v.image, v.lines))(self.eyes.look(1)))
+        if labels and not any(screen.normalize(line.text) in known for line in labels):
+            # Nista ga ne zatvara, a nije nas meni: nije ni meni (neki natpis igre). Da ruke ne stoje zauvek.
+            self._note("natpis koji lici na meni, a ne zatvara se (%s) - neko vreme se ne gleda" % ", ".join(
+                line.text for line in labels[:3]))
+            for line in labels:
+                self._ignored[screen.normalize(line.text)] = self.now() + IGNORE_SECONDS
+            self.pending, self.left_open = [], []
             return True
-        by_click = self.memory.esc_opens_menu
-        self._dismiss(by_click)
-        self.sleep(CLOSE_LOOK_SECONDS)
-        view = self.eyes.look(1)
-        words = self._visible(view, GAME_MENU_WORDS)
-        if len(words) >= 2 and not by_click:
+        self.left_open = list(texts)
+        self._note("meni je ostao na ekranu (probano: %s)" % ", ".join(self._close_stats))
+        return False
+
+    def _close_ways(self) -> list[str]:
+        """Redom nacini zatvaranja. Esc u ovoj igri ume da otvori meni igre, pa je tada poslednji."""
+        clicks = sorted(("hud", "ground", "ground2"), key=lambda w: -(lambda ok, n: ok / n if n else 0.5)(*self._close_stats.get(w, [0, 0])))
+        return clicks + ["esc"] if self.memory.esc_opens_menu else ["esc"] + clicks
+
+    def _esc_opened_game_menu(self) -> None:
+        words = self._visible(self.eyes.look(1), GAME_MENU_WORDS)
+        if len(words) >= 2:
             self._note("Esc je otvorio meni igre (%s) - drugi Esc, od sada zatvaranje klikom u prazno" % ", ".join(words))
             self.hands.press("esc")
             self.memory.set_esc_opens_menu(True)
             self.sleep(CLOSE_LOOK_SECONDS)
-            view = self.eyes.look(1)
-            if self._visible(view, texts):
-                self._dismiss(True)
-                self.sleep(CLOSE_LOOK_SECONDS)
-                view = self.eyes.look(1)
-        closed = not self._visible(view, texts)
-        if not closed:
-            self._note("meni je ostao na ekranu")
-        return closed
 
-    def _dismiss(self, by_click: bool) -> None:
-        if by_click:
-            rect = self._rect
-            self.hands.click(*self._inside(rect.x + rect.w // 2, rect.y + rect.h // 2 + EMPTY_DY * rect.h))
-        else:
+    def _gone(self, texts) -> bool:
+        """Menija nema: dva pogleda sa razmakom (jedan moze da padne usred crtanja ili lose da procita)."""
+        for look in range(2):
+            if look:
+                self.sleep(CLOSE_LOOK_SECONDS)
+            if self.menu_on_screen(self.eyes.look(1), texts):
+                return False
+        return True
+
+    def _window_open(self) -> bool:
+        window_open = getattr(self.events, "window_open", None)
+        return window_open is not None and window_open() is not None
+
+    def _dismiss(self, way: str) -> None:
+        """'esc' ili klik van menija: 'hud' na traku sa satom (ispod nje nema sveta, pa ne otvara nov meni), 'ground' u svet.
+
+        Proba 30.11.: stari klik u prazno (sredina, +30%) je pogodio frizider i otvorio njegov meni.
+        """
+        if way == "esc":
             self.hands.press("esc")
+            return
+        rect, view = self._rect, self.eyes.look(1)
+        spots = [(int(round(rect.x + rect.w * fx)), int(round(rect.y + rect.h * fy))) for fx, fy in CLOSE_SPOTS[way]]
+        if way != "hud":          # traka sa satom je uz ivicu: uvlacenje od ivice bi je pomerilo na dugmad brzine
+            spots = [self._inside(*spot) for spot in spots]
+        boxes = []
+        for line in (screen.pie_labels(view.image, view.lines) or view.lines):
+            x, y, w, h = line.box
+            boxes.append((rect.x + x - EMPTY_MARGIN_PX, rect.y + y - EMPTY_MARGIN_PX, w + 2 * EMPTY_MARGIN_PX, h + 2 * EMPTY_MARGIN_PX))
+        free = [spot for spot in spots if not any(x <= spot[0] <= x + w and y <= spot[1] <= y + h for x, y, w, h in boxes)]
+        # Sto dalje od menija: klik ne sme ni slucajno na natpis koji citanje nije videlo.
+        cx, cy = self._click or (rect.x + rect.w // 2, rect.y + rect.h // 2)
+        self.hands.click(*(max(free or spots, key=lambda spot: math.hypot(spot[0] - cx, spot[1] - cy))))

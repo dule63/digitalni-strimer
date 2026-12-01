@@ -70,6 +70,35 @@ def _int(name: str, default: int) -> int:
         raise ConfigError(f"{name} mora biti ceo broj, a ne '{value}'.")
 
 
+SPEED_RANGE = (0.7, 1.2)   # ElevenLabs ne prima brzinu van ovoga
+
+
+def _float_in(name: str, default: float, low: float, high: float) -> float:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return default
+    try:
+        number = float(value)
+    except ValueError:
+        raise ConfigError(f"{name} mora biti broj (npr. {default}), a ne '{value}'.")
+    return min(high, max(low, number))
+
+
+def voice_speed() -> float:
+    """VOICE_SPEED iz .env (prazno = 0.8, proba 24.11.), secena na opseg koji ElevenLabs prima."""
+    return _float_in("VOICE_SPEED", 0.8, *SPEED_RANGE)
+
+
+def voice_model() -> str:
+    """VOICE_MODEL iz .env: ElevenLabs model (prazno = eleven_flash_v2_5, najbrzi)."""
+    return os.getenv("VOICE_MODEL", "").strip() or "eleven_flash_v2_5"
+
+
+def voice_stability() -> float:
+    """VOICE_STABILITY iz .env, 0-1 (prazno = 0.5): manje = zivlji glas, vise = ujednaceniji."""
+    return _float_in("VOICE_STABILITY", 0.5, 0.0, 1.0)
+
+
 class Config:
     def __init__(self) -> None:
         # Mock rezim: lokalni EventSub server iz Twitch CLI-ja.
@@ -106,6 +135,9 @@ class Config:
         # Nedelja 3. Prazno = bot i dalje samo ispisuje odgovor, bez glasa.
         self.elevenlabs_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
         self.elevenlabs_voice_id = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
+        self.voice_speed = voice_speed()
+        self.voice_model = voice_model()
+        self.voice_stability = voice_stability()
 
         # Avatar (Simli). Prazno = glas ide kroz lokalne zvucnike, bez lica.
         self.simli_api_key = os.getenv("SIMLI_API_KEY", "").strip()

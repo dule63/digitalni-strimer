@@ -66,6 +66,8 @@ WOBBLE_MAX_PX = 12                  # ...najvise ovoliko piksela
 WOBBLE_WAVES = (2, 3)               # pola-talasa preko pokreta: 1-2 promene zakrivljenosti
 # Igrac uzme mis: ruke cekaju ovoliko sekundi mira pre nego sto nastave.
 PLAYER_QUIET_SECONDS = 10.0
+# Razlog kad ruke stoje zbog prekidaca korisnika (Ctrl+Alt+P): mod tada ne preuzima radnju.
+OPERATOR_STOP = "zaustavio korisnik"
 # Dok se drzi taster (kamera), mis i prvi plan se proveravaju na ovoliko.
 HOLD_STEP_SECONDS = 0.05
 
@@ -83,7 +85,14 @@ KEYS = {
     "home": (0x47, True),
     "end": (0x4F, True),
     "delete": (0x53, True),
+    # Tasteri igre (tastatura, dan D): brzina, pauza, paneli, kamera. US raspored, nijedan nije prosiren.
+    "1": (0x02, False), "2": (0x03, False), "3": (0x04, False), "0": (0x0B, False),
+    "p": (0x19, False), "o": (0x18, False), "r": (0x13, False), "l": (0x26, False), "j": (0x24, False),
+    "g": (0x22, False), "i": (0x17, False), "y": (0x15, False),
+    "w": (0x11, False), "a": (0x1E, False), "s": (0x1F, False), "d": (0x20, False),
+    "z": (0x2C, False), "x": (0x2D, False), ",": (0x33, False), ".": (0x34, False),
 }
+KEY_HESITATE_SECONDS = (0.15, 0.6)   # covek kratko okleva pre tastera
 SHIFT_SCAN = 0x2A
 
 INPUT_MOUSE = 0
@@ -300,6 +309,8 @@ class Hands:
         self.bounds = None
         # Pauza igraca: tudji pokret misa zaustavlja ruke dok mis ne miruje PLAYER_QUIET_SECONDS.
         self._player_pause = False
+        # Prekidac korisnika (Ctrl+Alt+P na strimu): dok je ukljucen, ruke ne rade nista.
+        self.operator_hold = False
         self._player_at: tuple[int, int] | None = None  # gde smo poslednji put videli kursor u pauzi
         self._player_since = 0.0                        # od kada kursor miruje
         # Zove se sa True kad pauza pocne i sa False kad se zavrsi.
@@ -312,6 +323,8 @@ class Hands:
 
     def ready(self) -> str | None:
         """None = ruke smeju da rade; inace razlog zasto ne."""
+        if self.operator_hold:
+            return OPERATOR_STOP
         if self.watch():
             return "igrac koristi mis"
         exe = self.backend.foreground_exe()
@@ -570,6 +583,16 @@ class Hands:
             self.backend.key(scan, False, extended)
             if times > 1:
                 self._pause(0.03, 0.07)
+
+    def tap(self, name: str) -> None:
+        """Jedan pritisak tastera igre posle kratkog oklevanja; igrac koji drzi mis ili igra van prvog plana: HandsStopped."""
+        self.keep_watch()
+        self._check_focus()
+        self._check_cursor()
+        self._pause(*KEY_HESITATE_SECONDS)
+        self._check_focus()
+        self._check_cursor()
+        self.press(name)
 
     def hold(self, name: str, seconds: float) -> None:
         """Drzi taster (strelice: pomeranje kamere) ovoliko sekundi. Taster se uvek pusti, i kad ruke stanu."""

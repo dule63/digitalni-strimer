@@ -18,8 +18,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 # Mod: lazna igra + Python 3.7. Bot: Python iz .venv.
-MOD_TESTS = ["autoload", "reload", "scan", "names", "dialogs", "windows", "world", "clicks", "inspect", "catalog", "safety", "life", "m2", "m3"]
-BOT_TESTS = ["strings", "rules", "hands", "view", "worldprobe", "pie", "actions", "popups", "lead", "turns", "prompts", "chat", "compare"]
+MOD_TESTS = ["autoload", "reload", "scan", "people", "names", "dialogs", "windows", "world", "clicks", "inspect", "catalog", "safety", "life", "coverage", "m2", "m3"]
+BOT_TESTS = ["strings", "situations", "social", "rules", "hands", "view", "worldprobe", "pie", "actions", "popups", "lead", "turns", "prompts", "chat", "compare", "hotkeys", "stage", "talk", "keys", "blocker"]
 
 
 def python37() -> list[str]:

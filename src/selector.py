@@ -7,6 +7,7 @@ i prodje kratka pauza, bira se najzanimljivija.
 
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import safety
@@ -44,21 +45,28 @@ class MessageSelector:
         cooldown_seconds: float = 3.0,
         context_size: int = 20,
         max_age_seconds: float = 60.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.bot_name = bot_name.lower()
         # Pauza od kraja jednog odgovora do izbora sledeceg.
         self.cooldown = cooldown_seconds
+        self.base_cooldown = cooldown_seconds
+        self._pending_pause: float | None = None   # pause_after: duza pauza posle sledeceg done()
+        self.clock = clock
+        # Koliko LUMI "cita" poruku pre nego sto moze da je izabere (Stage postavlja 3-7 s).
+        self.read_delay: Callable[[ChatMessage], float] = lambda msg: 0.0
         self.max_age = max_age_seconds
         # Kontekst koji ide modelu - ukljucuje i poruke na koje se ne odgovara.
         self.context: deque[ChatMessage] = deque(maxlen=context_size)
         self.candidates: list[ChatMessage] = []
+        self._passed: list[ChatMessage] = []   # ostale iz poslednjeg izbora (pick)
         self.last_reply_at = float("-inf")
         # Gledalac -> kad je izabrana njegova poruka.
         self._answered_at: dict[str, float] = {}
 
     def add(self, user: str, text: str) -> None:
         """Prima poruku iz chata. Filtrirane ulaze u kontekst, ali ne u izbor."""
-        msg = ChatMessage(user=user, text=text.strip(), received_at=time.monotonic())
+        msg = ChatMessage(user=user, text=text.strip(), received_at=self.clock())
         self.context.append(msg)
 
         allowed, _ = safety.allow_incoming(text)
@@ -84,10 +92,10 @@ class MessageSelector:
 
     def add_own(self, text: str) -> None:
         """LUMI-ina izgovorena recenica - da zna sta je vec rekla."""
-        self.context.append(ChatMessage(user=OWN_LABEL, text=text, received_at=time.monotonic()))
+        self.context.append(ChatMessage(user=OWN_LABEL, text=text, received_at=self.clock()))
 
     def add_event(self, text: str) -> None:
-        self.context.append(ChatMessage(user=EVENT_LABEL, text=text, received_at=time.monotonic()))
+        self.context.append(ChatMessage(user=EVENT_LABEL, text=text, received_at=self.clock()))
 
     def _score(self, msg: ChatMessage) -> float:
         """Vise je zanimljivije. Namerno prosto - dorada dolazi sa iskustvom."""
@@ -114,26 +122,46 @@ class MessageSelector:
 
     def cooldown_left(self) -> float:
         """Koliko jos traje pauza posle poslednjeg govora."""
-        return max(0.0, self.last_reply_at + self.cooldown - time.monotonic())
+        return max(0.0, self.last_reply_at + self.cooldown - self.clock())
+
+    def _read_at(self, msg: ChatMessage) -> float:
+        return msg.received_at + self.read_delay(msg)
 
     def seconds_until_ready(self) -> float | None:
-        """Koliko jos do sledeceg izbora. None = nema kandidata, ceka se poruka."""
-        now = time.monotonic()
+        """Koliko jos do sledeceg izbora (pauza je prosla i bar jedna poruka je procitana). None = nema kandidata."""
+        now = self.clock()
         self._drop_stale(now)
         if not self.candidates:
             return None
-        return max(0.0, self.last_reply_at + self.cooldown - now)
+        first_read = min(self._read_at(m) for m in self.candidates)
+        return max(0.0, self.last_reply_at + self.cooldown - now, first_read - now)
 
     def pick(self) -> tuple[ChatMessage | None, list[ChatMessage]]:
         """Vraca poruku za odgovor (ili None) i kontekst chata."""
         if self.seconds_until_ready() != 0.0:
             return None, list(self.context)
 
-        best = max(self.candidates, key=self._score)
-        self.candidates.clear()
-        self._answered_at[best.user] = time.monotonic()
+        now = self.clock()
+        read = [m for m in self.candidates if self._read_at(m) <= now]
+        best = max(read, key=self._score)
+        # Ostale procitane cekaju u _passed: ako LUMI ovu preskoci (SKIP), restore_passed ih vraca.
+        # Neprocitane (stigle malopre) ostaju kandidati.
+        self._passed = [m for m in read if m is not best]
+        self.candidates = [m for m in self.candidates if m not in read]
+        self._answered_at[best.user] = self.clock()
         return best, list(self.context)
+
+    def pause_after(self, seconds: float) -> None:
+        """Posle ovog govora (odgovor chatu) pauza do sledeceg izbora je duza; vazi samo jednom."""
+        self._pending_pause = seconds
+
+    def restore_passed(self) -> None:
+        """Izabrana poruka nije dobila odgovor (SKIP ili greska): ostale iz istog izbora opet cekaju."""
+        self.candidates = self._passed + self.candidates
+        self._passed = []
 
     def done(self) -> None:
         """LUMI je zavrsila odgovor - odavde se racuna pauza do sledeceg."""
-        self.last_reply_at = time.monotonic()
+        self.last_reply_at = self.clock()
+        self.cooldown = self._pending_pause if self._pending_pause is not None else self.base_cooldown
+        self._pending_pause = None

@@ -20,7 +20,7 @@ from brain import Brain  # noqa: E402
 from prompts import PromptError, PromptLibrary, render  # noqa: E402
 from selector import OWN_LABEL  # noqa: E402
 from simsbot.hands.windows import Target  # noqa: E402
-from simsbot.lead import build_turn_prompt  # noqa: E402
+from simsbot.lead import build_turn_prompt, job_label  # noqa: E402
 from simsbot.window_lead import (  # noqa: E402
     build_window_prompt, clean_text, fallback, offer, rows_for_hands)
 
@@ -56,6 +56,8 @@ brain = Brain(api_key="test")  # klijent se ne koristi: zovu se samo funkcije ko
 
 golden("chat_reply.txt", brain._build_prompt("mile", "lumi jel ti se svidja igra?", CONTEXT))
 golden("chat_reply_empty.txt", brain._build_prompt("mile", "lumi jel ti se svidja igra?", []))
+golden("chat_reply_game.txt", brain._build_prompt("mile", "sta kuvas?", CONTEXT,
+       game="In The Sims 4 you play Andrew Ivanov. Right now: Cook Mac and Cheese. Mood: Happy (1/3)."))
 golden("chat_idle.txt", brain._build_idle_prompt("ask chat a question", CONTEXT, 95.4))
 golden("chat_event.txt", brain._build_event_prompt("new follower: kuma", CONTEXT))
 
@@ -88,6 +90,9 @@ golden("sims_turn_full.txt", build_turn_prompt(
     why="Andrew is free: nothing running, nothing queued. Decide what happens next.",
     notes=["Social is empty.", "School starts in 1 h 35 min (16:00)."],
     happened=["Mila came home.", "The phone rang."]))
+golden("sims_turn_chat.txt", build_turn_prompt(
+    FULL_STATE, FULL_OPTIONS, FULL_HISTORY, strings=None, chat=["mile: cook something!", "ana: lumi hi"]))
+check("bez chata pise da je tih", "Chat is quiet right now." in build_turn_prompt(FULL_STATE, FULL_OPTIONS, FULL_HISTORY), True)
 golden("sims_turn_minimal.txt", build_turn_prompt({"name": "Andrew Lewandowski"}, [], [], strings=None))
 
 # ---------------------------------------------------------------- prozori igre
@@ -209,6 +214,74 @@ check("pravi registar ima svih pet sablona",
       ["chat_event", "chat_idle", "chat_reply", "sims_turn", "sims_window"])
 check("pravi sablon bez polja daje PromptError", raises(lambda: render("chat_reply", history="x")) is not None, True)
 
+
+print("\n== korak C: ljudi, razgovor i odnosi u pitanju ==")
+from simsbot.strings import option_text  # noqa: E402
+
+
+def person_p(pid, name, household=False, friendship=20.0, bits=(), **extra):
+    row = {"id": pid, "name": name, "household": household, "here": "house", "service": False, "at_door": False,
+           "friendship": friendship, "romance": 0.0, "bits": list(bits), "doing": None}
+    row.update(extra)
+    return row
+
+
+DAVID_P = person_p("901", "David Rogers", household=True, friendship=35.0, bits=["Friend"], doing="stove Cook Passive")
+MIA_P = person_p("902", "Mia Moon", here="lot", at_door=True, friendship=5.0)
+SEVEN = [person_p(str(900 + i), "Person%d Last" % i, friendship=float(i)) for i in range(7)]
+
+
+def prompt_with(people, talk=None):
+    st = dict(FULL_STATE, people=people)
+    if talk is not None:
+        st["talk"] = talk
+    return build_turn_prompt(st, [], [], TEXTS, "why", [], [], [])
+
+
+def line_starting(text, prefix):
+    return next((line for line in text.splitlines() if line.startswith(prefix)), "")
+
+
+text = prompt_with([DAVID_P, MIA_P])
+check("ljudi u pitanju", line_starting(text, "People here:"),
+      "People here: David (housemate, stove Cook Passive; Friend, friendship 35), Mia (guest, at the door; friendship 5).")
+check("bez ljudi bez bloka", "People here" in prompt_with([]), False)
+check("razgovor u pitanju", "Talking with: David." in prompt_with([DAVID_P], {"with": ["901"], "incoming": []}), True)
+check("odnosi u profilu", line_starting(text, "Relationships:"), "Relationships: David (Friend, 35), Mia (5).")
+check("odnosi u profilu, najvise 5", line_starting(prompt_with(SEVEN), "Relationships:").count("("), 5)
+check("najvise 6 ljudi", line_starting(prompt_with(SEVEN), "People here:").count("("), 6)
+# Proba 27.11: sirove oznake igre (SocialContext, SpecialBits, "family Target IsSonOrDaughterOf Actor") su sum
+# u pitanju (i deo okidaca odbijanja); ostaje ono sto bi covek rekao.
+ERVIN_P = person_p("903", "Ervin Rogers", household=True, friendship=79.4, doing="sim-stand",
+                   bits=["SocialContext Casual", "SocialContext Fun Casual", "SpecialBits Greeted", "bit NoLongerFriends",
+                         "family Target IsSonOrDaughterOf Actor", "good friends", "has met"])
+check("oznake odnosa citljive", line_starting(prompt_with([ERVIN_P]), "People here:"),
+      "People here: Ervin (housemate, sim-stand; family, good friends, friendship 79.4).")
+check("oznaka 'relationshipbit X' je samo X", line_starting(prompt_with([dict(ERVIN_P, bits=["relationshipbit CoWorkers"])]),
+                                                             "Relationships:"), "Relationships: Ervin (CoWorkers, 79.4).")
+check("osecanja igre (sentimentBit) nisu oznake odnosa",
+      line_starting(prompt_with([dict(ERVIN_P, bits=["sentimentBit Actor AdoringTo Target ST generic", "good friends"])]),
+                    "Relationships:"), "Relationships: Ervin (good friends, 79.4).")
+check("odnosi citljivi", line_starting(prompt_with([ERVIN_P]), "Relationships:"),
+      "Relationships: Ervin (family, good friends, 79.4).")
+check("posao bez starosnog dela imena (career_Adult_Entertainer)",
+      [job_label({"name": "Adult Entertainer"}), job_label({"name": "Teen Barista"}),
+       job_label({"name": "Teen HighSchool", "category": "School"}), job_label({"name": "Astronaut"})],
+      ["Entertainer", "Barista", "School", "Astronaut"])
+CHAT_P = {"id": "901:9501:0", "action": "mixer social Chat targeted Friendly", "object": "David Rogers",
+          "target": "other", "person": "901", "category": "7001", "social_kind": "friendly"}
+GREET_P = {"id": "902:1", "action": "social Greet Neighbor", "object": "Mia Moon", "target": "other", "person": "902"}
+PHONE_P = {"id": "phone:1:0", "action": "phone Picker Chat", "object": "phone", "source": "phone", "distance": 0.0}
+SELF_P = {"id": "800:1", "action": "sim Daydream", "object": "Ervin Rogers", "target": "self", "distance": 0.0}
+check("tekst miksera", option_text(CHAT_P, None), "mixer social Chat targeted Friendly (David, Friendly)")
+check("tekst radnje na Simu", option_text(GREET_P, None), "social Greet Neighbor (Mia)")
+check("tekst telefona", option_text(PHONE_P, None), "Phone: phone Picker Chat")
+check("tekst radnje na sebi", option_text(SELF_P, None), "sim Daydream (self)")
+listing = build_turn_prompt(FULL_STATE, [PHONE_P, SELF_P], [], None, "why", [], [], [])
+check("telefon i sebe bez razdaljine", ("1. Phone: phone Picker Chat" in listing, "2. sim Daydream (self)" in listing),
+      (True, True))
+PERSONA_TEXT = (REPO / "persona" / "sims.md").read_text(encoding="utf-8")
+check("persona ima drustvo", "## Social life" in PERSONA_TEXT, True)
 
 print()
 print("SVE PROLAZI" if ok else "IMA PADOVA")

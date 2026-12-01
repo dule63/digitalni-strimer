@@ -23,6 +23,17 @@ BACKOFF_FACTOR = 1.5
 # Isti potez se ne ponavlja dok ne prodje ovoliko drugih.
 NO_REPEAT = 3
 
+# Samo na strimu uz igru (StageIdle): posle recenice iz igre ne govori odmah preko nje, a dok Sim spava
+# (do 2 min bez radnji) prica monolog iz SLEEP_PARTS delova sa kratkim pauzama.
+IDLE_MIN_GAP_SECONDS = 4.0
+SLEEP_GAP_SECONDS = 8.0
+SLEEP_PARTS = 3
+# Oznake na pocetku teme u idle.md: samo uz igru / samo dok Sim spava.
+GAME_TAG, SLEEP_TAG = "[game] ", "[sleep] "
+
+CONTINUE_MOVE = "Keep going with the same story or theory you just started: the next part, and make it more ridiculous."
+FINISH_MOVE = "Last part of the same story or theory: end it with one line that pays the whole thing off."
+
 OPENING_MOVE = (
     "The stream just started. Open it: say hi to whoever is here and set the "
     "vibe for today. Don't ask how everyone is doing."
@@ -73,13 +84,17 @@ class IdleChatter:
         if not self._opened:
             return OPENING_MOVE
 
-        moves = self._load()
+        moves = self._allowed(self._load())
         fresh = [m for m in moves if m not in self._recent] or moves
         if not fresh:
             return FALLBACK_MOVE
         move = random.choice(fresh)
         self._recent.append(move)
         return move
+
+    def _allowed(self, moves: list[str]) -> list[str]:
+        """Teme koje sada imaju smisla: ovde (bez igre) samo one bez oznake."""
+        return [m for m in moves if not m.startswith((GAME_TAG, SLEEP_TAG))]
 
     def _load(self) -> list[str]:
         """Cita poteze iz persona/idle.md, ponovo kad se fajl promeni."""
@@ -103,3 +118,57 @@ class IdleChatter:
             self._recent.clear()
             log.info("Teme za caskanje ucitane (%d).", len(self._moves))
         return self._moves
+
+
+class StageIdle(IdleChatter):
+    """Pricanje u tisini dok LUMI igra (stage.py).
+
+    Razlika od IdleChatter: recenice iz igre ne vracaju brojac na pocetak (zbog toga je u pet dana proba
+    progovorila 10 puta) i pauza ne raste kad chat cuti, jer gledaoci ipak gledaju.
+    """
+
+    def __init__(self, base_seconds: float, clock=time.monotonic, moves_path: Path = MOVES_PATH) -> None:
+        super().__init__(base_seconds, base_seconds, moves_path)
+        self.clock = clock
+        self.in_game = False
+        self.sleeping = False
+        self._last_activity = self._last_speech = clock()
+        self._part = 0   # koliko je delova monologa dok Sim spava vec receno
+
+    def chat_activity(self) -> None:
+        self._last_activity = self.clock()
+        self._part = 0   # chat je prekinuo monolog
+
+    def spoke(self, kind: str = "idle") -> None:
+        self._last_speech = self.clock()
+        if kind not in ("game", "canned"):
+            self._last_activity = self._last_speech
+        if kind == "idle":
+            self._opened = True
+
+    def quiet_for(self) -> float:
+        return self.clock() - self._last_activity
+
+    def seconds_until_due(self) -> float:
+        interval = min(self.base, SLEEP_GAP_SECONDS) if self.sleeping else self.base
+        return max(0.0, interval - self.quiet_for(), IDLE_MIN_GAP_SECONDS - (self.clock() - self._last_speech))
+
+    def next_move(self) -> str:
+        if not self.sleeping or not self.in_game or not self._opened:
+            self._part = 0
+            return self._clean(super().next_move())
+        self._part = self._part % SLEEP_PARTS + 1
+        if self._part == 1:
+            return self._clean(super().next_move())
+        return FINISH_MOVE if self._part == SLEEP_PARTS else CONTINUE_MOVE
+
+    @staticmethod
+    def _clean(move: str) -> str:
+        return move.removeprefix(GAME_TAG).removeprefix(SLEEP_TAG)
+
+    def _allowed(self, moves: list[str]) -> list[str]:
+        if not self.in_game:
+            return super()._allowed(moves)
+        if self.sleeping:
+            return [m for m in moves if m.startswith(SLEEP_TAG)] or super()._allowed(moves)
+        return [m for m in moves if not m.startswith(SLEEP_TAG)]
