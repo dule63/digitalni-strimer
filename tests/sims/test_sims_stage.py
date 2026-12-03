@@ -39,7 +39,7 @@ class FakeBrain:
         self.answer = answer
         self.calls = []
 
-    async def respond(self, user, text, context, game=""):
+    async def respond(self, user, text, context, game="", worn=()):
         self.calls.append((user, text, game))
         return self.answer
 
@@ -292,11 +292,17 @@ class FakeStage:
     def set_sleeping(self, sleeping):
         pass
 
+    def set_away(self, away):
+        pass
+
     def set_game(self, summary):
         self.game = summary
 
     def say_game(self, text, made_at):
         self.lines.append(text)
+
+    def worn_now(self):
+        return []
 
     def recent_chat(self):
         return ["mile: hi"]

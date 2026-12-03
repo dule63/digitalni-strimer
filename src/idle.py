@@ -20,8 +20,13 @@ SEPARATOR = "\n---\n"
 
 # Svaki sledeci razmak je ovoliko puta duzi, do zadatog maksimuma.
 BACKOFF_FACTOR = 1.5
-# Isti potez se ne ponavlja dok ne prodje ovoliko drugih.
-NO_REPEAT = 3
+# Isti potez se ne ponavlja dok ne prodje ovoliko drugih (proba 3.12.: sa 3 je "New house rule" doslo 7 puta
+# u 109 recenica, a pitanje o tostu 3 puta za 10 minuta).
+NO_REPEAT = 8
+# Teme iste vrste (reci u tekstu teme) ne dolaze jedna za drugom: posle jedne prodje bar FAMILY_GAP drugih.
+# Proba 2.12. (druga): za 5 minuta frizider "gleda", lampa "planira", stolica "bulji" - tri ista vica.
+FAMILIES = (("object", "something in this house"),)
+FAMILY_GAP = 4
 
 # Samo na strimu uz igru (StageIdle): posle recenice iz igre ne govori odmah preko nje, a dok Sim spava
 # (do 2 min bez radnji) prica monolog iz SLEEP_PARTS delova sa kratkim pauzama.
@@ -30,6 +35,10 @@ SLEEP_GAP_SECONDS = 8.0
 SLEEP_PARTS = 3
 # Oznake na pocetku teme u idle.md: samo uz igru / samo dok Sim spava.
 GAME_TAG, SLEEP_TAG = "[game] ", "[sleep] "
+# Dok Sim ne spava: verovatnoca da tema bude o igri; ostalo je LUMI-in zivot, ukusi, price, pitanja chatu
+# (proba 2.12.: skoro sve sale su bile o igri, pa je zvucala kao komentator, a ne kao covek).
+# Proba 2.12. sa 0.5: teme van igre su se smenjivale sa igrom bez veze, pa je zvucala nepovezano.
+GAME_SHARE = 0.65
 
 CONTINUE_MOVE = "Keep going with the same story or theory you just started: the next part, and make it more ridiculous."
 FINISH_MOVE = "Last part of the same story or theory: end it with one line that pays the whole thing off."
@@ -39,6 +48,12 @@ OPENING_MOVE = (
     "vibe for today. Don't ask how everyone is doing."
 )
 FALLBACK_MOVE = "Say whatever is on your mind right now, as long as it is not about chat being quiet."
+
+
+def _family(move: str) -> int | None:
+    """Redni broj vrste teme (FAMILIES) ili None."""
+    lowered = move.lower()
+    return next((i for i, keys in enumerate(FAMILIES) if any(key in lowered for key in keys)), None)
 
 
 class IdleChatter:
@@ -54,9 +69,11 @@ class IdleChatter:
         self._moves: list[str] = []
         self._mtime = 0.0
         self._recent: deque[str] = deque(maxlen=NO_REPEAT)
+        self._recent_families: deque[int | None] = deque(maxlen=FAMILY_GAP)
         self._last_activity = time.monotonic()
         self._streak = 0          # koliko puta je progovorila bez odgovora chata
         self._opened = False
+        self.rng = random.Random()
 
     @property
     def interval(self) -> float:
@@ -88,8 +105,10 @@ class IdleChatter:
         fresh = [m for m in moves if m not in self._recent] or moves
         if not fresh:
             return FALLBACK_MOVE
-        move = random.choice(fresh)
+        fresh = [m for m in fresh if _family(m) is None or _family(m) not in self._recent_families] or fresh
+        move = self.rng.choice(fresh)
         self._recent.append(move)
+        self._recent_families.append(_family(move))
         return move
 
     def _allowed(self, moves: list[str]) -> list[str]:
@@ -132,6 +151,7 @@ class StageIdle(IdleChatter):
         self.clock = clock
         self.in_game = False
         self.sleeping = False
+        self.away = False    # Sim je u skoli ili na poslu: LUMI ga ne vidi, pa ni tema o igri
         self._last_activity = self._last_speech = clock()
         self._part = 0   # koliko je delova monologa dok Sim spava vec receno
 
@@ -167,8 +187,12 @@ class StageIdle(IdleChatter):
         return move.removeprefix(GAME_TAG).removeprefix(SLEEP_TAG)
 
     def _allowed(self, moves: list[str]) -> list[str]:
-        if not self.in_game:
+        if not self.in_game or self.away:
+            # Proba 3.12.: "Ervin's at school, hands in pockets" - dok je van kuce teme o igri bi bile izmisljene.
             return super()._allowed(moves)
         if self.sleeping:
             return [m for m in moves if m.startswith(SLEEP_TAG)] or super()._allowed(moves)
-        return [m for m in moves if not m.startswith(SLEEP_TAG)]
+        # Prvo grupa (o igri sa GAME_SHARE, inace van igre), pa tema u njoj; prazna grupa ustupa drugoj.
+        game, plain = [m for m in moves if m.startswith(GAME_TAG)], super()._allowed(moves)
+        first, second = (game, plain) if self.rng.random() < GAME_SHARE else (plain, game)
+        return first or second

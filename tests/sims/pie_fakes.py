@@ -100,6 +100,7 @@ class FakeWorld:
         self.enter_after = 0.0      # kamera stigne tek posle ovoliko sekundi (u igri klizi)
         self._enter_due = None
         self.draw_delay = 0.0       # proba 30.11. 20:10: mod javi meni, a igra ga nacrta tek posle ovoliko sekundi
+        self.late = {}              # proba 3.12.: natpis -> koliko citanja ga jos ne vidi (meni se jos crta)
         self.ground_menu = False    # klik u prazno zatvori meni, ali otvori nov (klik na zemlju)
         self.sticky_menu = 0        # toliko pokusaja zatvaranja (Esc, klik u prazno) igra ne primi - meni ostaje
 
@@ -243,6 +244,9 @@ class FakeWorld:
             for entry, left, top, width in self._slots():
                 text = entry["text"]
                 if text in self.hidden or (text in self.crop_only and not crop):
+                    continue
+                if self.late.get(text, 0) > 0:
+                    self.late[text] -= 1
                     continue
                 found.append(line(self.garble.get(text, text), left, top))
         found += [line(text, x, y) for text, x, y in self.decoys]

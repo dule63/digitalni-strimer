@@ -317,6 +317,7 @@ class SimsBot:
         if isinstance(self.brain, LumiLead):
             self.brain.on_say = lambda say, kind: loop.call_soon_threadsafe(stage.say_game, say, time.monotonic())
             self.brain.chat_feed = stage.recent_chat
+            self.brain.worn_feed = stage.worn_now
 
     def set_operator_hold(self, on: bool) -> None:
         """Prekidac korisnika (nit precica): ruke staju i igra se pauzira, ili obrnuto."""
@@ -339,8 +340,10 @@ class SimsBot:
         if self.stage is None:
             return
         try:
-            self._to_stage("set_game", game_summary(state, list(getattr(self.brain, "history", []))))
+            self._to_stage("set_game", game_summary(state, list(getattr(self.brain, "history", [])),
+                                                    list(getattr(self.brain, "recent_events", []))))
             self._to_stage("set_sleeping", sleeping(state.get("doing")) is not None)
+            self._to_stage("set_away", any(job.get("at_work") for job in state.get("jobs") or []))
             hold = getattr(self.brain, "hold", None)
             down = bool(hold()) if hold is not None else False
             if down and not self._lumi_down_said:
@@ -460,6 +463,7 @@ def start_stream(bot: SimsBot, fake_chat: Path | None):
 
     config = load_config()
     stage = Stage(config)
+    stage.silent_pace = not config.can_speak    # proba bez glasa ide istim tempom kao strim
     bot.attach_stage(stage, asyncio.get_running_loop())
     stage.start()
     chat = play_fake_chat(fake_chat, stage) if fake_chat is not None else run_chat(config, stage)

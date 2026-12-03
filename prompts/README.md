@@ -47,3 +47,7 @@ sta je menjano, kako je bilo pre i posle, i kada se vraca na staru verziju.
 | sims_turn | v1 | 2026-10-21 | - | - | tekst prenet iz koda bez izmena | - | - |
 | chat_idle | v2 | 2026-12-01 | pricala bez znanja o igri, poenta odsecena na 22 reci | ekran + ranije fore + do 35 reci daju salu o onome sto se vidi | polja game i earlier | - | ako sale budu preduge za chat |
 | sims_window | v1 | 2026-10-22 | LUMI nije videla prozore (mod je birao nasumicno) | jedna kratka recenica + broj po prozoru, isti kesirani sistem | nov sablon | - | - |
+| chat_reply | v5 | 2026-12-02 | ista fora se vrtela kroz igru, chat i tisinu | spisak izlizanih reci iz svega izgovorenog je razbija | polje worn | - | ako odgovori postanu ukoceni ili cudni |
+| chat_idle | v3 | 2026-12-02 | sale od 40-60 reci, pisane, odgovor chatu kasnio ~20 s | kratko i razgovorno (8-20 reci) zvuci kao covek i ne blokira chat | 8-20 reci, jedna ideja; IDLE_MAX_WORDS 30 | - | ako sale postanu prazne ili bez poente |
+| sims_window | v2 | 2026-12-02 | na telefonski poziv nije rekla nista (recenica sa brojem izbacena) | izricito pravilo bez brojeva cuva recenicu | red: Never say a number... | - | ako recenice uz prozore postanu prazne |
+| sims_turn | v3 | 2026-12-03 | recenice sa brojem iz igre izbacivane, LUMI cutala | izricit poslednji red cuva recenicu | red: Your line never contains a number... | - | ako recenice postanu neodredjene |

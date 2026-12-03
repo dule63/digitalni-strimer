@@ -338,7 +338,10 @@ def lines_in_band(lines: list["Line"], top: float, bottom: float) -> list["Line"
 # ---------------------------------------------------------------- kruzni meni
 # Delovi ekrana sa komandama igre (udeo sirine i visine: levo, gore, desno, dole) - tu nema natpisa menija.
 PIE_HUD = ((0.0, 0.68, 0.27, 1.0), (0.70, 0.67, 1.0, 1.0), (0.70, 0.0, 1.0, 0.18), (0.80, 0.18, 1.0, 0.36),
-           (0.40, 0.925, 0.60, 1.0), (0.0, 0.0, 0.09, 0.06), (0.405, 0.0, 0.595, 0.105))
+           (0.40, 0.925, 0.60, 1.0), (0.0, 0.0, 0.09, 0.06), (0.405, 0.0, 0.595, 0.105),
+           # Trake dogadjaja gore levo (proba 2.12. 19:04: "Welcome Wagon" je proglasena za meni, Esc je otvorio
+           # meni igre i ruke su izgubile 30 s).
+           (0.0, 0.0, 0.20, 0.14))
 
 
 def pie_labels(image: np.ndarray | None, lines: list["Line"]) -> list["Line"]:

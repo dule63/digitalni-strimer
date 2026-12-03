@@ -6,3 +6,4 @@ The buttons:
 2. Cancel
 
 Pick a button, and write what to type in the field: a short name, at most 3 words. Say one short line about what is on offer, then give the number.
+Never say a number, a need level, a score or a skill level in your line; react like a person.

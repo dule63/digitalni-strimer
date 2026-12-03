@@ -1218,10 +1218,14 @@ print("\n== zabava pri dnu: prava zabava, ne prica sa Davidom (proba 28.11.) =="
 SNUGGLE_D = {"id": "901:9601:0", "action": "mixer social Snuggle", "object": "David", "person": "901",
              "target": "other", "category": "111", "distance": 1.0}
 m = moment_c([SNUGGLE_D, TV], people=[DAVID_C], needs={"fun": 0, "social": 60})
-check("Fun 0: TV prvi, bez Snuggle", (m.kind, ids(m.shown)), ("free", [TV["id"]]))
+# Proba 2.12.: zabava 0, a LUMI je izabrala tus - ispod FUN_EDGE_BELOW potez je prinudan, samo zabava.
+check("Fun 0: samo zabava, prinudno, bez Snuggle", (m.kind, m.must, ids(m.shown)), ("need", True, [TV["id"]]))
 check("Fun 0: napomena da prica ne puni zabavu", any("Talking does not fix Fun" in n for n in m.notes), True)
 m = moment_c([SNUGGLE_D, TV], people=[DAVID_C], needs={"fun": 0, "social": 20})
 check("Fun 0 i Social nizak: druzenje ostaje", SNUGGLE_D["id"] in ids(m.shown), True)
+TOILET_D = {"id": "5:50", "action": "toilet-use-sitting", "object": "toiletC 02", "distance": 1.2}
+m = moment_c([TV, TOILET_D], people=[DAVID_C], needs={"fun": 0, "social": 60, "bladder": 3})
+check("Fun 0, ali WC na dnu: WC nije sklonjen", TOILET_D["id"] in ids(m.shown), True)
 m = moment_c([SNUGGLE_D, TV], people=[DAVID_C], needs={"fun": 50, "social": 60})
 check("Fun u redu: spisak kao pre", (SNUGGLE_D["id"] in ids(m.shown), any("Talking does not fix" in n for n in m.notes)),
       (True, False))

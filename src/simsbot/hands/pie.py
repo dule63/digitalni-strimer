@@ -45,6 +45,11 @@ HOVER_POINTS = 4
 MENU_WAIT_SECONDS = 1.5
 MENU_SETTLE_SECONDS = 0.45
 SUBMENU_SETTLE_SECONDS = 0.45
+# Proba 3.12.: "Use", "Stories", "Friendly Introduction", "Funny Introduction" nisu procitani, a na slici neuspeha
+# (trenutak kasnije) se jasno vide i citanje ih nalazi - meni se jos crtao. Nivo bez "More Choices": jos ovoliko
+# pogleda sa pauzom pre odustajanja.
+LABEL_RELOOKS = 2
+LABEL_RELOOK_SECONDS = 0.35
 SELECT_WAIT_SECONDS = 1.5
 QUEUED_WAIT_SECONDS = 2.0
 GLANCE_SECONDS = (0.7, 1.2)
@@ -1178,7 +1183,8 @@ class PieHands:
         """Gde kliknuti natpis `text` na ovom nivou menija (uz 'More Choices' i pamcenje rasporeda)."""
         expected = [label.text for label in current]
         index = next((i for i, t in enumerate(expected) if screen.normalize(t) == screen.normalize(text)), None)
-        for page in range(MORE_PAGES + 1):
+        relooks, page = LABEL_RELOOKS, 0
+        while page <= MORE_PAGES:
             view = self._near(self.eyes.look(1))
             match, found_in = find_label(view, text, expected), view
             if match is None:
@@ -1191,6 +1197,13 @@ class PieHands:
                     self._remember(len(expected), index, spot)
                 return spot
             more = self._find_more(menu, view, found_in)
+            if more is None and relooks > 0:
+                relooks -= 1      # meni se mozda jos crta: isti nivo jos jednom, bez klika
+                if self._blocked():
+                    return None
+                self._note("natpis \"%s\" jos nije procitan - gledam ponovo" % text)
+                self.sleep(LABEL_RELOOK_SECONDS)
+                continue
             if more is None or page == MORE_PAGES:
                 break
             if self._blocked():
@@ -1198,6 +1211,7 @@ class PieHands:
             self._note("klik na \"%s\" (strana %d)" % (more[0], page + 2))
             self.hands.click(*more[1])
             self.sleep(SUBMENU_SETTLE_SECONDS)
+            page += 1
         if index is not None:
             guessed = self.memory.guess(len(expected), index)
             if guessed is not None:

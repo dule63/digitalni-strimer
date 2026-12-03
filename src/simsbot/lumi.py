@@ -20,8 +20,9 @@ import anthropic
 from pydantic import BaseModel, Field, ValidationError
 
 from config import REPO_ROOT
-from persona import Persona
+from persona import LORE_PATH, Persona
 from simsbot.strings import GameStrings
+from spoken import drop_numbers, drop_opener, drop_reason
 
 log = logging.getLogger(__name__)
 
@@ -108,14 +109,8 @@ class LumiPick(BaseModel):
 
 
 SAY_MAX_WORDS = 18
-# Haiku voli da pocne ovako bez obzira na uputstvo; na strimu to zvuci kao postapalica.
-_FILLER_OPENERS = ("right", "alright", "all right", "okay", "ok", "so", "well")
-
 
 # "Fun is 26 and food is 32" (proba nove persone 1.12.): recenica koja cita brojku potrebe se ne izgovara.
-_STAT = re.compile(r"\b(hunger|food|bladder|energy|fun|social|hygiene)(?:'s| is| at)+ (?:at )?\d", re.I)
-
-
 def tidy_say(text: str) -> str:
     """LUMI-ina recenica spremna za izgovor: bez postapalice na pocetku i ne duza od SAY_MAX_WORDS.
 
@@ -124,15 +119,7 @@ def tidy_say(text: str) -> str:
     """
     # Zagrade se ne izgovaraju (proba 27.11: "...for everyone.}" - glas bi ih procitao ili zastao).
     text = " ".join(re.sub(r"[{}\[\]]", "", text or "").split())
-    lowered = text.lower()
-    for opener in _FILLER_OPENERS:
-        for mark in (", ", ". ", "! "):
-            if lowered.startswith(opener + mark):
-                text = text[len(opener) + len(mark):]
-                text = text[:1].upper() + text[1:]
-                lowered = text.lower()
-    if _STAT.search(text):
-        text = " ".join(part for part in re.split(r"(?<=[.!?])\s+", text) if not _STAT.search(part))
+    text = drop_numbers(drop_reason(drop_opener(text)))  # bez "razlog, so radnja" i bez brojki iz igre (spoken.py)
     if len(text.split()) <= SAY_MAX_WORDS:
         return text
     kept: list[str] = []
@@ -152,7 +139,7 @@ class LumiPlayer:
         self.client = client
         self.strings = strings
         self.model = model
-        self.persona = persona or Persona(PERSONA_PATH)
+        self.persona = persona or Persona(PERSONA_PATH, lore=LORE_PATH)
         self.log_dir = log_dir
         self.clock = clock
         self.disabled_reason: str | None = None if client is not None else "nema ANTHROPIC_API_KEY"
@@ -339,6 +326,9 @@ class LumiPlayer:
             "ms": result.get("ms"),
             "options": len(result.get("shown") or []),
         }
+        raw = getattr(turn, "say", None) if turn else None
+        if isinstance(raw, str) and raw.strip() != (say or "").strip():
+            entry["raw"] = raw    # proba 2.12.: poziv bez ijedne reci, a nije se znalo sta je model rekao
         try:
             self.log_dir.mkdir(exist_ok=True)
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")

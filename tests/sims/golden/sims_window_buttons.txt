@@ -6,3 +6,4 @@ The buttons:
 2. Not this time
 
 Pick one button by its number. Say one short line about what is on offer, then give the number.
+Never say a number, a need level, a score or a skill level in your line; react like a person.

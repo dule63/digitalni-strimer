@@ -96,6 +96,12 @@ WORLD_MAX_STARTED = 20       # najvise radnji koje proba prati kao svoje
 HANDS_ACTION_MAX_SECONDS = 20.0   # najduzi rok ruku po radnji (drustvene radnje kroz podmenije, proba 29.11.)
 HANDS_URGENT_SECONDS = 10.0       # rok do ovoliko = hitna grupa (opasnost); posle prve radnje vazi HANDS_NORMAL_SECONDS
 HANDS_NORMAL_SECONDS = 15.0
+# Bot javlja 'more' kad je meni otvoren i LUMI-ina stavka je u njemu (proba 2.12.: mod je preuzeo Hand Buzzer dok su
+# ruke citale poslednji natpis). Rok te radnje se produzava jednom, najvise za ovoliko.
+HANDS_MORE_MAX_SECONDS = 10.0
+# Bot salje 'walking' dok meta (Sim) hoda: ruke cekaju da stane (odluka korisnika 3.12.), rok se tada ne broji.
+HANDS_WALK_MAX_SECONDS = 20.0     # po radnji najvise ovoliko zaustavljenog roka
+HANDS_WALK_FRESH_SECONDS = 1.5    # 'walking' vazi dok ga bot ponavlja (odgovor na ~0.5 s)
 HANDS_SILENT_SECONDS = 3.0      # bot ne javlja (nema 'hands_job') ovoliko - mod preuzima
 HANDS_PEOPLE_EVERY_SECONDS = 1.0   # dok ruke rade: da li neko zvoni i da li je meta jos tu
 DOOR_DROP_EVERY_SECONDS = 60.0
@@ -104,6 +110,9 @@ TARGET_LEFT = "Sim je otisao"
 HANDS_SEND_EVERY_SECONDS = 0.5  # lako stanje botu dok grupa radnji postoji
 HANDS_OPEN = ("waiting", "focus", "clicking")         # radnja jos nije gotova
 MENU_MISSING = "radnje nema u meniju"          # razlog ruku kad stavke nema u meniju igre (jobs.py)
+# Ruke je prekinuo prozor igre (jobs.WINDOW_OPEN): 'wait' sa ovim razlogom vraca radnju na "waiting" i rok krece
+# iznova, pa je posle prozora ruke pokusaju ponovo (action_lead.py).
+WINDOW_RETRY = "prozor igre je otvoren"
 NOT_IN_GAME_MENU = "nije u meniju igre"         # ishod: mod je ne ubacuje (dan D)
 # Dan D (proba 28.11.): prolaznik ode sa spiska dok LUMI bira - radnja sa spiska vazi jos ovoliko, dok je osoba tu.
 OFFER_GRACE_SECONDS = 20.0
@@ -871,6 +880,18 @@ class Ticker:
         if item is None or job.get("index") != item["index"]:
             return
         do, attempt = job.get("do"), int(job.get("attempt") or 0)
+        if job.get("walking"):
+            item["walking_at"] = time.monotonic()
+        if job.get("more") and not item.get("more"):
+            try:
+                extra = min(float(job["more"]), HANDS_MORE_MAX_SECONDS)
+            except (TypeError, ValueError):
+                extra = 0.0
+            if extra > 0:
+                item["more"] = extra
+                hands["started"] += extra
+                hands["begun"] += extra
+                log.info("Ruke: %s - meni sa stavkom je otvoren, rok +%.0f s", item["label"] or item["id"], extra)
         if do == "focus":
             if item.get("focused") != attempt:  # jednom po pokusaju, i kad se nalog ponavlja
                 item.update(focused=attempt, status="focus", step="focus", attempt=attempt, selected_at=None)
@@ -887,6 +908,12 @@ class Ticker:
                 sim_info = game_api.active_sim_info()
                 rows = game_api.queue_details(sim_info) if sim_info is not None else []
                 item["queue_before"] = set(row["id"] for row in rows)
+        elif do == "wait" and job.get("why") == WINDOW_RETRY and item["status"] in ("focus", "clicking"):
+            self._hands_guard(item, -1)
+            game_api.want_menu_item(None)
+            item.update(status="waiting", step=None, focused=None, selected_at=None)
+            hands["started"] = hands["heard"] = time.monotonic()
+            log.info("Ruke: %s - prekinute prozorom igre, posle njega ponovo", item["label"] or item["id"])
         elif do == "giveup":
             if job.get("why") == MENU_MISSING:
                 # Dan D: radnje nema u meniju igre (Snuggle, Pay Bills bez racuna) - ubacena bi bila "fantomska".
@@ -922,10 +949,16 @@ class Ticker:
         dt, hands["tick_at"] = max(0.0, now - hands["tick_at"]), now
         # Vreme dok je otvoren prozor igre, ili dok bot drzi igru (prekidac korisnika, LUMI ne odgovara),
         # se ne broji: inace bi mod ubacio radnju u red dok igra stoji.
-        if self._window is not None or self._held:
+        current = self._hands_item()
+        walking = (current is not None and current.get("walking_at") is not None
+                   and now - current["walking_at"] < HANDS_WALK_FRESH_SECONDS
+                   and current.get("walked", 0.0) < HANDS_WALK_MAX_SECONDS)
+        if self._window is not None or self._held or walking:
             hands["started"] += dt
             hands["heard"] += dt
             hands["begun"] += dt
+            if walking and self._window is None and not self._held:
+                current["walked"] = current.get("walked", 0.0) + dt
         reply = self.bridge.take_reply()
         if reply:
             self._handle_reply(reply)

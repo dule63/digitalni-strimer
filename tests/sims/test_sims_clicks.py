@@ -460,6 +460,70 @@ for _ in range(10):
     tick(1)
 check("kad prodje 15 s bez prozora: rok", (len(fg.PUSHED), T._hands), (1, None))
 
+print("\n-- ruke prekinute prozorom: 'wait' sa razlogom vraca radnju na cekanje --")
+reset()
+start([TOILET])
+job(0, "clicking", 1)
+for _ in range(10):
+    tick(1)
+job(0, "wait", 0, why="prozor igre je otvoren")
+item = T._hands["items"][0]
+check("radnja nazad na 'waiting', bez cuvara menija", (item["status"], item["guard"]), ("waiting", -1))
+for _ in range(10):
+    tick(1)
+check("rok krece iznova: 20 s od pocetka, jos ceka ruke", (fg.PUSHED, T._hands is not None), ([], True))
+job(0, "focus", 1)
+check("ruke ponovo: fokus prihvacen", item["status"], "focus")
+job(0, "giveup", why="test")
+reset()
+start([TOILET])
+job(0, "wait")
+check("obican 'wait' (bez razloga) ne dira radnju", T._hands["items"][0]["status"], "waiting")
+job(0, "giveup", why="test")   # grupa se zavrsava, da ne smeta sledecem delu
+
+print("\n-- proba 2.12.: meni sa stavkom otvoren - rok se produzava jednom --")
+reset()
+start([TOILET])
+job(0, "clicking", 1)
+for _ in range(10):
+    tick(1)
+MORE = {"hands_job": {"batch": BATCH[0], "index": 0, "attempt": 1, "do": "clicking", "more": 8.0}}
+T._handle_reply(dict(MORE))
+T._handle_reply(dict(MORE))   # nalog se ponavlja u svakom odgovoru - produzenje vazi jednom
+for _ in range(10):
+    tick(1)
+check("20 s od pocetka (rok 15 + 8): jos ceka ruke", (fg.PUSHED, T._hands is not None), ([], True))
+for _ in range(4):
+    tick(1)
+check("posle 23 s: rok", (len(fg.PUSHED), T._hands), (1, None))
+
+print("\n-- Sim hoda: rok stoji dok ruke cekaju (odluka 3.12.) --")
+reset()
+start([TOILET])
+job(0, "clicking", 1)
+WALK = {"hands_job": {"batch": BATCH[0], "index": 0, "attempt": 1, "do": "wait", "walking": True}}
+for _ in range(30):
+    T._handle_reply(dict(WALK))
+    tick(1)
+check("30 s hoda: 20 s rok stoji, 10 s se broji - jos ceka", (fg.PUSHED, T._hands is not None), ([], True))
+for _ in range(6):
+    T._handle_reply(dict(WALK))
+    tick(1)
+check("posle 20 s cekanja rok ide dalje: mod preuzima", (len(fg.PUSHED), T._hands), (1, None))
+reset()
+start([TOILET])
+job(0, "clicking", 1)
+WALK = {"hands_job": dict(WALK["hands_job"], batch=BATCH[0])}
+for _ in range(5):
+    T._handle_reply(dict(WALK))
+    tick(1)
+for _ in range(14):
+    tick(1)
+check("Sim stao (bot ne salje 'walking'): rok se broji od tada", (fg.PUSHED, T._hands is not None), ([], True))
+for _ in range(3):
+    tick(1)
+check("15 s bez hodanja: rok", len(fg.PUSHED), 1)
+
 print("\n-- interrupt: zabava staje tek posle potvrde --")
 reset()
 fg.LUMI_SIM.doing = "tv_WatchKids"

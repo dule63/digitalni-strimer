@@ -10,10 +10,11 @@ from pathlib import Path
 import anthropic
 
 import safety
-from persona import Persona
+from persona import LORE_PATH, Persona
 from prompts import render
 from selector import OWN_LABEL
 from simsbot.lumi import tokens_cost
+from spoken import drop_numbers, drop_opener
 
 log = logging.getLogger(__name__)
 
@@ -42,16 +43,23 @@ def is_skip(text: str) -> bool:
     return not re.search(r"\w", rest) or rest[:1] in ("-", ",", ":", ";", "(", "–", "—")
 
 
-IDLE_MAX_WORDS = 60   # sala u tisini: poenta je na kraju, pa granica samo hvata zaista predugo (trazi se do 35)
+# Sala u tisini (proba 2.12.: sale od 40-60 reci, pa je odgovor chatu kasnio 20 s). 30 reci je ~8 s na brzini 0.95;
+# trazi se 8-20 (chat_idle.v3). Ni prva recenica ne sme preko: takva sala se ne izgovara.
+IDLE_MAX_WORDS = 30
 REPLY_MAX_WORDS = 22   # (proba 27.11.: odgovori od 25-45 reci drze chat u redu i zvuce kao AI)
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
-def shorten_reply(text: str, max_words: int = REPLY_MAX_WORDS) -> str:
-    """Zadrzava cele recenice dok ne predje max_words; prva recenica uvek ostaje (nikad se ne sece usred)."""
+def shorten_reply(text: str, max_words: int = REPLY_MAX_WORDS, keep_first: bool = True) -> str:
+    """Zadrzava cele recenice dok ne predje max_words (nikad se ne sece usred).
+
+    keep_first: prva recenica ostaje i kad je duza od max_words; bez toga se tada vraca "".
+    """
     sentences = [part for part in _SENTENCE_END.split(text.strip()) if part]
     if not sentences:
         return text
+    if not keep_first and len(sentences[0].split()) > max_words:
+        return ""
     kept, words = [sentences[0]], len(sentences[0].split())
     for sentence in sentences[1:]:
         words += len(sentence.split())
@@ -66,7 +74,7 @@ class Brain:
         self.client = anthropic.AsyncAnthropic(api_key=api_key)
         self.model = model
         self.log_dir = log_dir
-        self.persona = Persona()
+        self.persona = Persona(lore=LORE_PATH)
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
@@ -82,9 +90,10 @@ class Brain:
             lines.append(f"{msg.user}: {msg.text}")
         return "\n".join(lines)
 
-    def _build_prompt(self, target_user: str, target_text: str, context, game: str = "") -> str:
+    def _build_prompt(self, target_user: str, target_text: str, context, game: str = "", worn=()) -> str:
         on_screen = f"On screen right now: {game}" if game else NO_GAME
-        return render("chat_reply", game=on_screen, history=self._history(context), user=target_user, text=target_text)
+        return render("chat_reply", game=on_screen, history=self._history(context), user=target_user, text=target_text,
+                      worn=", ".join(worn) or "none")
 
     def _build_idle_prompt(self, move: str, context, quiet_seconds: float, game: str = "", earlier=(),
                            worn=()) -> str:
@@ -97,12 +106,13 @@ class Brain:
     def _build_event_prompt(self, description: str, context) -> str:
         return render("chat_event", history=self._history(context), description=description)
 
-    async def respond(self, target_user: str, target_text: str, context, game: str = "") -> str | None:
+    async def respond(self, target_user: str, target_text: str, context, game: str = "", worn=()) -> str | None:
         """Vraca ocisceni odgovor, ili None ako nista ne treba izgovoriti (i kad LUMI kaze SKIP).
 
         game: kratak opis onoga sto je sad na ekranu (simsbot/notes.py), prazno kad LUMI ne igra.
+        worn: izlizane reci iz svega sto je skoro izgovorila (Stage.worn_now).
         """
-        return await self._complete("reply", self._build_prompt(target_user, target_text, context, game))
+        return await self._complete("reply", self._build_prompt(target_user, target_text, context, game, worn))
 
     async def idle(self, move: str, context, quiet_seconds: float, game: str = "", earlier=(),
                    worn=()) -> str | None:
@@ -155,14 +165,22 @@ class Brain:
             self._log_call(kind + "-skip", response.usage, ms, 0)
             return None
         text = safety.clean_for_speech(text)
+        text = drop_numbers(text)  # "Fun is at 4." se ne izgovara (proba 2.12.), ni u chatu ni u tisini
+        if kind == "idle":
+            text = drop_opener(text)
+        if not text:
+            self._log_call(kind, response.usage, ms, 0)
+            return None
         if kind == "idle" and response.stop_reason == "max_tokens":
             # Odsecena na pola: poslednja, nedovrsena recenica se ne izgovara.
             text = " ".join(_SENTENCE_END.split(text.strip())[:-1])
             if not text:
                 self._log_call(kind, response.usage, ms, 0)
                 return None
-        text = shorten_reply(text, max_words)
+        text = shorten_reply(text, max_words, keep_first=kind != "idle")
         self._log_call(kind, response.usage, ms, len(text))
+        if not text:
+            return None
 
         allowed, reason = safety.allow_outgoing(text)
         if not allowed:

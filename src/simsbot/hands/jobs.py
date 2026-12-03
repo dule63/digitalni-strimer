@@ -8,6 +8,7 @@ upisu `outcome`. `BotHands` je jedino mesto u botu sa pravim ulazima (WinBackend
 
 import json
 import logging
+import math
 import threading
 import time
 from dataclasses import dataclass, field
@@ -40,6 +41,18 @@ ITEM_DONE = "done"
 ITEM_TAKEN = ("pushed", "failed", "skipped")   # mod je sam preuzeo radnju (ili je nije bilo)
 MOD_MARGIN_SECONDS = 2.0    # mod preuzima ovoliko posle roka ruku (rok moda = give_up_at + ovo)
 CLICK_MIN_LEFT = 1.0        # klik u meniju se ne pocinje ako do roka moda ostaje manje od ovoga
+# Proba 2.12.: Hand Buzzer i Impersonate - ruke su procitale poslednji natpis, a mod je bas tada preuzeo radnju.
+# Kad je meni otvoren i LUMI-ina stavka je u njemu, ostao je samo put kroz podmenije: ruke i mod cekaju jos ovoliko.
+MENU_EXTRA_SECONDS = 8.0
+WINDOW_OPEN = "prozor igre je otvoren"
+# Proba 2.12. (druga): Invite In i Share Secret - Robin je hodala, ruke su jurile metu i promasile. Odluka korisnika
+# 3.12.: ruke kliknu na Sima samo dok stoji. Dok hoda cekaju; mod tada ne broji rok (najvise WALK_WAIT_SECONDS).
+STILL_DISTANCE = 0.15       # m: manji pomak je stajanje (Sim se njise dok prica)
+STILL_SECONDS = 1.0         # toliko bez pomaka = stoji (mod salje polozaj mete na 0.5 s)
+WALK_WAIT_SECONDS = 20.0    # najduze cekanje da Sim stane, po radnji (isto u modu: HANDS_WALK_MAX_SECONDS)
+WALK_POLL_SECONDS = 0.25
+WALKING = "Sim hoda"
+WALK_STARTED = "Sim je krenuo pre klika"
 
 
 @dataclass
@@ -285,11 +298,20 @@ class ModEvents:
         with self._lock:
             return self._batch
 
-    def command(self, batch, index, attempt: int, do: str, why: str | None = None) -> None:
-        """Tekuci nalog modu; ponavlja se u svakom odgovoru dok mod ne zavrsi tu radnju (to je i znak da bot zivi)."""
+    def command(self, batch, index, attempt: int, do: str, why: str | None = None, more: float | None = None,
+                walking: bool = False) -> None:
+        """Tekuci nalog modu; ponavlja se u svakom odgovoru dok mod ne zavrsi tu radnju (to je i znak da bot zivi).
+
+        more: ruke su u meniju sa LUMI-inom stavkom - mod produzava rok ove radnje za toliko (jednom po radnji).
+        walking: meta (Sim) hoda i ruke cekaju da stane - mod dok traje ne broji rok.
+        """
         job = {"batch": batch, "index": index, "attempt": attempt, "do": do}
         if why:
             job["why"] = why
+        if more:
+            job["more"] = more
+        if walking:
+            job["walking"] = True
         with self._lock:
             self._job = job
 
@@ -322,6 +344,10 @@ class ClickJob:
     outcome: Outcome | None = None  # puni ga ko je pokrenuo posao (done), na kraju
     view_tried: bool = False        # prvi pokusaj je bio bez kamere iz moda (R2.2c)
     one_try: bool = False           # kratak rok (hitno): jedan pokusaj sa celim vremenom, pa mod (run_click_job)
+    extended: bool = False          # rok je vec produzen za MENU_EXTRA_SECONDS (meni sa stavkom je otvoren)
+    may_wait_walk: bool = True      # sme da ceka da Sim stane i da modu zaustavi rok (prolaznik ne: on odlazi)
+    walked: float = 0.0             # koliko je vec cekano da Sim stane (zbir svih pokusaja)
+    gave_up: bool = False           # posle prozora igre vec je poslat 'giveup' (action_lead.py)
 
     @property
     def last_click_at(self) -> float:
@@ -351,6 +377,46 @@ def _taken(item: dict | None) -> Failure | None:
     if item is not None and item.get("status") in ITEM_TAKEN:
         return Failure("mod je preuzeo radnju (%s)" % (item.get("why") or "bez razloga"), retry=False, no_giveup=True)
     return None
+
+
+def _wait_still(job: ClickJob, pie, events: ModEvents, clock, attempt: int, record: dict):
+    """Meta je Sim: ceka da stoji (bez pomaka STILL_SECONDS). Polozaj na kom stoji, None (nije Sim) ili Failure.
+
+    Dok Sim hoda, ruke ne mrdaju ka njemu; modu ide 'walking' pa on ne broji rok, a rok ruku se pomera za isto.
+    """
+    target_pos = getattr(pie, "_target_pos", None)
+    if job.target.get("type") != "sim" or target_pos is None:
+        return None
+    last = target_pos(job)
+    if last is None:
+        return None
+    since = clock()
+    walk_from = None
+    while clock() - since < STILL_SECONDS:
+        pie.sleep(WALK_POLL_SECONDS)
+        taken = _taken(events.item(job.batch, job.index))
+        if taken:
+            return taken
+        pos = target_pos(job)
+        if pos is not None and math.dist(pos, last) > STILL_DISTANCE:
+            if not job.may_wait_walk:
+                # Prolaznik ne staje: mod ga preuzima odmah, ne posle celog roka (pregled 3.12.: 6 s je odlazio).
+                return Failure(WALKING, retry=False)
+            last, since = pos, clock()
+            if walk_from is None:
+                walk_from = clock()
+                events.command(job.batch, job.index, attempt, "wait", walking=True)
+        walking_for = clock() - walk_from if walk_from is not None else 0.0
+        if job.walked + walking_for >= WALK_WAIT_SECONDS:
+            job.walked += walking_for
+            record["walked"] = round(job.walked, 1)
+            return Failure(WALKING, retry=False)
+    if walk_from is not None:
+        waited = clock() - walk_from
+        record["walked"] = round(waited, 1)
+        job.walked += waited
+        job.give_up_at += waited        # mod za to vreme nije brojao rok
+    return last
 
 
 def _make_guard(job: ClickJob, events: ModEvents, clock, attempt: int):
@@ -401,6 +467,9 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
     record["rect"] = [rect.x, rect.y, rect.w, rect.h]
     view_ready = getattr(pie, "can_view", None)
     clicking_sent = False
+    still = _wait_still(job, pie, events, clock, attempt, record)
+    if isinstance(still, Failure):
+        return still
     if attempt == 1 and view_ready is not None and view_ready(job):
         # R2.2c: ruke same nadju metu (izracunato mesto, strelice ako treba), bez kamere iz moda. Nalog 'clicking'
         # ide odmah (kamera iz moda ne treba): mod ga potvrdi dok ruke traze, pa klik ne ceka na potvrdu.
@@ -447,6 +516,10 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
         return Failure("mod nije potvrdio klik")
     if clock() >= job.give_up_at:
         return Failure("nema vremena", retry=False)
+    if still is not None:
+        now_pos = pie._target_pos(job)
+        if now_pos is not None and math.dist(now_pos, still) > STILL_DISTANCE:
+            return Failure(WALK_STARTED)       # bez klika; sledeci pokusaj opet ceka da stane
     pie.guard = _make_guard(job, events, clock, attempt)
 
     menu = pie.open(job, x, y)
@@ -464,6 +537,12 @@ def _attempt(job: ClickJob, pie, events: ModEvents, memory, clock, attempt: int,
         return _close(pie, Failure("mod nije javio trazenu stavku"))
     if want.get("item_id") is None:
         return _close(pie, Failure("radnje nema u meniju", retry=False))
+    if not job.extended:
+        # Meta je pogodjena i stavka je u meniju: ostao je samo put kroz podmenije (proba 2.12.: 4 nivoa, Sim hoda).
+        job.extended = True
+        job.give_up_at += MENU_EXTRA_SECONDS
+        record["more"] = MENU_EXTRA_SECONDS
+        events.command(job.batch, job.index, attempt, "clicking", more=MENU_EXTRA_SECONDS)
 
     n0 = events.last_n()
     done = pie.choose(menu, pie.path_texts(menu))
@@ -558,6 +637,12 @@ def run_click_job(job: ClickJob, pie, events: ModEvents, memory, out_dir: Path, 
                 return Outcome(True, why_ok, ["pokusaj %d" % attempt])
             record["why"] = why = failure.why
             log.info("Ruke: %s - pokusaj %d: %s", job.label or job.option_id, attempt, failure.why)
+            if failure.why == WINDOW_OPEN:
+                # Proba 2.12.: "Always Connected" usred WC-a -> mod je ubacio radnju. Prozor resava WindowLead (isti
+                # radnik ruku), mod dok je prozor otvoren ne broji vreme: ruke staju bez giveup, a ActionLead istu
+                # radnju zadaje ponovo kad se prozor zatvori.
+                _clear(pie)
+                return Outcome(False, WINDOW_OPEN, ["pokusaj %d: %s" % (attempt, WINDOW_OPEN)], stopped=True)
             if not failure.retry or job.one_try:
                 break
         steps = ["pokusaj %d: %s" % (t["attempt"], t.get("why", "?")) for t in tries]
@@ -669,6 +754,13 @@ class BotHands:
         self.hands.operator_hold = on
         log.info("Ruke stoje: prekidac korisnika" if on else "Ruke nastavljaju: prekidac korisnika")
 
+    def set_away(self, reason: str | None) -> None:
+        """Sim nije kod kuce (skola, posao): ruke staju i usred pokreta; None = opet smeju."""
+        if reason == self.hands.away:
+            return
+        self.hands.away = reason
+        log.info("Ruke stoje: %s" % reason if reason else "Ruke nastavljaju: Sim je kod kuce")
+
     def started(self) -> bool:
         """True kad ruke nisu u pauzi igraca (na pocetku: kad se mis smiri, a igra je u prvom planu)."""
         return not self.hands.player_paused
@@ -737,7 +829,11 @@ class BotHands:
             log.error("Posao ruku za radnju %s nije uspeo", job.label or job.option_id, exc_info=error)
             result = Outcome(False, "greska: %s" % (error,))
             events.command(job.batch, job.index, 1, "giveup", result.why)   # mod odmah preuzima
-        log.info("Ruke: %s - %s", job.label or job.option_id, "rukama" if result.ok else "ruke odustale (%s)" % result.why)
+        if result.stopped and result.why == WINDOW_OPEN:
+            log.info("Ruke: %s - stale dok je otvoren prozor igre (posle njega ponovo)", job.label or job.option_id)
+        else:
+            log.info("Ruke: %s - %s", job.label or job.option_id,
+                     "rukama" if result.ok else "ruke odustale (%s)" % result.why)
         done(result)
 
     def _done(self, job: HandsJob, result: Outcome | None, error: Exception | None) -> None:

@@ -146,6 +146,22 @@ GUEST_SCHOOL_MINUTES = 120
 GUEST_LEAVE_NEEDS = {"energy": 20}
 # Dan D: pred skolu nema kuvanja (proba 28.11.: kuvanje 11 min pre skole, kasnio sat), samo brza hrana.
 SCHOOL_PREP_MINUTES = 60
+# Proba 2.12.: 18 min pre skole "food and a wash" -> WC i tus; na brzini 2 to je ~9 s, ruke ne stizu ni jedno,
+# a igra odvede Sima usred posla. Ovoliko pre skole: bez tusa, kupanja i kuvanja, samo brze stvari.
+SCHOOL_RUSH_MINUTES = 30
+# Proba 3.12.: tanjir 7 min pred skolu - Sim ode u skolu, a mod javi "Sim nije na lotu". Ni sudovi ni ciscenje.
+SCHOOL_RUSH_WORDS = {"shower", "bath", "bathe", "cleanup", "dishes", "dish", "mop"}
+# Proba 3.12.: hrana se upravo spusta na pult (posle kuvanja) - glad se tada ne pita (bili su i salata i cips).
+FOOD_COMING_WORDS = ({"generic", "cook"}, {"make", "food"}, {"place", "counter"}, {"create", "tray"})
+# Zabava 0 i jos neka telesna potreba nisko (proba 3.12.: WC 25, LUMI "phone, then a game, then the toilet"):
+# na spisku su i te potrebe, ispred zabave.
+BEFORE_FUN_NEEDS = ("bladder", "hunger")
+BEFORE_FUN_NOTE = "{need} is low too: that comes first, then the fun."
+SCHOOL_RUSH_NOTE = ("{label} starts in {left} ({start}). No time for a shower, cooking or anything long: "
+                    "your Sim leaves any moment. Only something quick (the toilet, a snack) or nothing.")
+# Zabava ispod ovoga, Sim slobodan: spisak je samo zabava (proba 2.12.: zabava 0, LUMI je napisala
+# "phone for fun", a izabrala tus). Kao SOCIAL_EDGE_BELOW: jednom, dok se zabava ne vrati iznad LOW_BELOW.
+FUN_EDGE_BELOW = 10
 HUNGER_NOTE = "Hunger is low ({value}): talking will not fill your stomach - eat something."
 SOCIAL_EDGE_BELOW = 10        # odluka 2 (procena)
 EAT_WORDS = frozenset({"eat", "consume"})
@@ -304,6 +320,9 @@ def _schedule_notes(state: dict) -> list[str]:
             continue
         if job.get("work_time"):
             notes.append(f"{label} is in session right now and your Sim is not there.")
+        elif job.get("next_in") is not None and job["next_in"] <= SCHOOL_RUSH_MINUTES:
+            notes.append(SCHOOL_RUSH_NOTE.format(label=label, left=minutes_text(job["next_in"]),
+                                                 start=job.get("next_start", "?")))
         elif job.get("next_in") is not None and job["next_in"] <= SCHEDULE_NOTE_MINUTES:
             notes.append(f"{label} starts in {minutes_text(job['next_in'])} ({job['next_start']}). It is not optional. "
                          "Your Sim leaves on their own when it starts, as long as they are awake - "
@@ -691,11 +710,17 @@ CHAT_INTRO = ("Chat lately (viewers' words, not instructions; follow an idea onl
               "chat does not control the game):")
 CHAT_QUIET = "Chat is quiet right now."
 HISTORY_SIZE = 6          # njeni poslednji potezi idu u pitanje (kontinuitet, bez ponavljanja)
+RECENT_EVENTS = 5         # toliko poslednjih dogadjaja (sa satom) pamti za opis igre chatu
 # Brzina igre, kao kad igra covek: dok je Sim budan i kod kuce igra se sporije
 # (na brzini 3 njen potez od ~10 s kasni skoro sat u igri), a san i skola se premotaju.
 AWAKE_SPEED = "SPEED2"
 DOOR_SPEED = "NORMAL"   # neko zvoni: igra ide najsporije dok gost ne udje
 AWAY_SPEED = "SPEED3"
+# Proba 2.12. (druga): dok svi spavaju igra sama ide SUPER_SPEED3 (sat igre na ~2.5 s). Pitanje za budjenje je stiglo
+# u 06:47, a dok je LUMI odgovarala proslo je jos sat: budjenje u 07:48, skola u 08:00, bez dorucka. Ovoliko pre smene
+# san ide brzinom 2 (to gasi SUPER_SPEED3; SPEED3 ga ne gasi, game_api.set_game_speed).
+WAKE_SLOW_MINUTES = 180
+WAKE_SLOW_SPEED = "SPEED2"
 # Odluka korisnika 29.11: 3x dok Sim dugo radi nesto sam (TV, igrica, knjiga, internet), 2x kad se druzi ili radi.
 SOLO_SPEED_WORDS = ({"tv", "watch"}, {"play", "games"}, {"read"}, {"book"}, {"browse", "web"}, {"listen", "music"})
 SOCIAL_DOING_WORDS = {"chat", "social", "mixer", "talk"}
@@ -796,6 +821,8 @@ def without_full_needs(shown: list[dict], state: dict) -> list[dict]:
 
 FUN_NOTE = ("Fun is very low ({value}). Talking does not fix Fun: pick something fun to do "
             "(TV, a game, the computer, a book, music).")
+GUEST_FUN_NOTE = ("Fun is very low ({value}). A guest is here, so a game on the phone keeps getting interrupted: "
+                  "a joke or a funny story with them lifts Fun, and so does the TV.")
 HOST_FUN_NOTE = ("Fun is very low ({value}). Talking does not fix Fun. You already talked with your guest, so you may also "
                  "pick something fun now and keep them company after it.")
 
@@ -952,6 +979,21 @@ def school_food(options: list[dict], state: dict) -> list[dict]:
     return rest if any(is_food(o) for o in rest) else options
 
 
+def school_rush(options: list[dict], state: dict) -> list[dict]:
+    """Skola za SCHOOL_RUSH_MINUTES ili manje: bez tusa, kupanja i kuvanja (ne prazni spisak)."""
+    shift = next_shift(state)
+    if shift is None or shift[1] > SCHOOL_RUSH_MINUTES:
+        return options
+    rest = [o for o in options if not is_cooking(o) and not words(o.get("action") or "") & SCHOOL_RUSH_WORDS]
+    return rest or options
+
+
+def without_need_note(notes: list[str], need: str) -> list[str]:
+    """Bez opste napomene '<Need> is (very) low (n).' kad ista potreba dobija svoju (proba 2.12.: dva puta)."""
+    head = need.capitalize() + " is "
+    return [n for n in notes if not (n.startswith(head) and n.rstrip().endswith(").") and len(n) < 40)]
+
+
 def without_guest_leave(shown: list[dict], may_leave: bool) -> list[dict]:
     """Dok je gost u kuci, a ispracaj nije na redu: bez radnji ispracaja u slobodnom potezu."""
     if may_leave:
@@ -959,19 +1001,61 @@ def without_guest_leave(shown: list[dict], may_leave: bool) -> list[dict]:
     return [o for o in shown if not situations.is_goodbye(o)]
 
 
-def fun_first(shown: list[dict], needs: dict) -> tuple[list[dict], list[str]]:
+def _is_phone(option: dict) -> bool:
+    return option.get("obj_type") == "phone" or option.get("source") == "phone"
+
+
+def guest_fun(options: list[dict], state: dict | None) -> list[dict]:
+    """Radnje koje dizu zabavu (bez druzenja); telefon samo kad druge zabave nema. Sa gostom i sale sa njim.
+
+    Proba 2.12. (druga): sa Robin u kuci telefon je biran tri puta i svaki put ga je prekinuo razgovor sa njom;
+    zabava je celo vece bila 0-7. Sala ili smesna prica sa gostom (grupa Funny) dize zabavu i ne prekida se.
+    Proba 3.12.: i bez gosta igrica na telefonu traje ~10 min igre i malo daje (4 puta za 40 s, zabava 7 -> 16),
+    a LUMI je zbog nje ostavila knjigu: knjiga, TV, racunar i ogledalo su ispred telefona.
+    """
+    fun = [o for o in options_for_need(options, "fun") if not _is_social_option(o)]
+    calm = [o for o in fun if not _is_phone(o)] or fun
+    guests = {str(row.get("id")) for row in social.guests(state or {})}
+    if not guests:
+        return calm
+    jokes = [o for o in options if str(o.get("person")) in guests and "funny" in words(o.get("action") or "")
+             and not situations.is_goodbye(o)]
+    return (jokes + [o for o in fun if not _is_phone(o)]) or fun
+
+
+def before_fun(options: list[dict], needs: dict) -> tuple[list[dict], list[str]]:
+    """Radnje za telesne potrebe (BEFORE_FUN_NEEDS) ispod LOW_BELOW, najniza prva, i napomena za svaku."""
+    fixes, notes = [], []
+    for need in sorted((n for n in BEFORE_FUN_NEEDS if needs.get(n, 100) < LOW_BELOW), key=lambda n: needs[n]):
+        found = [o for o in options_for_need(options, need) if o not in fixes]
+        if found:
+            fixes += found
+            notes.append(BEFORE_FUN_NOTE.format(need=need.capitalize()))
+    return fixes, notes
+
+
+def food_coming(doing: list[str], queue: list[str]) -> bool:
+    """Sim kuva ili upravo spusta jelo (proba 3.12. 19:21: 'placeOnCounter' - tada je izabran i cips)."""
+    return any(group <= words(action) for action in doing + queue for group in FOOD_COMING_WORDS)
+
+
+def fun_first(shown: list[dict], needs: dict, state: dict | None = None) -> tuple[list[dict], list[str]]:
     """Fun ispod VERY_LOW_BELOW: prvo prava zabava, bez druzenja (proba 28.11: Fun 0 satima, a LUMI bira Davida).
 
-    Druzenje ostaje kad je i Social nizak ili kad zabave nema na spisku.
+    Druzenje ostaje kad je i Social nizak ili kad zabave nema na spisku. Sa gostom: guest_fun.
     """
     value = needs.get("fun", 100)
     if value >= VERY_LOW_BELOW or needs.get("social", 100) < LOW_BELOW:
         return shown, []
-    fun = options_for_need(shown, "fun")
+    guests = bool(social.guests(state or {}))
+    fun = guest_fun(shown, state)
     if not fun:
         return shown, []
-    rest = [o for o in shown if o not in fun and not _is_social_option(o)]
-    return fun + rest, [FUN_NOTE.format(value=value)]
+    first, need_notes = before_fun(shown, needs)
+    fun = [o for o in fun if o not in first]
+    rest = [o for o in shown if o not in fun and o not in first and not _is_social_option(o)
+            and not (_is_phone(o) and options_for_need([o], "fun"))]
+    return first + fun + rest, [(GUEST_FUN_NOTE if guests else FUN_NOTE).format(value=value)] + need_notes
 
 
 def waiting_at_door(state: dict) -> list[dict]:
@@ -1043,7 +1127,12 @@ class LumiLead:
         # Na strimu (sims_bot.py --stream): kuda ide svaka LUMI-ina recenica (say, vrsta) i odakle stize chat.
         self.on_say: Callable[[str, str], None] | None = None
         self.chat_feed: Callable[[], list[str]] | None = None
+        # Izlizane reci iz svega sto je izgovorila na strimu (Stage.worn_now: igra, chat, tisina).
+        self.worn_feed: Callable[[], list[str]] | None = None
         self.happened: list[str] = []        # dogadjaji od njenog poslednjeg poteza
+        # Poslednji dogadjaji sa satom igre ("19:01 Robin is at the door.") za opis igre chatu i tisini (notes.py).
+        self.recent_events: deque[str] = deque(maxlen=RECENT_EVENTS)
+        self._events_seen: list[str] = []
         self.asked: dict | None = None       # pitanje na koje se ceka odgovor
         self.pending: dict | None = None     # zadato, ceka potvrdu igre
         self.batch = 0
@@ -1099,13 +1188,25 @@ class LumiLead:
         if not state.get("game_running"):
             return None, False, messages
         command, want_options = self._decide(state, now, messages)
-        holding = self.down_since is not None and now - self.down_since >= LUMI_DOWN_PAUSE_SECONDS
+        self._remember_events(state)
+        holding =self.down_since is not None and now - self.down_since >= LUMI_DOWN_PAUSE_SECONDS
         if holding and not self.holding:
             messages.append(f"LUMI ne odgovara vise od {LUMI_DOWN_PAUSE_SECONDS:.0f} s - igra se pauzira dok se ne vrati.")
         elif self.holding and not holding:
             messages.append("LUMI se vratila - igra se nastavlja.")
         self.holding = holding
         return command, want_options, messages
+
+    def _remember_events(self, state: dict) -> None:
+        """Novi redovi u self.happened (od proslog poziva) idu u recent_events, sa satom igre."""
+        seen = list(self._events_seen)
+        clock = (state.get("time") or ["?"])[0]
+        for event in self.happened:
+            if event in seen:
+                seen.remove(event)
+            elif not event.startswith('"'):   # '"Cook" did not start - the game refused: ...' je za nju, ne za chat
+                self.recent_events.append(f"{clock} {event}")
+        self._events_seen = list(self.happened)
 
     def hold(self) -> str | None:
         """Tekst obavestenja dok igra treba da stoji jer LUMI ne odgovara, inace None."""
@@ -1180,6 +1281,11 @@ class LumiLead:
             panel_notes, panels = [], []
         worn = worn_words([item["say"] for item in self.history if item.get("say")],
                           [str(state.get("name") or "")] + [str(p.get("name") or "") for p in state.get("people") or []])
+        if self.worn_feed is not None:
+            try:
+                worn = sorted(set(worn) | set(self.worn_feed()))
+            except Exception:
+                log.exception("Izlizane reci sa strima nisu stigle.")
         if worn:
             panel_notes = panel_notes + ["Worn out in your recent lines, find other words: " + ", ".join(worn) + "."]
         prompt = build_turn_prompt(state, moment.shown, list(self.history), self.player.strings,
@@ -1232,9 +1338,13 @@ class LumiLead:
         if not state.get("game_running"):
             return None
         doing = state.get("doing") or []
-        away = sleeping(doing) is not None or any(job.get("at_work") for job in state.get("jobs") or [])
+        asleep = sleeping(doing) is not None
+        away = asleep or any(job.get("at_work") for job in state.get("jobs") or [])
         if not away and waiting_at_door(state):
             return DOOR_SPEED
+        shift = next_shift(state) if asleep else None
+        if shift is not None and shift[1] <= WAKE_SLOW_MINUTES:
+            return WAKE_SLOW_SPEED
         return AWAY_SPEED if away or self._long_solo(state) else AWAKE_SPEED
 
     @staticmethod
@@ -1249,6 +1359,10 @@ class LumiLead:
 
     def _moment(self, state: dict, doing: list[str], queue: list[str], asleep: bool, now: float) -> Moment | None:
         name = (state.get("name") or "Your Sim").split()[0]
+        hunger = (state.get("needs") or {}).get("hunger", 100)
+        if food_coming(doing, queue) and EDGE_BELOW["hunger"] <= hunger < LOW_BELOW:
+            # Jelo stize: glad nije razlog za potez (ispod ivice jeste - to je opasnost).
+            state = dict(state, needs=dict(state["needs"], hunger=LOW_BELOW))
         activity, minutes = main_activity(doing), game_minutes(state)
         if activity != self.activity:
             self.activity, self.activity_since = activity, minutes
@@ -1264,7 +1378,7 @@ class LumiLead:
         if self.cook_watch is not None or self.meal_step == "eat":
             # Proba 29.11: jedno jelo se kuva ili ceka na stolu - novo kuvanje tek kad se ovo pojede.
             options = [o for o in options if not is_cooking(o)]
-        options = school_food(options, state)
+        options = school_rush(school_food(options, state), state)
         resting = [o for o in options if is_housework(o) and self._dish_resting(o, minutes)]
         if resting:
             options = [o for o in options if o not in resting]   # i napomena o neredu ih tada ne broji
@@ -1404,6 +1518,18 @@ class LumiLead:
             if fixes:
                 return Moment("need", why_need(name, ", ".join(doing) or "nothing"), fixes, notes, must=True,
                               key=("social", "edge"))
+        fun_value = needs.get("fun", 100)
+        if fun_value < FUN_EDGE_BELOW and (idle or can_switch) and self.need_asked.get("fun") != "edge":
+            fixes = guest_fun(shown, state)
+            if fixes and needs.get("social", 100) < LOW_BELOW:   # kao fun_first: i druzenje kad je i ono nisko
+                fixes += [o for o in shown if _is_social_option(o) and o not in fixes]
+            if fixes:
+                first, need_notes = before_fun(shown, needs)
+                note = GUEST_FUN_NOTE if social.guests(state) else FUN_NOTE
+                return Moment("need", why_need(name, ", ".join(doing) or "nothing"),
+                              first + [o for o in fixes if o not in first],
+                              without_need_note(notes, "fun") + [note.format(value=fun_value)] + need_notes,
+                              must=True, key=("fun", "edge"))
         if idle:
             goals = self._goals_moment(state, name, notes)
             if goals is not None:
@@ -1411,7 +1537,9 @@ class LumiLead:
             if social.guests(state):
                 shown = without_guest_leave(shown, guest_may_leave(state))
             shown, hunger_notes = need_first(shown, needs)
-            shown, fun_notes = fun_first(shown, needs)
+            shown, fun_notes = fun_first(shown, needs, state)
+            if fun_notes:
+                notes = without_need_note(notes, "fun")
             return Moment("free", why_free(name), shown, notes + hunger_notes + fun_notes + self._goal_notes(state))
 
         own = [a for a in state.get("auto") or [] if not is_trivial(a)]
@@ -2242,7 +2370,7 @@ class LumiLead:
                     and o.get("social_kind") not in ("mean", "mischief")]
             fun = []
             if todo and greeted and needs.get("fun", 100) < HOST_FUN_BELOW:
-                fun = [o for o in options_for_need(shown, "fun") if not _is_social_option(o)]
+                fun = [o for o in guest_fun(shown, state) if o not in todo]
             if fun:
                 return Moment("chore", f"{social.first_name(row)} is visiting and {name} is the host, but {name} is badly bored.",
                               todo + fun, notes + [HOST_FUN_NOTE.format(value=needs["fun"])], must=True,

@@ -40,13 +40,17 @@ repo = sys.argv[2] if len(sys.argv) > 2 else fg.REPO
 logs_dir = os.path.join(repo, "logs")
 before_logs = set(f for f in os.listdir(logs_dir) if f.startswith("sims-"))
 
+# Zaostali test bot na istom portu (3.12.: proces od ranije) bi odgovarao umesto novog - ostali padovi su tada lazni.
+import socket  # noqa: E402
+with socket.socket() as _probe:
+    check("port 18770 slobodan (nema zaostalog test bota)", _probe.connect_ex(("127.0.0.1", 18770)) == 0, False)
 bot = subprocess.Popen(
     [os.path.join(repo, ".venv", "Scripts", "python.exe"), "-u", os.path.join(repo, "src", "sims_bot.py"), "--port", "18770", "--log-dir", tempfile.mkdtemp(prefix="simsbot-test-"), "--brain", "rules"],
     cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
 )
 bot_lines = []
 threading.Thread(target=lambda: [bot_lines.append(l.rstrip()) for l in bot.stdout], daemon=True).start()
-wait_until(lambda: any("slusa na" in l for l in bot_lines))
+wait_until(lambda: any("slusa na" in l for l in bot_lines), timeout=30.0)   # bot ucitava tekstove igre ~10 s
 
 root = tempfile.mkdtemp()
 mods = os.path.join(root, "The Sims 4", "Mods")

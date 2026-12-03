@@ -45,6 +45,7 @@ CHAT_MAX_AGE_SECONDS = 25.0       # starija poruka se ne bira (proba 27.11: ceka
 READ_SECONDS = (1.5, 4.0)         # LUMI "cita" poruku pre odgovora: kratka 1,5 s, duga do 4 s
 READ_CHARS_PER_SECOND = 25.0      # (procena) brzina citanja posle prve 3 s
 EARLIER_LINES = 12                # toliko svojih ranijih sala LUMI vidi kad prica u tisini
+SILENT_WORDS_PER_SECOND = 2.5     # (procena) brzina glasa pri VOICE_SPEED ~0.95, za probu bez glasa
 REPLY_PAUSE_SECONDS = (2.0, 5.0)  # posle odgovora chatu nasumicna pauza (bila 8-15 s, poruke su cekale predugo)
 
 CANNED = {
@@ -56,6 +57,13 @@ CANNED = {
 _NEED_NUMBER = re.compile(r"\b(hunger|bladder|energy|fun|social|hygiene) \d+(?:\.\d+)?")
 
 Turn = namedtuple("Turn", "kind payload")
+# Delovi opisa igre (simsbot/notes.py) u kojima su imena ljudi; ostatak (njene recenice, radnje) nisu imena.
+_NAME_PARTS = re.compile(r"(?:you play|In the house:|Walking past:)([^.]*)")
+
+
+def _people_names(notes: str) -> list[str]:
+    """Imena iz opisa igre, za worn_words (pregled 2.12.: "Suspect" iz njene recenice je vazio kao ime)."""
+    return [word for part in _NAME_PARTS.findall(notes) for word in re.findall(r"[A-Z][a-z]+", part)]
 
 
 def read_seconds(msg) -> float:
@@ -75,6 +83,7 @@ class Stage(Pipeline):
         self._canned: list[str] = []
         self._game_line: tuple[str, float] | None = None
         self._game_notes = ""
+        self.silent_pace = False    # bez glasa: pauza koliko bi trajao izgovor (sims_bot, proba bez glasa)
         if self.idle is not None:
             self.idle = StageIdle(config.idle_chatter_seconds, clock)
         self._earlier: deque[str] = deque(maxlen=EARLIER_LINES)
@@ -99,6 +108,11 @@ class Stage(Pipeline):
         if self.idle is not None:
             self.idle.in_game = bool(summary)
 
+    def set_away(self, away: bool) -> None:
+        """Sim je u skoli ili na poslu: tisina bez tema o igri (StageIdle.away)."""
+        if self.idle is not None:
+            self.idle.away = away
+
     def set_sleeping(self, sleeping: bool) -> None:
         """Sim spava: LUMI tada prica monolog (StageIdle)."""
         if self.idle is not None and self.idle.sleeping != sleeping:
@@ -107,6 +121,14 @@ class Stage(Pipeline):
 
     def game_notes(self) -> str:
         return self._game_notes
+
+    def worn_now(self) -> list[str]:
+        """Izlizane reci u svemu sto je LUMI skoro izgovorila (igra, chat, tisina); imena iz opisa igre se ne broje.
+
+        Sme da se zove iz niti igre (LumiLead.worn_feed): cita samo kopiju konteksta.
+        """
+        own = [m.text for m in list(self.selector.context) if m.user == OWN_LABEL]
+        return worn_words(own, _people_names(self._game_notes))
 
     def recent_chat(self) -> list[str]:
         """Poslednje poruke gledalaca ('ime: tekst') za potez u igri; sme da se zove iz druge niti."""
@@ -190,9 +212,8 @@ class Stage(Pipeline):
         log.info("Tisina %.0f s - LUMI sama prica: %s", quiet, move[:60])
         # Brojke potreba ostaju u igri: u sali zvuce kao status ("a stomach at thirty").
         game = _NEED_NUMBER.sub(r"\1", self.game_notes())
-        own = [m.text for m in self.selector.context if m.user == OWN_LABEL]
-        worn = worn_words(own, re.findall(r"[A-Z][a-z]+", game))
-        line = await self.brain.idle(move, list(self.selector.context), quiet, game, list(self._earlier), worn)
+        line = await self.brain.idle(move, list(self.selector.context), quiet, game, list(self._earlier),
+                                     self.worn_now())
         if not line:
             return
         self._earlier.append(line)
@@ -205,9 +226,12 @@ class Stage(Pipeline):
         self._log_spoken(kind, text, waited)
         if self.voice:
             await deliver(self.voice, self.avatar, text, since=since)
+        elif self.silent_pace:
+            # Proba 3.12. bez glasa: bez vremena izgovora recenice u snu su isle na 9 s. Pauza koliko bi trajao glas.
+            await asyncio.sleep(len(text.split()) / SILENT_WORDS_PER_SECOND)
 
     async def _reply(self, target, context) -> None:
-        reply = await self.brain.respond(target.user, target.text, context, self.game_notes())
+        reply = await self.brain.respond(target.user, target.text, context, self.game_notes(), self.worn_now())
         if not reply:
             self.selector.restore_passed()   # SKIP ili greska: ostale poruke ne nestaju
             return

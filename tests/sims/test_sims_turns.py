@@ -881,7 +881,7 @@ check("posle kraja nema naloga", "hands_job" in reply, False)
 
 hunger_bot = action_bot_with([1], needs={"hunger": 5})
 reply = hunger_bot.on_state({"state": state(needs={"hunger": 5})})
-check("opasnost (glad ispod 10): rok ruku 8 s", (reply["hands"], reply["hands_max_seconds"]), (True, 8.0))
+check("opasnost (glad ispod 10): rok ruku 10 s", (reply["hands"], reply["hands_max_seconds"]), (True, 10.0))
 
 fire_bot = action_bot_with([1], fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])
 reply = fire_bot.on_state({"state": state(fire=2, options=[{"id": "12:2", "action": "fire Extinguish", "object": "fire", "distance": 2.0}])})
@@ -1051,7 +1051,7 @@ check("opis igre: ko je tu i niske potrebe",
                     "people": [{"id": "903", "name": "Ervin Rogers", "household": True, "here": "house"},
                                {"id": "960", "name": "Javon Buckley", "household": False, "here": "street"}]}, []),
       "In The Sims 4 you play David Rogers. Low needs: social 22, bladder 30. "
-      "Around: Ervin (housemate), Javon (passer-by).")
+      "In the house: Ervin (housemate). Walking past: Javon.")
 
 print("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

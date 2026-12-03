@@ -51,6 +51,10 @@ logs_dir = os.path.join(repo, "logs")
 before_logs = set(f for f in os.listdir(logs_dir) if f.startswith("sims-")) if os.path.isdir(logs_dir) else set()
 
 # ---- pokreni pravog Sims bota
+# Zaostali test bot na istom portu (3.12.: proces od ranije) bi odgovarao umesto novog - ostali padovi su tada lazni.
+import socket  # noqa: E402
+with socket.socket() as _probe:
+    check("port 18770 slobodan (nema zaostalog test bota)", _probe.connect_ex(("127.0.0.1", 18770)) == 0, False)
 bot = subprocess.Popen(
     [os.path.join(repo, ".venv", "Scripts", "python.exe"), "-u", os.path.join(repo, "src", "sims_bot.py"), "--port", "18770", "--log-dir", tempfile.mkdtemp(prefix="simsbot-test-"), "--brain", "rules"],
     cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
@@ -68,7 +72,8 @@ def read_bot():
 
 
 read_bot()
-check("bot se pokrenuo", wait_until(lambda: any("slusa na 127.0.0.1:18770" in l for l in bot_lines)), True)
+# Bot pri pokretanju ucita ~58 000 tekstova igre (cache/), sto traje ~10 s.
+check("bot se pokrenuo", wait_until(lambda: any("slusa na 127.0.0.1:18770" in l for l in bot_lines), timeout=30.0), True)
 
 print("\n== zastita servera ==")
 good = {"Content-Type": "application/json", "X-Lumi-Sims": "1"}
@@ -93,7 +98,7 @@ from lumi_sims import ticker  # noqa: E402
 ticker.TICKER.bridge.url = "http://127.0.0.1:18770/v1/state"
 
 check("verzija", lumi_sims.VERSION, "0.4.0")
-check("komande", sorted(fg.REGISTERED), ["lumi.bot", "lumi.catalog", "lumi.do", "lumi.inspect", "lumi.options", "lumi.pause", "lumi.ping", "lumi.reload", "lumi.resume", "lumi.status", "lumi.window"])
+check("komande", sorted(fg.REGISTERED), ["lumi.bot", "lumi.camera", "lumi.catalog", "lumi.coverage", "lumi.do", "lumi.inspect", "lumi.options", "lumi.pause", "lumi.ping", "lumi.reload", "lumi.resume", "lumi.status", "lumi.window", "lumi.world"])
 check("pre ucitavanja sejva nema tajmera", len(fg.ALARMS), 0)
 
 print("\n== ucitan sejv ==")

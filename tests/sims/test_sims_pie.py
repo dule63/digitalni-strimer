@@ -469,6 +469,20 @@ glance_at = glances(env)[0][1]
 check("pogled: kursor je 30-90 px desno od natpisa i na +-6 px visine", (30 <= glance_at[0] - spot[0] <= 90 + 2, abs(glance_at[1] - spot[1]) <= 8), (True, True))
 check("natpis je zapamcen", sorted(json.loads((TMP / "ch1.json").read_text(encoding="utf-8"))["layout"]), ["5"])
 
+# Proba 3.12.: "Stories", "Friendly Introduction", "Use" nisu procitani - podmeni se jos crtao (slika posle ga ima).
+env = make("ch-late")
+menu = opened(env, SIM)
+env.world.late["Tell Joke"] = 2      # prvi pogled (ceo ekran i isecak) ga jos ne vidi
+result = env.pie.choose(menu, ["Friendly", "Tell Joke"])
+check("podmeni se jos crta: ruke pogledaju ponovo i izaberu", (result, env.world.selected), (True, [42]))
+env = make("ch-late0")
+menu = opened(env, SIM)
+env.world.late["Tell Joke"] = 2
+pie.LABEL_RELOOKS, saved_relooks = 0, pie.LABEL_RELOOKS
+result = env.pie.choose(menu, ["Friendly", "Tell Joke"])
+pie.LABEL_RELOOKS = saved_relooks
+check("(isto bez ponovnog pogleda: ne uspeva - test razlikuje)", env.world.selected, [])
+
 env = make("ch2")
 menu = opened(env)
 env.world.garble["Have a Quick Meal"] = "Hv a Qk Mea"

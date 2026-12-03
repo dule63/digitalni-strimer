@@ -311,6 +311,9 @@ class Hands:
         self._player_pause = False
         # Prekidac korisnika (Ctrl+Alt+P na strimu): dok je ukljucen, ruke ne rade nista.
         self.operator_hold = False
+        # Sim je u skoli ili na poslu: razlog zasto ruke stoje (i usred pokreta), None = Sim je kod kuce.
+        # Proba 2.12.: ruke su klikcale tus dok je Sim bio u skoli; tus je ostao u redu i izvrsio se posle.
+        self.away: str | None = None
         self._player_at: tuple[int, int] | None = None  # gde smo poslednji put videli kursor u pauzi
         self._player_since = 0.0                        # od kada kursor miruje
         # Zove se sa True kad pauza pocne i sa False kad se zavrsi.
@@ -325,6 +328,8 @@ class Hands:
         """None = ruke smeju da rade; inace razlog zasto ne."""
         if self.operator_hold:
             return OPERATOR_STOP
+        if self.away:
+            return self.away
         if self.watch():
             return "igrac koristi mis"
         exe = self.backend.foreground_exe()
