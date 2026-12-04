@@ -34,7 +34,7 @@ from idle import IDLE_MIN_GAP_SECONDS, StageIdle  # noqa: F401 (IDLE_MIN_GAP_SEC
 from main import IDLE_RECHECK_SECONDS, Pipeline, record_idle, record_reply
 from selector import EVENT_LABEL, OWN_LABEL
 from speech import deliver
-from worn import worn_words
+from worn import PHRASE_LINES, worn_openers, worn_phrases, worn_words
 
 log = logging.getLogger("stage")
 
@@ -48,6 +48,13 @@ EARLIER_LINES = 12                # toliko svojih ranijih sala LUMI vidi kad pri
 SILENT_WORDS_PER_SECOND = 2.5     # (procena) brzina glasa pri VOICE_SPEED ~0.95, za probu bez glasa
 REPLY_PAUSE_SECONDS = (2.0, 5.0)  # posle odgovora chatu nasumicna pauza (bila 8-15 s, poruke su cekale predugo)
 
+# Kraj strima (--minutes uz --stream): LUMI se odjavi svojim recima; ako model ne odgovori, jedna od ovih.
+FAREWELL_MOVE = ("The stream is ending right now. Say goodbye to chat warmly: thank them for watching and hanging out, "
+                 "and tell them you will see them soon. One or two short sentences, no question.")
+FAREWELL_FALLBACK = ["Thanks for watching, everyone, that was a lot of fun. See ya soon!",
+                     "That's it for today, chat. Thank you for hanging out with me and Ervin, see ya soon!"]
+FAREWELL_THINK_SECONDS = 20.0    # najduze za recenicu od modela
+FAREWELL_WAIT_SECONDS = 90.0     # najduze dok ne zavrsi ono sto prica i ne izgovori odjavu
 CANNED = {
     "pause": ["Hang on, let me check something real quick.", "Wait, one sec, I need to look at this."],
     "resume": ["Okay, I'm back. Where were we?", "Alright, back to it."],
@@ -84,9 +91,13 @@ class Stage(Pipeline):
         self._game_line: tuple[str, float] | None = None
         self._game_notes = ""
         self.silent_pace = False    # bez glasa: pauza koliko bi trajao izgovor (sims_bot, proba bez glasa)
+        self._goodbye: str | None = None     # odjava ceka na red (pre svega ostalog)
+        self.closing = False                 # posle odjave LUMI vise ne prica
+        self._goodbye_done = asyncio.Event()
         if self.idle is not None:
             self.idle = StageIdle(config.idle_chatter_seconds, clock)
         self._earlier: deque[str] = deque(maxlen=EARLIER_LINES)
+        self._spoken: deque[str] = deque(maxlen=PHRASE_LINES)   # sve izgovoreno osim gotovih recenica
         self._kind = "idle"   # vrsta govora koja je upravo u toku
         self._chat_snapshot: tuple[str, ...] = ()
 
@@ -108,6 +119,30 @@ class Stage(Pipeline):
         if self.idle is not None:
             self.idle.in_game = bool(summary)
 
+    async def farewell(self) -> str:
+        """Kraj strima: LUMI se odjavi i posle toga cuti. Ceka da odjava bude izgovorena; vraca recenicu."""
+        line = None
+        if self.brain is not None:
+            try:
+                line = await asyncio.wait_for(
+                    self.brain.idle(FAREWELL_MOVE, list(self.selector.context), 0.0, self.game_notes(),
+                                    list(self._earlier), self.worn_now()), FAREWELL_THINK_SECONDS)
+            except Exception:
+                log.exception("Odjava od modela nije stigla - ide gotova recenica.")
+        line = line or self.rng.choice(FAREWELL_FALLBACK)
+        log.info("Kraj strima - LUMI se odjavljuje: %s", line)
+        self._goodbye_done.clear()
+        self._goodbye, self.closing = line, True
+        self._wake.set()
+        if self._responder is None:
+            await self._speak("goodbye", line)
+            return line
+        try:
+            await asyncio.wait_for(self._goodbye_done.wait(), FAREWELL_WAIT_SECONDS)
+        except TimeoutError:
+            log.warning("Odjava nije izgovorena za %.0f s - strim se gasi i bez nje.", FAREWELL_WAIT_SECONDS)
+        return line
+
     def set_away(self, away: bool) -> None:
         """Sim je u skoli ili na poslu: tisina bez tema o igri (StageIdle.away)."""
         if self.idle is not None:
@@ -128,7 +163,11 @@ class Stage(Pipeline):
         Sme da se zove iz niti igre (LumiLead.worn_feed): cita samo kopiju konteksta.
         """
         own = [m.text for m in list(self.selector.context) if m.user == OWN_LABEL]
-        return worn_words(own, _people_names(self._game_notes))
+        names = _people_names(self._game_notes)
+        spoken = list(self._spoken)
+        # Strim 3.12.: fraze i prva rec ("Ha,") kroz poslednjih 60 izgovorenih recenica, ne samo reci.
+        return (worn_words(own, names) + [f'"{phrase}"' for phrase in worn_phrases(spoken, names)]
+                + [f'starting with "{word}"' for word in worn_openers(spoken)])
 
     def recent_chat(self) -> list[str]:
         """Poslednje poruke gledalaca ('ime: tekst') za potez u igri; sme da se zove iz druge niti."""
@@ -144,6 +183,11 @@ class Stage(Pipeline):
 
     def next_turn(self, now: float) -> Turn | None:
         """Sta LUMI sledece govori (i uzima to iz reda); None = nista sada."""
+        if self._goodbye is not None:
+            text, self._goodbye = self._goodbye, None
+            return Turn("goodbye", text)
+        if self.closing:
+            return None
         if self._canned:
             return Turn("canned", self._canned.pop(0))
         if self.events.pending() and self.selector.cooldown_left() == 0.0:
@@ -198,7 +242,12 @@ class Stage(Pipeline):
 
     async def _perform(self, turn: Turn) -> None:
         self._kind = turn.kind
-        if turn.kind in ("canned", "game"):
+        if turn.kind == "goodbye":
+            try:
+                await self._speak("goodbye", turn.payload)
+            finally:
+                self._goodbye_done.set()
+        elif turn.kind in ("canned", "game"):
             await self._speak(turn.kind, turn.payload)
         elif turn.kind == "event":
             await self._react()
@@ -243,6 +292,8 @@ class Stage(Pipeline):
         await self._speak("chat", reply, waited=waited, since=target.received_at)
 
     def _log_spoken(self, kind: str, text: str, waited: float | None) -> None:
+        if kind != "canned":
+            self._spoken.append(text)
         entry = {"ts": datetime.now(timezone.utc).isoformat(), "kind": kind, "text": text}
         if waited is not None:
             entry["waited"] = round(waited, 1)

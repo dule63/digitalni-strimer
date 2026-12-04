@@ -42,6 +42,15 @@ VIEWER_GRACE_SECONDS = 20
 # Sesija kraca od ovoga ne resetuje backoff - inace bi se neuspesne sesije
 # otvarale svakih ~30 s i trosile minute.
 HEALTHY_SESSION_SECONDS = 60
+# Strim 3.12.: Simli gasi sesiju posle maxSessionLength (3600 s) - lice je nestalo usred govora, a oprostaj je
+# isao kroz zvucnike. Sesija se zato obnavlja sama, malo pre isteka, kad LUMI cuti.
+RENEW_BEFORE_SECONDS = 240
+RENEW_QUIET_SECONDS = 2.0
+
+
+def should_renew(age: float, max_length: int, quiet_for: float) -> bool:
+    """Sesija je blizu isteka (RENEW_BEFORE_SECONDS) i LUMI cuti bar RENEW_QUIET_SECONDS."""
+    return age >= max_length - RENEW_BEFORE_SECONDS and quiet_for >= RENEW_QUIET_SECONDS
 
 
 class SimliError(Exception):
@@ -110,6 +119,9 @@ async def create_token(
 
 
 class SimliSession:
+    _speech_ends_at = 0.0   # podrazumevano i za sesiju napravljenu bez __init__ (test)
+    renewing = False        # sesija je zatvorena zbog obnavljanja, nova jos nije u sobi
+
     def __init__(
         self,
         api_key: str,
@@ -128,6 +140,7 @@ class SimliSession:
         self._ws: ClientConnection | None = None
         self._opened_at = 0.0
         self._stopping = False
+        self._speech_ends_at = 0.0   # kad avatar zavrsava poslednji poslat zvuk (zvuk ide odjednom, govor traje)
 
         self.speaking = False
         self.sessions = 0
@@ -154,11 +167,15 @@ class SimliSession:
                 try:
                     await self._session(http)
                 except SimliError as exc:
+                    if time.monotonic() - started < HEALTHY_SESSION_SECONDS:
+                        self.renewing = False   # nova sesija nije uspela: glas ne ceka lice
                     if exc.fatal:
                         log.error("Simli: %s Avatar iskljucen - glas ide lokalno.", exc)
                         return
                     log.warning("Simli: %s", exc)
                 except (websockets.WebSocketException, OSError) as exc:
+                    if time.monotonic() - started < HEALTHY_SESSION_SECONDS:
+                        self.renewing = False   # (stara sesija koja se obnavlja ne brise oznaku)
                     log.warning("Simli veza prekinuta (%s).", exc)
 
                 if self._stopping:
@@ -185,6 +202,7 @@ class SimliSession:
         except websockets.WebSocketException:
             return False
         self.audio_seconds += len(pcm) / BYTES_PER_SECOND
+        self._speech_ends_at = max(time.monotonic(), self._speech_ends_at) + len(pcm) / BYTES_PER_SECOND
         return True
 
     async def skip(self) -> None:
@@ -226,11 +244,13 @@ class SimliSession:
             log.info("Simli sesija #%d otvorena.", number)
 
             watcher = asyncio.create_task(self._close_when_viewer_leaves(ws))
+            renewer = asyncio.create_task(self._renew_when_old(ws, number))
             try:
                 async for raw in ws:
                     await self._on_message(ws, raw)
             finally:
                 watcher.cancel()
+                renewer.cancel()
                 duration = time.monotonic() - self._opened_at
                 self._closed_seconds += duration
                 self._ws = None
@@ -256,6 +276,7 @@ class SimliSession:
                 return
             if "livekit_url" in data:
                 log.info("Simli soba spremna - stranica ima 30 s da udje.")
+                self.renewing = False
                 await self._on_join_info(JoinInfo(data["livekit_url"], data["livekit_token"]))
                 await ws.send("SKIP")
                 await ws.send(BOOTSTRAP_SILENCE)
@@ -306,6 +327,20 @@ class SimliSession:
                     "Avatar stranica zatvorena %d s - gasim Simli sesiju da ne trosi minute.",
                     VIEWER_GRACE_SECONDS,
                 )
+                await self._close(ws)
+                return
+
+    async def _renew_when_old(self, ws: ClientConnection, number: int) -> None:
+        """Pre isteka sesije, u tisini, zatvara je - run() odmah otvara novu (oko 4 s bez lica, ali dok LUMI cuti)."""
+        while True:
+            await asyncio.sleep(1)
+            now = time.monotonic()
+            quiet_for = 0.0 if self.speaking else now - self._speech_ends_at
+            if should_renew(now - self._opened_at, self._max_session_length, quiet_for):
+                log.info("Simli sesija #%d se obnavlja u tisini (pre isteka od %d s).", number,
+                         self._max_session_length)
+                self.renewing = True
+                self._ws = None   # zvuk u ovom trenutku ne ide u socket koji se zatvara
                 await self._close(ws)
                 return
 

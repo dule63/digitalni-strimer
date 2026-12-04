@@ -17,6 +17,8 @@ log = logging.getLogger(__name__)
 
 # Simli kasni malo za zvukom - cekamo jos ovoliko posle kraja govora.
 SPEECH_TAIL_SECONDS = 0.5
+# Avatar se obnavlja (nova Simli sesija): ovoliko se ceka lice pre zvucnika.
+AVATAR_RETRY_SECONDS = 8.0
 
 
 async def deliver(
@@ -34,7 +36,13 @@ async def deliver(
         return
 
     if avatar is not None:
-        if await avatar.send_audio(pcm):
+        sent = await avatar.send_audio(pcm)
+        # Ceka se samo dok se sesija obnavlja; ugasen Simli (los kljuc) ide odmah na zvucnike (zavrsni pregled).
+        if not sent and getattr(avatar, "renewing", False):
+            # Strim 3.12.: oprostaj je stigao bas dok se Simli sesija obnavljala - lice se vrati za par sekundi.
+            if await avatar.wait_until_ready(AVATAR_RETRY_SECONDS):
+                sent = await avatar.send_audio(pcm)
+        if sent:
             _log_latency(since)
             # Simli primi ceo zvuk odjednom, a izgovara ga u realnom vremenu.
             await asyncio.sleep(len(pcm) / BYTES_PER_SECOND + SPEECH_TAIL_SECONDS)

@@ -2180,6 +2180,54 @@ def object_details(obj):
     return details
 
 
+# Proba posle strima 3.12.: korisnik pravi kvar da vidi da li ga LUMI popravlja pre gostiju i gladi. U meniju igre
+# (ni uz testingcheats) nema "Break", a igra ima debug radnju "Break Object (DEBUG)" / "Make Broken (State)".
+BREAK_WORDS = ("break", "broken")
+BREAK_DEBUG_WORDS = ("debug", "cheat")
+
+
+def _is_break_debug(affordance):
+    name = affordance.__name__.lower()
+    return (any(w in name for w in BREAK_WORDS) and any(w in name for w in BREAK_DEBUG_WORDS)
+            and "breakless" not in name and "upgrade" not in name)
+
+
+def break_object(sim_info, word):
+    """Najblizi predmet sa reci u imenu se kvari debug radnjom igre. (ime predmeta, poruka) ili (None, poruka)."""
+    from . import log
+
+    sim = sim_info.get_sim_instance()
+    if sim is None:
+        return None, "nema aktivnog Sima"
+    context = _context(sim)
+    matches = []
+    for obj in services.object_manager().get_all():
+        if obj is sim or getattr(obj, "is_sim", False):
+            continue
+        try:
+            if word.lower() in object_name(obj).lower():
+                matches.append((_distance(sim, obj), obj))
+        except Exception:
+            continue
+    if not matches:
+        return None, "nema predmeta sa '%s' u imenu" % word
+    matches.sort(key=lambda pair: pair[0])
+    obj = matches[0][1]
+    seen = []
+    for affordance in _affordances(obj, context) + list(getattr(obj, "_super_affordances", None) or ()):
+        if affordance not in seen:
+            seen.append(affordance)
+    found = [a for a in seen if _is_break_debug(a)]
+    if not found:
+        near = [a.__name__ for a in seen if any(w in a.__name__.lower() for w in BREAK_WORDS + ("fire",))]
+        log.info("lumi.break %s: nema debug radnje za kvar; slicne: %s", object_name(obj), near)
+        return object_name(obj), "nema debug radnje za kvar (slicne: %s)" % (", ".join(near) or "nijedna")
+    affordance = found[0]
+    result = sim.push_super_affordance(affordance, obj, context, picked_object=obj)
+    log.info("lumi.break %s: %s -> %s", object_name(obj), affordance.__name__, result)
+    return object_name(obj), "%s -> %s" % (affordance.__name__, "ZADATO" if result else "ODBIJENO (%s)" % result)
+
+
 def inspect_object(sim_info, word):
     """Dijagnostika: sve radnje najblizeg predmeta ciji naziv sadrzi rec.
 

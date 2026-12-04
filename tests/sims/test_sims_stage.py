@@ -235,6 +235,54 @@ voice = FakeVoice()
 asyncio.run(speech.deliver(voice, GoneAvatar(), "Still here."))
 check("zvucnici kad avatar nije tu", voice.played, 1)
 
+print("\n== avatar se obnavlja u tisini (strim 3.12.) ==")
+from simli import should_renew  # noqa: E402
+check("mlada sesija se ne obnavlja", should_renew(600, 3600, 30), False)
+check("stara, ali LUMI prica", should_renew(3400, 3600, 0.5), False)
+check("stara i tisina: obnovi", should_renew(3400, 3600, 3.0), True)
+
+
+class RenewingAvatar:
+    """Sesija se upravo obnavlja: prvi zvuk ne prolazi, posle kratkog cekanja lice je tu."""
+
+    def __init__(self):
+        self.viewer_present = asyncio.Event()
+        self.viewer_present.set()
+        self.sent = 0
+        self.waited = 0
+        self.renewing = True
+
+    async def send_audio(self, pcm):
+        self.sent += 1
+        return self.sent > 1
+
+    async def wait_until_ready(self, timeout):
+        self.waited += 1
+        return True
+
+
+speech.SPEECH_TAIL_SECONDS = 0.0
+voice, renewing = FakeVoice(), RenewingAvatar()
+asyncio.run(speech.deliver(voice, renewing, "Thanks for hanging out."))
+check("oprostaj ceka lice, ne ide na zvucnike", (voice.played, renewing.sent, renewing.waited), (0, 2, 1))
+
+
+class DeadAvatar(RenewingAvatar):
+    """Stranica je otvorena, ali Simli je ugasen (los kljuc): nema obnavljanja, nema cekanja."""
+
+    def __init__(self):
+        super().__init__()
+        self.renewing = False
+
+    async def send_audio(self, pcm):
+        self.sent += 1
+        return False
+
+
+voice, dead = FakeVoice(), DeadAvatar()
+asyncio.run(speech.deliver(voice, dead, "Still here."))
+check("avatar ugasen: odmah zvucnici, bez cekanja", (voice.played, dead.waited), (1, 0))
+
 print("\n== lazni chat iz fajla (proba bez Twitcha) ==")
 from simsbot.fake_chat import fake_event, play_fake_chat  # noqa: E402
 
@@ -561,6 +609,41 @@ check("visak recenica se odbacuje",
 _long = " ".join(["word"] * (REPLY_MAX_WORDS + 5)) + "."
 check("prva recenica se nikad ne sece", shorten_reply(_long + " Second one."), _long)
 check("dve kratke ostaju", shorten_reply("Hi there. Welcome in!"), "Hi there. Welcome in!")
+
+print_("\n== izlizane fraze (strim 3.12.) ==")
+from worn import worn_phrases, worn_openers, has_worn_phrase  # noqa: E402
+_lines = ["His outfit is a crime scene."] + ["Filler line number %d about tea." % i for i in range(40)] + \
+    ["The kitchen is a crime scene again."]
+check("fraza posle 40 recenica jos je izlizana", "crime scene" in worn_phrases(_lines), True)
+_got = worn_phrases(["it owes him money now", "like it owes him money"])
+check("duza fraza je tu", "owes him money" in _got, True)
+check("bez dela duze fraze", "him money" in _got, False)
+check("samo obicne reci se ne broje", worn_phrases(["and the house", "and the house"]), [])
+check("ime se ne broji", worn_phrases(["Ervin Rogers sleeps", "Ervin Rogers eats"], ["Ervin Rogers"]), [])
+check("prva rec Ha", worn_openers(["Ha, one.", "Ha, two.", "Ha, three.", "Okay four."]), ["Ha"])
+check("prva rec Ha vec posle dva puta (proba 4.12.)", worn_openers(["Ha, one.", "Okay two.", "Ha, three."]), ["Ha"])
+check("jednom nije izlizano", worn_openers(["Ha, one.", "Okay two.", "Sure three."]), [])
+check("prepoznaje izlizanu frazu", has_worn_phrase("What a crime scene, honestly.", ["crime scene"]), True)
+check("deo reci nije fraza", has_worn_phrase("A crime scenery.", ["crime scene"]), False)
+_st = make_stage()
+for _t in ["Rise and shine, Ervin.", "Okay, rise and shine.", "Ha, no.", "Ha, yes.", "Ha, maybe."]:
+    _st._log_spoken("game", _t, None)
+_st._log_spoken("canned", "Okay, I'm back. Where were we?", None)
+_w = _st.worn_now()
+check("stage: fraza iz izgovorenog", '"rise and shine"' in _w, True)
+check("stage: izlizan pocetak", 'starting with "Ha"' in _w, True)
+check("stage: canned se ne broji", any("back" in w for w in _w), False)
+
+print_("\n== odgovor nije samo odseceno pitanje (strim 3.12.) ==")
+_answer = ("Honestly I only know one by heart and I hum it badly every single time the kettle starts to whistle "
+           "at night.")
+check("kratko pitanje + odgovor ostaju", shorten_reply("Gypsy song? " + _answer), "Gypsy song? " + _answer)
+check("predugo i tada se sece", shorten_reply("Gypsy song? " + _answer + " " + _answer), "Gypsy song? " + _answer)
+check("stari slucaj ostaje", shorten_reply("Hi there. Welcome in!"), "Hi there. Welcome in!")
+from brain import lone_echo  # noqa: E402
+check("samo pitanje-eho (proba 4.12.: 'Cook something?')", lone_echo("Cook something?"), True)
+check("kratak odgovor nije eho", lone_echo("Cats, obviously."), False)
+check("pitanje sa odgovorom nije eho", lone_echo("Cook something? Sure, eggs it is, Ervin loves eggs."), False)
 
 print_("\n" + ("SVE PROLAZI" if ok else "IMA PADOVA"))
 sys.exit(0 if ok else 1)

@@ -61,6 +61,26 @@ def is_puddle(option: dict) -> bool:
     return str(option.get("obj_type", "")).lower().startswith("puddle") or {"puddle", "mop"} <= words(option.get("action", ""))
 
 
+# Strim 3.12.: pokvaren frizider, izgoreo sporet i velika bara stajali su ~25 sati igre dok su gosti bili prvi.
+# Bez ovih predmeta Sim ne moze da jede, ide u WC ili se kupa: popravka je hitna (odluka korisnika 4.12.).
+EMERGENCY_THINGS = ("fridge", "stove", "oven", "cooker", "toilet", "shower", "bathtub", "tub")
+
+
+def is_emergency_fix(option: dict) -> bool:
+    """Popravka, majstor ili zamena predmeta bez kog se ne zivi; zamena izgorelog posle pozara uvek."""
+    if {"replace", "burnt"} <= words(option.get("action", "")):
+        return True
+    if not is_fixing(option):
+        return False
+    thing = str(option.get("object", "")).lower()
+    return any(name in thing for name in EMERGENCY_THINGS)
+
+
+def is_big_puddle(option: dict) -> bool:
+    """Velika bara (mala i srednja cekaju kucni red)."""
+    return is_puddle(option) and "large" in f"{option.get('action', '')} {option.get('object', '')}".lower()
+
+
 def is_meal_ready(option: dict) -> bool:
     """Jelo koje vec stoji (skuvano): 'generic consume food'."""
     return {"consume", "food"} <= words(option.get("action", ""))

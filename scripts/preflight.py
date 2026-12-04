@@ -183,7 +183,7 @@ def check_game() -> list[tuple[str, str]]:
     import build as mod_build
 
     sims = mod_build.documents_folder() / "Electronic Arts" / "The Sims 4"
-    installed = [sims / "Mods" / "LumiSims.ts4script", *(sims / "mod_data" / "lumi_sims_dev").glob("*.pyc")]
+    installed = [sims / "Mods" / "LumiSims.ts4script", *(sims / "mod_data" / "lumi_sims_dev").rglob("*.pyc")]   # razvojna kopija je u lumi_sims/
     installed = [path for path in installed if path.exists()]
     if not installed:
         results.append((FAIL, "Mod: nije instaliran u igru - pokreni  .venv\\Scripts\\python.exe sims_mod\\build.py --install"))
@@ -196,6 +196,16 @@ def check_game() -> list[tuple[str, str]]:
     else:
         results.append((OK, "Mod: u igri je ista verzija kao u kodu."))
     return results
+
+
+def check_obs() -> list[tuple[str, str]]:
+    """OBS preko obs-websocket: bot na kraju (--minutes) sam gasi strim."""
+    import obs
+
+    live, error = asyncio.run(obs.stream_status())
+    if error is not None:
+        return [(WARN, f"OBS: {error}. Bot na kraju nece moci sam da ugasi strim - ugasi ga rucno.")]
+    return [(OK, "OBS: veza radi, bot na kraju sam gasi strim" + (" (strim vec ide)." if live else "."))]
 
 
 def check_local() -> list[tuple[str, str]]:
@@ -230,7 +240,7 @@ def main() -> int:
 
     results: list[tuple[str, str]] = []
     for check in (check_claude, lambda: check_voice(hours), check_avatar, lambda: check_twitch(hours),
-                  check_game, check_local):
+                  check_game, check_obs, check_local):
         try:
             found = check()
         except Exception as exc:  # provera ne sme da padne zbog jednog servisa

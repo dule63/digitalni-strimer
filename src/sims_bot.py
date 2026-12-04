@@ -319,8 +319,8 @@ class SimsBot:
             self.brain.chat_feed = stage.recent_chat
             self.brain.worn_feed = stage.worn_now
 
-    def set_operator_hold(self, on: bool) -> None:
-        """Prekidac korisnika (nit precica): ruke staju i igra se pauzira, ili obrnuto."""
+    def set_operator_hold(self, on: bool, quiet: bool = False) -> None:
+        """Prekidac korisnika (nit precica): ruke staju i igra se pauzira, ili obrnuto. quiet: LUMI to ne najavljuje."""
         if on == self.operator_hold:
             return
         self.game_paused = False
@@ -329,7 +329,8 @@ class SimsBot:
         hold = getattr(self.hands, "hold", None)
         if hold is not None:
             hold(on)
-        self._to_stage("say_canned", "pause" if on else "resume")
+        if not quiet:
+            self._to_stage("say_canned", "pause" if on else "resume")
 
     def _to_stage(self, method: str, *args) -> None:
         if self.stage is not None and self._stage_loop is not None:
@@ -380,14 +381,24 @@ class SimsBot:
             self._reload_since = now
         return self._reload_since is not None and now - self._reload_since <= RELOAD_MOD_SECONDS
 
-    async def pause_after(self, seconds: float, sleep=asyncio.sleep) -> bool:
-        """--minutes: od kretanja ruku odbroji, pauzira igru i vrati se. True = igra je javila da stoji."""
+    async def pause_after(self, seconds: float, sleep=asyncio.sleep, before_pause=None) -> bool:
+        """--minutes: od kretanja ruku odbroji, pauzira igru i vrati se. True = igra je javila da stoji.
+
+        before_pause (strim): korutina pre pauze - LUMI se odjavi dok igra jos ide; pauza se tada ne najavljuje.
+        """
         while not self._started:
             await sleep(1.0)
-        log.info("Proba traje %.0f min, pa bot sam pauzira igru.", seconds / 60)
+        log.info("Traje %.0f min, pa bot sam pauzira igru%s.", seconds / 60,
+                 " (LUMI se pre toga odjavi)" if before_pause is not None else "")
         await sleep(seconds)
-        log.info("Vreme probe je isteklo - pauziram igru.")
-        self.set_operator_hold(True)
+        if before_pause is not None:
+            log.info("Vreme je isteklo - LUMI se odjavljuje.")
+            try:
+                await before_pause()
+            except Exception:
+                log.exception("Odjava nije uspela - pauziram igru i bez nje.")
+        log.info("Vreme je isteklo - pauziram igru.")
+        self.set_operator_hold(True, quiet=before_pause is not None)
         for _ in range(int(TIMED_PAUSE_SECONDS)):
             if self.game_paused:
                 log.info("Igra je pauzirana.")
@@ -437,20 +448,39 @@ def keep_console(log_dir: Path) -> None:
     logging.getLogger().addHandler(handler)
 
 
-async def run_bot(bot: "SimsBot", minutes: float | None) -> None:
-    """Bot dok ga korisnik ne ugasi, ili do isteka --minutes."""
+async def run_bot(bot: "SimsBot", minutes: float | None, farewell=None, after=None) -> None:
+    """Bot dok ga korisnik ne ugasi, ili do isteka --minutes (strim: odjava, pauza, pa after - gasenje OBS-a)."""
     if minutes is None:
         await bot.run()
         return
-    tasks = [asyncio.create_task(bot.run()), asyncio.create_task(bot.pause_after(minutes * 60))]
+    timer = asyncio.create_task(bot.pause_after(minutes * 60, before_pause=farewell))
+    tasks = [asyncio.create_task(bot.run()), timer]
     try:
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
         for task in done:
             task.result()
+        if timer in done and after is not None:
+            await after()
     finally:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+
+# Posle odjave: toliko se ceka pre gasenja strima (OBS salje sa malim kasnjenjem, poslednje reci da se cuju).
+END_TAIL_SECONDS = 5.0
+
+
+async def end_obs_stream(sleep=asyncio.sleep) -> None:
+    """Kraj strima: posle kratke pauze OBS gasi strim (obs.py); ako ne moze, jasna poruka da se ugasi rucno."""
+    import obs
+
+    await sleep(END_TAIL_SECONDS)
+    error = await obs.stop_stream()
+    if error is None:
+        log.info("OBS: strim je ugasen.")
+    else:
+        log.warning("OBS: strim NIJE ugasen (%s) - ugasi ga rucno (Stop Streaming).", error)
 
 
 def start_stream(bot: SimsBot, fake_chat: Path | None):
@@ -501,7 +531,8 @@ async def main() -> None:
     parser.add_argument("--fake-chat", type=Path, metavar="FAJL",
                         help="kao --stream, ali chat stize iz snimljenog fajla (proba bez Twitcha)")
     parser.add_argument("--minutes", type=float, metavar="N",
-                        help="proba: posle N minuta igre bot pauzira igru i ugasi se; ispis ide i u logs/console-*.log")
+                        help="posle N minuta igre bot pauzira igru i ugasi se; uz --stream LUMI se pre toga "
+                             "odjavi, a OBS ugasi strim (obs.py); ispis ide i u logs/console-*.log")
     args = parser.parse_args()
     if args.minutes is not None:
         if args.minutes <= 0:
@@ -532,8 +563,10 @@ async def main() -> None:
     stage, chat_task = None, None
     if args.stream or args.fake_chat is not None:
         stage, chat_task = start_stream(bot, args.fake_chat)
+    farewell = stage.farewell if stage is not None else None
+    after = end_obs_stream if args.stream and args.fake_chat is None else None
     try:
-        await run_bot(bot, args.minutes)
+        await run_bot(bot, args.minutes, farewell=farewell, after=after)
     finally:
         server.stop()
         if chat_task is not None:
@@ -545,7 +578,7 @@ async def main() -> None:
                 log.info("Potroseno na strimu: %s", summary)
             await stage.aclose()
         if args.minutes is not None:
-            log.info("KRAJ PROBE.")
+            log.info("KRAJ STRIMA." if after is not None else "KRAJ PROBE.")
 
 
 if __name__ == "__main__":

@@ -98,7 +98,7 @@ from lumi_sims import ticker  # noqa: E402
 ticker.TICKER.bridge.url = "http://127.0.0.1:18770/v1/state"
 
 check("verzija", lumi_sims.VERSION, "0.4.0")
-check("komande", sorted(fg.REGISTERED), ["lumi.bot", "lumi.camera", "lumi.catalog", "lumi.coverage", "lumi.do", "lumi.inspect", "lumi.options", "lumi.pause", "lumi.ping", "lumi.reload", "lumi.resume", "lumi.status", "lumi.window", "lumi.world"])
+check("komande", sorted(fg.REGISTERED), ["lumi.bot", "lumi.break", "lumi.camera", "lumi.catalog", "lumi.coverage", "lumi.do", "lumi.inspect", "lumi.options", "lumi.pause", "lumi.ping", "lumi.reload", "lumi.resume", "lumi.status", "lumi.window", "lumi.world"])
 check("pre ucitavanja sejva nema tajmera", len(fg.ALARMS), 0)
 
 print("\n== ucitan sejv ==")

@@ -76,6 +76,11 @@ class Avatar:
             await asyncio.gather(task, return_exceptions=True)
         self._tasks = []
 
+    @property
+    def renewing(self) -> bool:
+        """Simli sesija se upravo obnavlja (pre isteka od sat vremena): lice se vraca za par sekundi."""
+        return self.session.renewing
+
     async def wait_until_ready(self, timeout: float) -> bool:
         try:
             await asyncio.wait_for(self.room_joined.wait(), timeout)

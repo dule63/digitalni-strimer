@@ -15,6 +15,7 @@ from prompts import render
 from selector import OWN_LABEL
 from simsbot.lumi import tokens_cost
 from spoken import drop_numbers, drop_opener
+from worn import has_worn_phrase
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ def is_skip(text: str) -> bool:
 # trazi se 8-20 (chat_idle.v3). Ni prva recenica ne sme preko: takva sala se ne izgovara.
 IDLE_MAX_WORDS = 30
 REPLY_MAX_WORDS = 22   # (proba 27.11.: odgovori od 25-45 reci drze chat u redu i zvuce kao AI)
+REPLY_MIN_WORDS = 6      # kraci pocetak (kratko pitanje-eho) ne ostaje sam
+REPLY_SLACK_WORDS = 12   # tada sledeca recenica sme da predje REPLY_MAX_WORDS za ovoliko
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
@@ -63,10 +66,19 @@ def shorten_reply(text: str, max_words: int = REPLY_MAX_WORDS, keep_first: bool 
     kept, words = [sentences[0]], len(sentences[0].split())
     for sentence in sentences[1:]:
         words += len(sentence.split())
-        if words > max_words:
+        # Strim 3.12.: od "Gypsy song? <odgovor>" ostalo je samo "Gypsy song?". Kratak pocetak dobija jos jednu.
+        short = keep_first and len(" ".join(kept).split()) < REPLY_MIN_WORDS   # tisina ima strogu duzinu
+        if words > max_words and not (short and words <= max_words + REPLY_SLACK_WORDS):
             break
         kept.append(sentence)
     return " ".join(kept)
+
+
+def lone_echo(text: str) -> bool:
+    """Od odgovora je ostalo samo kratko pitanje-eho (proba 4.12.: "Cook something?" - filter brojeva je izbacio
+    ostatak). Takav odgovor se ne izgovara; poruka ceka sledeci odgovor."""
+    text = text.strip()
+    return text.endswith("?") and len(_SENTENCE_END.split(text)) == 1 and len(text.split()) < REPLY_MIN_WORDS
 
 
 class Brain:
@@ -118,7 +130,13 @@ class Brain:
                    worn=()) -> str | None:
         """LUMI sama prica dok chat cuti; game je opis ekrana, earlier su njene ranije sale (da se na njih vraca)."""
         prompt = self._build_idle_prompt(move, context, quiet_seconds, game, earlier, worn)
-        return await self._complete("idle", prompt, IDLE_MAX_WORDS)
+        line = await self._complete("idle", prompt, IDLE_MAX_WORDS)
+        phrases = [w.strip('"') for w in worn if w.startswith('"')]
+        if line and has_worn_phrase(line, phrases):
+            # Strim 3.12.: "crime scene" 6x. Sala u tisini nije obavezna: izlizana se ne izgovara, dolazi sledeca.
+            log.info("Sala u tisini ponavlja izlizanu frazu - ne izgovara se: %s", line[:80])
+            return None
+        return line
 
     async def react(self, description: str, context) -> str | None:
         """Reakcija na follow, sub ili raid."""
@@ -177,9 +195,13 @@ class Brain:
             if not text:
                 self._log_call(kind, response.usage, ms, 0)
                 return None
+        full = text
         text = shorten_reply(text, max_words, keep_first=kind != "idle")
-        self._log_call(kind, response.usage, ms, len(text))
+        self._log_call(kind, response.usage, ms, len(text), raw=full if text != full else None)
         if not text:
+            return None
+        if kind == "reply" and lone_echo(text):
+            log.info("Odgovor je samo pitanje-eho - ne izgovara se: %s", text)
             return None
 
         allowed, reason = safety.allow_outgoing(text)
@@ -189,7 +211,7 @@ class Brain:
 
         return text
 
-    def _log_call(self, kind: str, usage, ms: int, chars: int) -> None:
+    def _log_call(self, kind: str, usage, ms: int, chars: int, raw: str | None = None) -> None:
         """Svaki uspesan poziv u log_dir/brain-DATUM.jsonl: tokeni (ulaz, izlaz, citanje kesa, upis u kes), vreme, duzina."""
         if self.log_dir is None:
             return
@@ -203,6 +225,8 @@ class Brain:
             "ms": ms,
             "chars": chars,
         }
+        if raw is not None:
+            entry["raw"] = raw[:300]   # odgovor pre skracivanja (strim 3.12.: ostalo samo "Gypsy song?")
         try:
             self.log_dir.mkdir(exist_ok=True)
             today = datetime.now(timezone.utc).strftime("%Y-%m-%d")

@@ -29,4 +29,20 @@ print(json.dumps(first, indent=1)[:900])
 ok = first["details"]["states"] == {"ObjectState_Freshness": "ObjectStateValue_Freshness_Spoiled"} and first["details"]["commodities"] == {"commodity_Freshness": -42.0}
 fg.REGISTERED["lumi.inspect"]("fridge", _connection=1)
 print(fg.CONSOLE[-1])
-print("SVE PROLAZI" if ok and "GRESKA" not in fg.CONSOLE[-1] else "IMA PADOVA")
+inspect_ok = "GRESKA" not in fg.CONSOLE[-1]
+
+# lumi.break (proba posle strima 3.12.): u meniju nema "Break", a igra ima "Break Object (DEBUG)".
+del fg.PUSHED[:]
+wc = fg.GameObject(1401, "object_toilet", fg.pos(0.5, 0.5),
+                   [fg.aff("toilet_Use", 7701), fg.aff("debug_BreakObject", 7702, user=False),
+                    fg.aff("sink_Upgrade_BreakLess", 7703)])
+fg.OBJECTS.append(wc)
+fg.REGISTERED["lumi.break"]("toilet", _connection=1)
+print(fg.CONSOLE[-1])
+broke = ([name for name, target, _ in fg.PUSHED] == ["debug_BreakObject"] and fg.PUSHED[0][1] == 1401
+         and "ZADATO" in fg.CONSOLE[-1])
+fg.REGISTERED["lumi.break"]("nemapredmeta", _connection=1)
+print(fg.CONSOLE[-1])
+missing_ok = "nema predmeta" in fg.CONSOLE[-1]
+print("SVE PROLAZI" if ok and inspect_ok and broke and missing_ok else "IMA PADOVA")
+sys.exit(0 if ok and inspect_ok and broke and missing_ok else 1)

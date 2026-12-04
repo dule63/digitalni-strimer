@@ -307,7 +307,7 @@ check("dve bare, dva tanjira", g.notes,
       ["The house is a mess: there are 2 puddles on the floor and 2 dirty dishes are lying around." + SUFFIX])
 g = lead.guard(state(), HOME + [FIX_SINK, dict(FIX_TV, id="1:12"), dict(TOILET, id="5:51", action="object Unclog Toilet")])
 check("vise pokvarenih: imena, i TV (za njega ima majstora i zamene)", g.notes,
-      ["The house is a mess: the sink, the tv and the toilet are broken." + SUFFIX])
+      ["The house is a mess: the sink, the tv and the toilet are broken. Fix it now."])   # WC je hitan (strim 3.12.)
 check("nema nereda: nema napomene", (lead.house_mess(HOME), lead.guard(state(), HOME).notes), ({}, []))
 # Igra nudi Hire/Replace samo uz pokvaren predmet (svi logovi 26-28.10), pa su i sami znak kvara.
 check("hire i replace: pokvaren lavabo, jednom", lead.house_mess([HIRE_SINK, REPLACE_SINK])["broken"], ["sink"])
@@ -347,7 +347,7 @@ g = lead.guard(state(), mixed)
 check("tus ima svoju napomenu", [n for n in g.notes if "shower" in n.lower()],
       ["The shower or bath is broken. 'Repair' fixes it; until then it cannot be used."])
 check("a nered ne pominje tus", [n for n in g.notes if n.startswith("The house is a mess")],
-      ["The house is a mess: the sink is broken and 2 dirty dishes are lying around." + SUFFIX])
+      ["The house is a mess: the sink is broken and 2 dirty dishes are lying around. Fix it now."])   # tus je hitan
 only_shower = [o for o in HOME if o is not SHOWER] + [FIX_SHOWER]
 g = lead.guard(state(), only_shower)
 check("samo tus pokvaren: samo stara napomena", g.notes,
@@ -528,10 +528,10 @@ brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), cloc
 brain.meal_step = "clean"
 moment = brain._moment(state(time=["23:43", 5], needs={"energy": 60}, options=broken_fridge), ["sim-stand"], [], False, 1000.0)
 check("frizider pokvaren posle vecere u 23:43 (proba): prvo majstor, ne tanjir ni krevet",
-      (moment.key, ids(moment.shown)), ("repair", ["80:2"]))
+      (moment.key, ids(moment.shown)), ("emergency:80", ["80:2"]))   # hitno (strim 3.12.)
 brain.task = CLEAN_WC
 moment = brain._moment(state(options=broken_fridge), ["sim-stand"], [], False, 1000.0)
-check("pokvari se dok cisti WC: prvo popravka", moment.key, "repair")
+check("pokvari se dok cisti WC: prvo popravka", moment.key, "emergency:80")
 brain.hired["80"] = rules.game_minutes(state())
 moment = brain._moment(state(options=broken_fridge), ["sim-stand"], [], False, 1000.0)
 check("majstor pozvan: nazad na zapoceto ciscenje", (moment.key, ids(moment.shown)), ("task", ["70:1"]))
@@ -548,9 +548,9 @@ brain = lead.LumiLead(LumiPlayer(SimpleNamespace(messages=FakeMessages())), cloc
 moment = brain._moment(state(options=HOME + [FIX_FRIDGE, HIRE_FRIDGE, REPLACE_FRIDGE, FIX_SINK, REPLACE_SINK]),
                        ["sim-stand"], [], False, 1000.0)
 check("frizider: majstor ili zamena (sam ne - struja); lavabo: popravka ili zamena",
-      (moment.key, sorted(ids(moment.shown))), ("repair", ["30:1", "30:3", "80:2", "80:3"]))
+      (moment.key, sorted(ids(moment.shown))), ("emergency:80", ["80:2", "80:3"]))   # frizider hitan, lavabo posle
 moment = brain._moment(state(options=HOME + [BURNT] + PLATES[:1]), ["sim-stand"], [], False, 1000.0)
-check("izgoreo pult: zamena pre tanjira", (moment.key, ids(moment.shown)), ("repair", ["90:1"]))
+check("izgoreo pult: zamena pre tanjira", (moment.key, ids(moment.shown)), ("emergency:90", ["90:1"]))   # posle pozara: hitno
 check("zamena se ne vodi kao zapocet posao (gotova je odmah)", lead.is_chore(REPLACE_FRIDGE), False)
 
 print("\n== hrana samo kad je gladan ==")
@@ -664,15 +664,15 @@ def order_walk():
         if moment.key == "meal-clean":
             brain.meal_step = None          # kao posle LUMI-inog izbora (_apply)
             continue
-        if keys.count("task") == 1 and moment.key == "task":
-            brain.task = CLEAN_WC           # popravka gotova, sledi zapoceto ciscenje
+        if moment.key == "emergency:34":
+            brain.task = CLEAN_WC           # hitna popravka WC-a gotova, sledi zapoceto ciscenje (strim 3.12.)
         options = [o for o in options if o not in moment.shown]
     return keys
 
 
 check("ceo kucni red iz kataloga", order_walk(),
-      ["meal-eat", "task", "repair", "unknown:44:Test_Weird", "task", "meal-clean", "dishes", "cleaning", "puddles",
-       "homework", "bed"])
+      ["emergency:34", "meal-eat", "repair", "unknown:44:Test_Weird", "task", "meal-clean", "dishes", "cleaning",
+       "puddles", "homework", "bed"])
 moment = moment_for(house=[ODD_LAMP], options=PLATES[:1] + [LAMP_TOUCH])
 check("nepoznato posle popravki, pre tanjira", moment.key, "unknown:44:Test_Weird")
 check("rezerva vidi sve sto igra nudi na predmetu", ids(moment.shown), ["44:1"])
@@ -863,7 +863,7 @@ def wrap_after_exchanges(n):
     return mm.must, ids(mm.shown)
 
 
-check("posle 4 razmene uz posao: prinudan oprostaj", wrap_after_exchanges(4), (True, [GOODBYE_DAVID["id"]]))
+check("posle 4 razmene uz posao: Sim ode na posao, bez Goodbye (strim 3.12.)", wrap_after_exchanges(4), (True, [PLATE_C["id"]]))
 check("posle 3 razmene jos nije", wrap_after_exchanges(3)[0], False)
 check("razgovor bez posla koji ceka: nije prinudan", (lambda b: (b.talk_ours.add("901"), moment_c(
     [CHAT_DAVID, GOODBYE_DAVID], doing=["sim Chat"], people=[DAVID_TALKING], talk=TALK, brain=b))[1])(new_brain()).must,
@@ -1468,7 +1468,7 @@ check("a sa zabavom 35 se vraca gostu", host_key(host_turn(35, **watch)), True)
 check("TV koji je Sim sam upalio: gost ide", host_key(host_turn(16, auto=["tv WatchCooking Foodie"], **watch)), True)
 check("gost tek usao: TV ne ceka", host_key(host_turn(16, spoke_at=None, **watch)), True)
 m = moment_c(CHAT_SET, people=[DAVID_C, MIA_AT_DOOR], time=["15:00", 3], needs={"social": 80, "fun": 3})
-check("vrata i dalje prva, samo docek", (m.key, ids(m.shown)), ("door:902:3", [GREET_MIA["id"]]))
+check("vrata i dalje prva; zabava 3: sme i da ga posalje (strim 3.12.)", (m.key, ids(m.shown)), ("door:902:3", [GREET_MIA["id"], GOODBYE_MIA["id"]]))
 
 print("\n== brzina na vratima i gost koji ostaje (proba 30.11. 18:28) ==")
 guest_must = lead.guest_must_leave

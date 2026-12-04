@@ -119,6 +119,24 @@ def lumi_do(number=None, _connection=None):
         output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
 
 
+@sims4.commands.Command("lumi.break", command_type=sims4.commands.CommandType.Live)
+def lumi_break(word="fridge", _connection=None):
+    """Proba: najblizi predmet sa reci u imenu se pokvari (npr. lumi.break fridge, lumi.break toilet)."""
+    from . import game_api
+
+    output = sims4.commands.CheatOutput(_connection)
+    try:
+        sim_info = game_api.active_sim_info()
+        if sim_info is None:
+            output("LUMI: nema aktivnog Sima.")
+            return
+        name, message = game_api.break_object(sim_info, word)
+        output("LUMI: %s%s" % ("%s: " % name if name else "", message))
+    except Exception:
+        log.exception("lumi.break nije uspeo.")
+        output("LUMI: greska - detalji su u mod_logs/lumi_sims.log")
+
+
 @sims4.commands.Command("lumi.inspect", command_type=sims4.commands.CommandType.Live)
 def lumi_inspect(word="fridge", _connection=None):
     """Dijagnostika: upise u log sve radnje najblizeg predmeta (npr. lumi.inspect fridge)."""
